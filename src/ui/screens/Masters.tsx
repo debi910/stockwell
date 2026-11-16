@@ -4,7 +4,7 @@ import { Combo } from '../components/Combo';
 import { Row, Select, Text, YesNo } from '../components/Field';
 import { confirmBox, promptBox } from '../components/Dialog';
 import { DepthContext, isOwner, keyName, useKeyBar, useNav, useScreenKeys, useTitle, useBooksVersion } from '../nav';
-import { drCr, focusNext, formatINR, isValidGstin, parseDate, rupeesText, shortDate, toPaise } from '../format';
+import { drCr, focusNext, formatINR, isValidGstin, parseDate, rupeesText, shortDate, paiseOf } from '../format';
 
 /** Ctrl+A saves; a second press while the first save is still going is ignored, so nothing is saved twice. */
 function useSave(save: () => Promise<void>) {
@@ -103,10 +103,10 @@ export function LedgerForm({ id, name: initialName, groupHint, onSaved }: { id?:
 
   const save = async () => {
     try {
-      const opening = toPaise(openText || 0) * (openSide === 'Cr' ? -1 : 1);
+      const opening = paiseOf(openText || 0) * (openSide === 'Cr' ? -1 : 1);
       const created = dateText.trim() ? parseDate(dateText, nav.workDate) : '';
       if (created === null) { nav.toast(`"${dateText}" is not a date. Type it like 5-11-26.`, true); return; }
-      const body = { ...l, created_on: created, opening, credit_days: Number(l.credit_days) || 0, credit_limit: toPaise(limitText || 0), tds_rate: Number(l.tds_rate) || 0 };
+      const body = { ...l, created_on: created, opening, credit_days: Number(l.credit_days) || 0, credit_limit: paiseOf(limitText || 0), tds_rate: Number(l.tds_rate) || 0 };
       const saved = id ? await api.put(`/api/ledgers/${id}`, body) : await api.post('/api/ledgers', body);
       nav.toast(`Ledger "${saved.name}" saved`);
       onSaved?.(saved);
@@ -114,6 +114,7 @@ export function LedgerForm({ id, name: initialName, groupHint, onSaved }: { id?:
     } catch (e: any) { nav.toast(e.message, true); }
   };
   useSave(save);
+  useDelete(id, `ledger "${l.name}"`, '/api/ledgers');
 
   return (
     <div className="form" data-form>
@@ -220,14 +221,20 @@ export function ItemForm({ id, name: initialName, onSaved }: { id?: number; name
     api.get('/api/stock-groups').then(setSgroups);
     if (id) api.get(`/api/items/${id}`).then((x) => {
       setIt(x);
-      setMoney({ mrp: rupeesText(x.mrp), sale_rate: rupeesText(x.sale_rate), purchase_rate: rupeesText(x.purchase_rate), opening_rate: x.opening_qty ? rupeesText(Math.round(x.opening_value / x.opening_qty)) : '' });
+      const openingRate = x.opening_qty ? rupeesText(Math.round(x.opening_value / x.opening_qty)) : '';
+      loadedOpening.current = { qty: Number(x.opening_qty) || 0, rate: openingRate, value: x.opening_value };
+      setMoney({ mrp: rupeesText(x.mrp), sale_rate: rupeesText(x.sale_rate), purchase_rate: rupeesText(x.purchase_rate), opening_rate: openingRate });
       setPrices(Object.fromEntries(Object.entries(x.prices ?? {}).map(([k, v]) => [k, rupeesText(v as number)])));
       setOpenDate(shortDate(x.opening_date ?? nav.company.books_from));
     });
   }, [id]);
   const set = (k: string) => (v: any) => setIt((x: any) => ({ ...x, [k]: v }));
   const m = (k: keyof typeof money) => (v: string) => setMoney((x) => ({ ...x, [k]: v }));
-  const openingValue = Math.round(Number(it.opening_qty || 0) * toPaise(money.opening_rate || 0));
+  // The opening value is quantity × rate only when one of them was changed here. Left alone, the value stays exactly
+  // as it is in the books (3 Pcs worth ₹100.00 show a rate of 33.33, and must not turn into ₹99.99 on save).
+  const loadedOpening = useRef<{ qty: number; rate: string; value: number } | null>(null);
+  const openingValue = loadedOpening.current && Number(it.opening_qty || 0) === loadedOpening.current.qty && (money.opening_rate || '') === loadedOpening.current.rate
+    ? loadedOpening.current.value : Math.round(Number(it.opening_qty || 0) * paiseOf(money.opening_rate || 0));
 
   const save = async () => {
     try {
@@ -237,14 +244,14 @@ export function ItemForm({ id, name: initialName, onSaved }: { id?: number; name
         ...it, opening_date: od, gst_rate: Number(it.gst_rate) || 0, reorder_level: Number(it.reorder_level) || 0,
         scheme_buy: Number(it.scheme_buy) || 0, scheme_free: Number(it.scheme_free) || 0,
         opening_qty: Number(it.opening_qty) || 0, opening_value: openingValue,
-        mrp: toPaise(money.mrp || 0), sale_rate: toPaise(money.sale_rate || 0), purchase_rate: toPaise(money.purchase_rate || 0),
+        mrp: paiseOf(money.mrp || 0), sale_rate: paiseOf(money.sale_rate || 0), purchase_rate: paiseOf(money.purchase_rate || 0),
         opening_batch_no: batch.no, opening_expiry: batch.expiry ? parseDate(batch.expiry) ?? batch.expiry : null,
         alt_unit_id: it.alt_unit_id || null, alt_conv: Number(it.alt_conv) || 0,
       };
       delete (body as any).rates; delete (body as any).prices;
       if (newRate.rate !== '' && !parseDate(newRate.from)) { nav.toast('Enter the date the new GST rate applies from, e.g. 1-4-27.', true); return; }
       const saved = id ? await api.put(`/api/items/${id}`, body) : await api.post('/api/items', body);
-      if (levels.length && isOwner(nav)) await api.put(`/api/items/${saved.id}/prices`, Object.fromEntries(levels.map((lv) => [lv, toPaise(prices[lv] || 0)])));
+      if (levels.length && isOwner(nav)) await api.put(`/api/items/${saved.id}/prices`, Object.fromEntries(levels.map((lv) => [lv, paiseOf(prices[lv] || 0)])));
       if (newRate.rate !== '') await api.post('/api/items/gst-rate', { itemIds: [saved.id], rate: Number(newRate.rate), from: parseDate(newRate.from) });
       nav.toast(`Item "${saved.name}" saved`);
       onSaved?.(saved);
@@ -252,6 +259,7 @@ export function ItemForm({ id, name: initialName, onSaved }: { id?: number; name
     } catch (e: any) { nav.toast(e.message, true); }
   };
   useSave(save);
+  useDelete(id, `stock item "${it.name}"`, '/api/items');
 
   const createGroup = async (typed: string) => {
     const name = typed || (await promptBox('Name of the company or brand')) || '';
@@ -327,38 +335,84 @@ export function ItemForm({ id, name: initialName, onSaved }: { id?: number; name
 }
 
 // ---------------- small masters ----------------
-export function GroupForm() {
+/** Alt+D on an alteration screen deletes the master, as in Tally. The server refuses one that is in use. */
+function useDelete(id: number | undefined, what: string, url: string) {
+  const nav = useNav();
+  const owner = isOwner(nav);
+  const remove = async () => {
+    if (!id) return;
+    if (!owner) { nav.toast('Only an Owner can delete.', true); return; }
+    if (!(await confirmBox(`Delete ${what}?`, { yes: 'Delete', no: 'Keep', danger: true }))) return;
+    try { await api.del(`${url}/${id}`); nav.toast(`${what} deleted`); nav.pop(); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  useKeyBar(id ? [{ key: 'Alt+D', label: 'Delete', run: remove }] : [], [id, what, owner]);
+}
+
+const NATURES = [{ value: 'asset', label: 'Assets' }, { value: 'liability', label: 'Liabilities' }, { value: 'income', label: 'Income' }, { value: 'expense', label: 'Expenses' }];
+
+export function GroupForm({ id }: { id?: number }) {
   const nav = useNav();
   const [groups, setGroups] = useState<any[]>([]);
-  const [g, setG] = useState<any>({ name: '', parentId: null });
-  useTitle('Group Creation');
-  useEffect(() => { api.get('/api/groups').then(setGroups); }, []);
+  const [g, setG] = useState<any>({ name: '', parentId: null, nature: 'asset' });
+  const [builtin, setBuiltin] = useState(false);
+  const [loaded, setLoaded] = useState(!id);
+  useTitle(id ? 'Group Alteration' : 'Group Creation');
+  useEffect(() => {
+    api.get('/api/groups').then((list: any[]) => {
+      setGroups(list);
+      const cur = id ? list.find((x) => x.id === id) : null;
+      if (cur) { setG({ name: cur.name, parentId: cur.parent_id ?? 0, nature: cur.nature }); setBuiltin(!!cur.builtin); }
+      setLoaded(true);
+    }).catch((e) => nav.toast(e.message, true));
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = async () => {
-    try { await api.post('/api/groups', g); nav.toast(`Group "${g.name}" saved`); nav.pop(); } catch (e: any) { nav.toast(e.message, true); }
+    if (!g.name.trim()) { nav.toast('Type the group name.', true); return; }
+    if (g.parentId === null) { nav.toast('Choose the group it comes under.', true); return; }
+    const body = { name: g.name, parentId: g.parentId === 0 ? null : g.parentId, nature: g.nature };
+    try {
+      if (id) await api.put(`/api/groups/${id}`, body); else await api.post('/api/groups', body);
+      nav.toast(`Group "${g.name.trim()}" saved`); nav.pop();
+    } catch (e: any) { nav.toast(e.message, true); }
   };
   useSave(save);
+  useDelete(id, `group "${g.name}"`, '/api/groups');
+  // "Primary" puts the group at the top level, as in Tally.
+  const under = [{ id: 0, label: 'Primary' }, ...groups.filter((x) => x.id !== id).map((x) => ({ id: x.id, label: x.name }))];
+  // The form opens once the group is loaded, so nothing typed is overwritten by the loading.
+  if (!loaded) return null;
   return (
     <div className="form" data-form style={{ maxWidth: 520 }}>
-      <h2>Create group</h2>
-      <Row label="Name"><Text name="Name" value={g.name} onChange={(v) => setG({ ...g, name: v })} autoFocus /></Row>
-      <Row label="Under"><Combo name="Under" title="List of Groups" value={g.parentId} onChange={(v) => setG({ ...g, parentId: v })} options={groups.map((x) => ({ id: x.id, label: x.name }))} /></Row>
-      <p className="hint">Example: "Retailers - Cuttack" under Sundry Debtors keeps beats apart in reports.</p>
+      <h2>{id ? 'Alter group' : 'Create group'}</h2>
+      <Row label="Name"><Text name="Name" value={g.name} onChange={(v) => setG((x: any) => ({ ...x, name: v }))} autoFocus /></Row>
+      <Row label="Under"><Combo name="Under" title="List of Groups" value={g.parentId} onChange={(v) => setG((x: any) => ({ ...x, parentId: v }))} options={under} /></Row>
+      {g.parentId === 0 && <Row label="Nature of group"><Select name="Nature of group" value={g.nature} onChange={(v) => setG((x: any) => ({ ...x, nature: v }))} options={NATURES} /></Row>}
+      {builtin
+        ? <p className="hint">This is one of Stockwell's own groups. Reports depend on it, so it cannot be renamed, moved or deleted.</p>
+        : <p className="hint">Example: "Retailers - Cuttack" under Sundry Debtors keeps beats apart in reports.</p>}
       <div className="actions"><button className="btn primary go" onClick={save}>Accept (Ctrl+A)</button></div>
     </div>
   );
 }
 
-export function StockGroupForm() {
+export function StockGroupForm({ id }: { id?: number }) {
   const nav = useNav();
   const [name, setName] = useState('');
-  useTitle('Stock Group Creation');
+  const [loaded, setLoaded] = useState(!id);
+  useTitle(id ? 'Stock Group Alteration' : 'Stock Group Creation');
+  useEffect(() => { if (id) api.get('/api/stock-groups').then((l: any[]) => { setName(l.find((x) => x.id === id)?.name ?? ''); setLoaded(true); }).catch((e) => nav.toast(e.message, true)); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = async () => {
-    try { await api.post('/api/stock-groups', { name }); nav.toast(`"${name}" saved`); nav.pop(); } catch (e: any) { nav.toast(e.message, true); }
+    if (!name.trim()) { nav.toast('Type the stock group name.', true); return; }
+    try {
+      if (id) await api.put(`/api/stock-groups/${id}`, { name }); else await api.post('/api/stock-groups', { name });
+      nav.toast(`"${name.trim()}" saved`); nav.pop();
+    } catch (e: any) { nav.toast(e.message, true); }
   };
   useSave(save);
+  useDelete(id, `stock group "${name}"`, '/api/stock-groups');
+  if (!loaded) return null;
   return (
     <div className="form" data-form style={{ maxWidth: 520 }}>
-      <h2>Create stock group</h2>
+      <h2>{id ? 'Alter stock group' : 'Create stock group'}</h2>
       <Row label="Name"><Text name="Name" value={name} onChange={setName} autoFocus placeholder="e.g. Patanjali" /></Row>
       <p className="hint">Use one stock group per company you distribute for, so stock and sales can be seen company-wise.</p>
       <div className="actions"><button className="btn primary go" onClick={save}>Accept (Ctrl+A)</button></div>
@@ -366,58 +420,134 @@ export function StockGroupForm() {
   );
 }
 
-export function UnitForm() {
+export function UnitForm({ id }: { id?: number }) {
   const nav = useNav();
   const [u, setU] = useState({ symbol: '', name: '', uqc: 'PCS' });
-  useTitle('Unit Creation');
+  const [loaded, setLoaded] = useState(!id);
+  useTitle(id ? 'Unit Alteration' : 'Unit Creation');
+  useEffect(() => { if (id) api.get('/api/units').then((l: any[]) => { const c = l.find((x) => x.id === id); if (c) setU({ symbol: c.symbol, name: c.name, uqc: c.uqc }); setLoaded(true); }).catch((e) => nav.toast(e.message, true)); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = async () => {
-    try { await api.post('/api/units', u); nav.toast(`Unit "${u.symbol}" saved`); nav.pop(); } catch (e: any) { nav.toast(e.message, true); }
+    if (!u.symbol.trim()) { nav.toast('Type the unit symbol, like Pcs or Kg.', true); return; }
+    try {
+      if (id) await api.put(`/api/units/${id}`, u); else await api.post('/api/units', u);
+      nav.toast(`Unit "${u.symbol.trim()}" saved`); nav.pop();
+    } catch (e: any) { nav.toast(e.message, true); }
   };
   useSave(save);
+  useDelete(id, `unit "${u.symbol}"`, '/api/units');
+  if (!loaded) return null;
+  const uqcs = ['PCS', 'NOS', 'BOX', 'CTN', 'PAC', 'BTL', 'JAR', 'KGS', 'GMS', 'LTR', 'MLT', 'DOZ', 'BAG', 'OTH'];
   return (
     <div className="form" data-form style={{ maxWidth: 520 }}>
-      <h2>Create unit</h2>
+      <h2>{id ? 'Alter unit' : 'Create unit'}</h2>
       <Row label="Symbol"><Text name="Symbol" value={u.symbol} onChange={(v) => setU({ ...u, symbol: v })} autoFocus /></Row>
       <Row label="Formal name"><Text name="Formal name" value={u.name} onChange={(v) => setU({ ...u, name: v })} /></Row>
       <Row label="GST unit (UQC)">
         <Select name="UQC" value={u.uqc} onChange={(v) => setU({ ...u, uqc: v })}
-          options={['PCS', 'NOS', 'BOX', 'CTN', 'PAC', 'BTL', 'JAR', 'KGS', 'GMS', 'LTR', 'MLT', 'DOZ', 'BAG', 'OTH'].map((x) => ({ value: x, label: x }))} />
+          options={(uqcs.includes(u.uqc) ? uqcs : [u.uqc, ...uqcs]).map((x) => ({ value: x, label: x }))} />
       </Row>
       <div className="actions"><button className="btn primary go" onClick={save}>Accept (Ctrl+A)</button></div>
     </div>
   );
 }
 
+/** Groups, stock groups and units: a list to alter (Enter), create (Alt+C) or delete (Alt+D) from. */
+export function SimpleMasterList({ kind, active }: { kind: 'group' | 'stock-group' | 'unit'; active: boolean }) {
+  const nav = useNav();
+  const meta = {
+    group: { title: 'Groups', url: '/api/groups', form: 'group-form', one: 'group' },
+    'stock-group': { title: 'Stock Groups', url: '/api/stock-groups', form: 'stock-group-form', one: 'stock group' },
+    unit: { title: 'Units', url: '/api/units', form: 'unit-form', one: 'unit' },
+  }[kind];
+  const [rows, setRows] = useState<any[]>([]);
+  const [sel, setSel] = useState(0);
+  const owner = isOwner(nav);
+  useTitle(`Alter ${meta.title}`);
+  useEffect(() => { if (active) api.get(meta.url).then(setRows).catch((e) => nav.toast(e.message, true)); }, [active, useBooksVersion(), meta.url]); // eslint-disable-line react-hooks/exhaustive-deps
+  const label = (r: any) => (kind === 'unit' ? r.symbol : r.name);
+  const open = (r: any) => {
+    if (!r) return;
+    if (!owner) { nav.toast('Only an Owner can alter masters. You can still create new ones.', true); return; }
+    nav.push({ name: meta.form, props: { id: r.id } });
+  };
+  useScreenKeys((e) => {
+    if (e.key === 'ArrowDown') { setSel((s) => Math.min(s + 1, rows.length - 1)); return true; }
+    if (e.key === 'ArrowUp') { setSel((s) => Math.max(s - 1, 0)); return true; }
+    if (e.key === 'Enter') { open(rows[sel]); return true; }
+    return false;
+  });
+  useEffect(() => { document.querySelector('.main > div:not([style*="none"]) tr.sel')?.scrollIntoView?.({ block: 'nearest' }); }, [sel]);
+  const remove = async () => {
+    const r = rows[sel];
+    if (!r || !(await confirmBox(`Delete ${meta.one} "${label(r)}"?`, { yes: 'Delete', no: 'Keep', danger: true }))) return;
+    try { await api.del(`${meta.url}/${r.id}`); nav.toast(`${label(r)} deleted`); setRows((x) => x.filter((y) => y.id !== r.id)); setSel((s) => Math.max(0, Math.min(s, rows.length - 2))); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  useKeyBar([
+    { key: 'Alt+C', label: `New ${meta.one}`, run: () => nav.push({ name: meta.form }) },
+    ...(owner ? [{ key: 'Alt+D', label: 'Delete', run: remove, disabled: !rows[sel] }] : []),
+  ], [rows, sel, owner, kind]);
+  const parent = (r: any) => rows.find((x) => x.id === r.parent_id)?.name ?? 'Primary';
+  return (
+    <div className="report">
+      <table className="r">
+        <thead>
+          {kind === 'group' ? <tr><th>Group</th><th>Under</th><th>Nature</th><th /></tr>
+            : kind === 'unit' ? <tr><th>Symbol</th><th>Formal name</th><th>GST unit (UQC)</th></tr>
+              : <tr><th>Stock group</th></tr>}
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={r.id} className={`click ${i === sel ? 'sel' : ''}`} onClick={() => setSel(i)} onDoubleClick={() => open(r)}>
+              {kind === 'group' ? <><td>{r.name}</td><td>{parent(r)}</td><td>{NATURES.find((n) => n.value === r.nature)?.label}</td><td>{r.builtin ? <span className="tag">built in</span> : ''}</td></>
+                : kind === 'unit' ? <><td>{r.symbol}</td><td>{r.name}</td><td>{r.uqc}</td></>
+                  : <td>{r.name}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {!rows.length && <div className="empty-state">Nothing here yet. Press Alt+C to create one.</div>}
+    </div>
+  );
+}
+
 // ---------------- lists ----------------
-export function MasterList({ kind, mode, active }: { kind: 'ledger' | 'item'; mode: 'alter' | 'view' | 'report'; active: boolean }) {
+export function MasterList({ kind, mode, active, only }: { kind: 'ledger' | 'item'; mode: 'alter' | 'view' | 'report'; active: boolean; only?: 'cashbank' }) {
   const nav = useNav();
   const [rows, setRows] = useState<any[]>([]);
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
-  useTitle(kind === 'ledger' ? (mode === 'report' ? 'Select Ledger' : mode === 'view' ? 'Chart of Accounts' : 'Alter Ledger') : 'Alter Stock Item');
+  useTitle(only ? 'Cash / Bank Book' : kind === 'ledger' ? (mode === 'report' ? 'Select Ledger' : mode === 'view' ? 'Chart of Accounts' : 'Alter Ledger') : 'Alter Stock Item');
   useEffect(() => {
-    if (active) api.get(kind === 'ledger' ? '/api/ledgers' : '/api/items').then(setRows);
-  }, [active, kind, useBooksVersion()]);
+    if (active) api.get(kind === 'ledger' ? `/api/ledgers?asOf=${nav.workDate}` : '/api/items').then(setRows);
+  }, [active, kind, useBooksVersion(), nav.workDate]);
   // Ledger filters: date made (from–to), group, area and salesman.
   const [f, setF] = useState({ from: '', to: '', group: '', area: '', salesman: '' });
   const setFilter = (k: keyof typeof f) => (v: string) => { setF((x) => ({ ...x, [k]: v })); setSel(0); };
   const fromIso = f.from.trim() ? parseDate(f.from, nav.workDate) : null;
   const toIso = f.to.trim() ? parseDate(f.to, nav.workDate) : null;
-  const shown = rows.filter((r) => r.name.toLowerCase().includes(q.toLowerCase())
+  const CASH_BANK = ['Cash-in-Hand', 'Bank Accounts', 'Bank OD A/c', 'Bank OCC A/c'];
+  const shown = rows.filter((r) => r.name.toLowerCase().includes(q.toLowerCase()) && (!only || CASH_BANK.includes(r.group_name))
     && (kind !== 'ledger' || ((!fromIso || (r.created_on ?? '') >= fromIso) && (!toIso || (r.created_on ?? '') <= toIso)
       && (!f.group || r.group_name === f.group) && (!f.area || (r.beat || '') === f.area) && (!f.salesman || (r.salesman || '') === f.salesman))));
   const distinct = (k: string) => [...new Set(rows.map((r) => r[k]).filter(Boolean))].sort() as string[];
   const filterBox = { width: 150, background: 'var(--paper)', border: '1px solid var(--line)' };
   const open = (r: any) => {
     if (!r) return;
-    if (mode === 'report') nav.push({ name: 'ledger-report', props: { id: r.id } });
+    if (mode === 'report' || (mode === 'view' && !isOwner(nav))) nav.push({ name: 'ledger-report', props: { id: r.id } });
     else nav.push({ name: kind === 'ledger' ? 'ledger-form' : 'item-form', props: { id: r.id } });
   };
   useScreenKeys((e) => {
     // The filter boxes keep their own keys; Enter in a date box applies it.
     const t = e.target as HTMLElement | null;
     if (t instanceof HTMLSelectElement) return false;
-    if (t?.closest?.('[aria-label="Filters"]')) { if (e.key === 'Enter') { t.blur(); return true; } return false; }
+    if (t?.closest?.('[aria-label="Filters"]')) {
+      if (e.key !== 'Enter') return false;
+      // "Date from" goes on to "Date to"; from there the cursor returns to the search box, so the arrows and Enter work on the list.
+      const host = t.closest('[data-depth]');
+      const next = t.getAttribute('aria-label') === 'Date from' ? '[aria-label="Date to"]' : '[aria-label="Search"]';
+      (host?.querySelector(next) as HTMLElement | null)?.focus();
+      return true;
+    }
     if (e.key === 'ArrowDown') { setSel((s) => Math.min(s + 1, shown.length - 1)); return true; }
     if (e.key === 'ArrowUp') { setSel((s) => Math.max(s - 1, 0)); return true; }
     if (e.key === 'Enter') { open(shown[sel]); return true; }
@@ -461,12 +591,13 @@ export function MasterList({ kind, mode, active }: { kind: 'ledger' | 'item'; mo
             <tr key={r.id} className={`click ${i === sel ? 'sel' : ''}`} onClick={() => { setSel(i); open(r); }}>
               {kind === 'ledger'
                 ? <><td>{r.name}</td><td>{r.group_name}</td><td>{r.created_on ? shortDate(r.created_on) : ''}</td><td>{r.phone}</td><td>{r.beat}</td><td>{r.salesman}</td><td className="num">{drCr(r.balance)}</td></>
-                : <><td>{r.name}</td><td>{r.stock_group}</td><td>{r.hsn}</td><td className="num">{r.gst_rate}%</td><td className="num">{formatINR(r.sale_rate)}</td><td className="num">{r.stock} {r.unit}</td></>}
+                : <><td>{r.name}</td><td>{r.stock_group}</td><td>{r.hsn}</td><td className="num">{r.gst_rate_now ?? r.gst_rate}%</td><td className="num">{formatINR(r.sale_rate)}</td><td className="num">{r.stock} {r.unit}</td></>}
             </tr>
           ))}
         </tbody>
       </table>
       {!rows.length && <div className="empty-state">Nothing here yet. Press Alt+C to create one.</div>}
+      {rows.length > 0 && !shown.length && <div className="empty-state">{fromIso && toIso && fromIso > toIso ? 'The "Date from" is after the "Date to".' : 'Nothing matches. Clear the search or the filters.'}</div>}
     </div>
   );
 }

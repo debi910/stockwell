@@ -87,7 +87,9 @@ export function stockSummary(books: Books, asOf: string, from?: string): StockRo
       COALESCE(SUM(CASE WHEN iv.direction>0 AND v.date>=? THEN iv.qty+iv.free_qty END),0) AS inward,
       COALESCE(SUM(CASE WHEN iv.direction<0 AND v.date>=? THEN iv.qty+iv.free_qty END),0) AS outward,
       COALESCE(SUM(CASE WHEN v.type='purchase' THEN iv.qty+iv.free_qty WHEN v.type='debit_note' THEN -(iv.qty+iv.free_qty) END),0) AS bought_qty,
-      COALESCE(SUM(CASE WHEN v.type='purchase' THEN iv.taxable WHEN v.type='debit_note' THEN -iv.taxable END),0) AS bought_value
+      COALESCE(SUM(CASE WHEN v.type='purchase' THEN iv.taxable WHEN v.type='debit_note' THEN -iv.taxable END),0) AS bought_value,
+      COALESCE(SUM(CASE WHEN iv.direction>0 AND v.type NOT IN ('purchase','debit_note','credit_note','rejection_in') THEN iv.qty+iv.free_qty END),0) AS made_qty,
+      COALESCE(SUM(CASE WHEN iv.direction>0 AND v.type NOT IN ('purchase','debit_note','credit_note','rejection_in') THEN iv.taxable END),0) AS made_value
     FROM inventory iv JOIN vouchers v ON v.id=iv.voucher_id
     WHERE iv.item_id=? AND v.cancelled=0 AND v.optional=0 AND v.date<=?`);
   const start = from ?? '0000-01-01';
@@ -100,7 +102,9 @@ export function stockSummary(books: Books, asOf: string, from?: string): StockRo
     const inward = m.inward + (counted && od >= start ? i.opening_qty : 0);
     const closing = opening + inward - m.outward;
     const costQty = (counted ? i.opening_qty : 0) + m.bought_qty;
-    const rate = costQty > 0 ? ((counted ? i.opening_value : 0) + m.bought_value) / costQty : 0;
+    // Cost is the average of opening stock and purchases. Goods that only ever came in another way (made or found by
+    // a Stock Journal, or received on a note not billed yet) are valued at the rate of those entries, never at nothing.
+    const rate = costQty > 0 ? ((counted ? i.opening_value : 0) + m.bought_value) / costQty : m.made_qty > 0 ? m.made_value / m.made_qty : 0;
     return {
       id: i.id, name: i.name, unit: i.unit, stock_group: i.stock_group, hsn: i.hsn, gst_rate: i.gst_rate,
       opening_qty: round3(opening), inward: round3(inward), outward: round3(m.outward), closing_qty: round3(closing),
@@ -306,10 +310,12 @@ export function register(books: Books, type: string, from: string, to: string, s
     FROM vouchers v LEFT JOIN ledgers p ON p.id=v.party_id
     WHERE v.type=? AND v.optional=0 AND v.date BETWEEN ? AND ? AND (? IS NULL OR v.salesman=? COLLATE NOCASE) ORDER BY v.date, v.seq, v.id`).all(type, from, to, salesman ?? null, salesman ?? null) as
     { id: number; number: string; date: string; ref_no: string; party: string; gstin: string; taxable: number; cgst: number; sgst: number; igst: number; charges: number; round_off: number; total: number; cancelled: number }[];
-  const months = new Map<string, { month: string; count: number; taxable: number; tax: number; total: number }>();
+  const months = new Map<string, { month: string; count: number; cancelled: number; taxable: number; tax: number; total: number }>();
   for (const r of rows) {
-    if (r.cancelled) continue;
-    const m = months.get(r.date.slice(0, 7)) ?? { month: r.date.slice(0, 7), count: 0, taxable: 0, tax: 0, total: 0 };
+    const m = months.get(r.date.slice(0, 7)) ?? { month: r.date.slice(0, 7), count: 0, cancelled: 0, taxable: 0, tax: 0, total: 0 };
+    months.set(m.month, m);
+    // A month with only cancelled bills is still listed, so those bills can be reached.
+    if (r.cancelled) { m.cancelled++; continue; }
     m.count++; m.taxable += r.taxable; m.tax += r.cgst + r.sgst + r.igst; m.total += r.total;
     months.set(m.month, m);
   }
@@ -455,9 +461,11 @@ export function pdcRegister(books: Books, asOf: string) {
 }
 
 /** Orders and delivery/receipt notes not yet billed in full (Tally's order and tracking outstanding). */
-export function pendingOrders(books: Books, kind: 'sales' | 'purchase') {
-  const orderType = kind === 'sales' ? 'sales_order' : 'purchase_order';
-  const noteType = kind === 'sales' ? 'delivery_note' : 'receipt_note';
+export function pendingOrders(books: Books, kind: 'sales' | 'purchase' | 'rejection_in' | 'rejection_out') {
+  // Rejection notes wait for their credit or debit note, the way delivery notes wait for the bill.
+  const rejection = kind === 'rejection_in' || kind === 'rejection_out';
+  const orderType = rejection ? kind : kind === 'sales' ? 'sales_order' : 'purchase_order';
+  const noteType = rejection ? kind : kind === 'sales' ? 'delivery_note' : 'receipt_note';
   const orders = books.db.prepare(`
     SELECT v.id, v.type, v.number, v.date, p.name AS party, v.party_id, v.total FROM vouchers v JOIN ledgers p ON p.id=v.party_id
     WHERE v.type IN (?, ?) AND ${LIVE} ORDER BY v.date, v.id`).all(orderType, noteType) as { id: number; type: string; number: string; date: string; party: string; party_id: number; total: number }[];

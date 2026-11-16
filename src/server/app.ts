@@ -111,7 +111,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
     return payload;
   });
   app.get('/api/meta', async () => ({
-    states: STATES, gstRates: GST_RATES, voucherTypes: VOUCHER_TYPES, today: todayISO(), version: '0.4.1', godowns: books.godowns(), priceLevels: books.priceLevels(),
+    states: STATES, gstRates: GST_RATES, voucherTypes: VOUCHER_TYPES, today: todayISO(), version: '0.4.2', godowns: books.godowns(), priceLevels: books.priceLevels(),
   }));
   // Every change to the books writes an edit-log row, so its newest id tells open screens on any PC that something changed.
   // Each open Stockwell asks every few seconds, which also tells the main PC how many PCs are working now.
@@ -147,9 +147,11 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
   app.post('/api/salesmen', async (req) => books.createSalesman(req.body as Record<string, unknown>));
   app.put('/api/salesmen/:id', async (req) => books.updateSalesman(Number((req.params as Q).id), req.body as Record<string, unknown>));
   app.delete('/api/salesmen/:id', async (req) => books.deleteSalesman(Number((req.params as Q).id)));
-  app.post('/api/groups', async (req) => books.createGroup(req.body as { name: string; parentId: number }));
-  app.get('/api/ledgers', async () => {
-    const balances = new Map(R.yearBalances(books, todayISO()).map((b) => [b.id, b.balance]));
+  app.post('/api/groups', async (req) => books.createGroup(req.body as never));
+  app.put('/api/groups/:id', async (req) => books.updateGroup(Number((req.params as Q).id), req.body as never));
+  app.delete('/api/groups/:id', async (req) => { books.deleteGroup(Number((req.params as Q).id)); return { ok: true }; });
+  app.get('/api/ledgers', async (req) => {
+    const balances = new Map(R.yearBalances(books, asOf(req.query as Q)).map((b) => [b.id, b.balance]));
     return books.ledgers().map((l) => ({ ...l, balance: balances.get(l.id) ?? 0, bill_wise: books.isBillWise(l.id) }));
   });
   app.get('/api/ledgers/:id', async (req) => books.ledger(Number((req.params as Q).id)));
@@ -160,7 +162,11 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
   // ----- inventory masters -----
   app.get('/api/units', async () => books.units());
   app.post('/api/units', async (req) => books.createUnit(req.body as never));
+  app.put('/api/units/:id', async (req) => books.updateUnit(Number((req.params as Q).id), req.body as never));
+  app.delete('/api/units/:id', async (req) => { books.deleteUnit(Number((req.params as Q).id)); return { ok: true }; });
   app.get('/api/stock-groups', async () => books.stockGroups());
+  app.put('/api/stock-groups/:id', async (req) => books.updateStockGroup(Number((req.params as Q).id), (req.body as { name?: string } | null)?.name ?? ''));
+  app.delete('/api/stock-groups/:id', async (req) => { books.deleteStockGroup(Number((req.params as Q).id)); return { ok: true }; });
   app.post('/api/stock-groups', async (req) => books.createStockGroup((req.body as { name: string }).name));
   app.get('/api/items', async () => {
     const stock = new Map(R.stockSummary(books, todayISO()).map((s) => [s.id, s.closing_qty]));
@@ -177,6 +183,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
   });
   app.post('/api/items', async (req) => books.createItem(req.body as never));
   app.put('/api/items/:id', async (req) => books.updateItem(Number((req.params as Q).id), req.body as never));
+  app.delete('/api/items/:id', async (req) => { books.deleteItem(Number((req.params as Q).id)); return { ok: true }; });
   app.get('/api/items/:id/batches', async (req) => {
     const q = req.query as Q;
     return books.batches(Number((req.params as Q).id), q.asOf, 0, q.godownId ? Number(q.godownId) : null);
@@ -188,6 +195,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
   app.post('/api/godowns', async (req) => books.createGodown((req.body as { name?: string } | null)?.name ?? ''));
   app.put('/api/godowns/:id', async (req) => books.renameGodown(Number((req.params as Q).id), (req.body as { name?: string } | null)?.name ?? ''));
   /** Alt+S stock query: stock by godown and batch, and the last rates, for one item. */
+  app.delete('/api/godowns/:id', async (req) => { books.deleteGodown(Number((req.params as Q).id)); return { ok: true }; });
   app.get('/api/items/:id/query', async (req) => {
     const id = Number((req.params as Q).id);
     const item = books.item(id);
@@ -284,7 +292,14 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
     const bills = books.pendingBills({ asOf: asOf(q), ledgerId: num(q.ledgerId) });
     const kind = q.kind ?? 'receivable';
     const sm = text(q.salesman)?.toLowerCase();
-    return bills.filter((b) => (kind === 'receivable' ? b.pending > 0 : b.pending < 0) && (!sm || (b.salesman || '').toLowerCase() === sm));
+    // By party, as in Tally: a customer's advance or on-account receipt stays with the customer (and reduces what he
+    // owes), so the receivables total always equals the debtors' ledger balances. The same for suppliers.
+    const side = new Map<number, 'receivable' | 'payable'>();
+    const sideOf = (ledgerId: number) => {
+      if (!side.has(ledgerId)) side.set(ledgerId, books.groupPath(books.ledger(ledgerId).group_id).includes('Sundry Creditors') ? 'payable' : 'receivable');
+      return side.get(ledgerId)!;
+    };
+    return bills.filter((b) => sideOf(b.ledger_id) === kind && (!sm || (b.salesman || '').toLowerCase() === sm));
   });
   app.get('/api/reports/pending-bills/:ledgerId', async (req) => books.pendingBills({ ledgerId: Number((req.params as Q).ledgerId), asOf: (req.query as Q).asOf || undefined }));
   app.get('/api/reports/alerts', async (req) => R.alerts(books, asOf(req.query as Q)));
@@ -301,7 +316,10 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
   app.get('/api/reports/scheme-claims', async (req) => { const r = range(req.query as Q); return R.schemeClaims(books, r.from, r.to); });
   app.get('/api/reports/brs/:ledgerId', async (req) => R.bankReconciliation(books, Number((req.params as Q).ledgerId), asOf(req.query as Q)));
   app.get('/api/reports/pdc', async (req) => R.pdcRegister(books, asOf(req.query as Q)));
-  app.get('/api/reports/pending-orders', async (req) => R.pendingOrders(books, (req.query as Q).kind === 'purchase' ? 'purchase' : 'sales'));
+  app.get('/api/reports/pending-orders', async (req) => {
+    const kind = String((req.query as Q).kind ?? '');
+    return R.pendingOrders(books, kind === 'purchase' || kind === 'rejection_in' || kind === 'rejection_out' ? kind : 'sales');
+  });
   app.get('/api/reports/tds', async (req) => { const r = range(req.query as Q); return R.tdsRegister(books, r.from, r.to); });
   app.get('/api/reports/reminder/:ledgerId', async (req) => reminderMessage(books, Number((req.params as Q).ledgerId)));
 
@@ -367,7 +385,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
   });
   // Folders on this (main) PC that a cloud drive keeps in step with the internet, e.g. Google Drive for desktop.
   app.get('/api/backup/cloud-folders', async () => cloudFolders());
-  app.get('/api/audit', async () => books.auditLog());
+  app.get('/api/audit', async (req) => books.auditLog(req.query as Q));
   app.post('/api/client-error', { bodyLimit: 32 * 1024 }, async (req) => {
     const b = (req.body ?? {}) as { message?: string; stack?: string };
     logError(opts.errorLog, 'screen', Object.assign(new Error(String(b.message ?? '').slice(0, 500)), { stack: String(b.stack ?? '').slice(0, 8000) }));
@@ -448,7 +466,10 @@ export async function backup(books: Books, dir: string) {
   try { fs.mkdirSync(dir, { recursive: true }); } catch {
     throw new BooksError(`Cannot use the backup folder ${dir}. Is the pen drive plugged in?`);
   }
-  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
+  // The file name carries this PC's own date and time, so the right copy is easy to pick when restoring.
+  const n = new Date();
+  const p2 = (x: number) => String(x).padStart(2, '0');
+  const stamp = `${n.getFullYear()}-${p2(n.getMonth() + 1)}-${p2(n.getDate())}-${p2(n.getHours())}-${p2(n.getMinutes())}`;
   const file = path.join(dir, `stockwell-${stamp}.db`);
   const part = `${file}.part`;
   await books.db.backup(part);
@@ -461,10 +482,11 @@ export async function backup(books: Books, dir: string) {
       copy.prepare('SELECT COUNT(*) FROM vouchers').get();
     } finally { copy.close(); }
   } catch (e) {
-    fs.rmSync(part, { force: true });
+    for (const x of ['', '-shm', '-wal']) fs.rmSync(part + x, { force: true });
     throw new BooksError(`The backup copy did not check out (${(e as Error).message}). Try another folder or pen drive.`);
   }
   fs.renameSync(part, file);
+  for (const x of ['-shm', '-wal']) fs.rmSync(part + x, { force: true }); // left by the check above; not part of the copy
   prune(dir);
   return { file };
 }
@@ -479,7 +501,7 @@ function prune(dir: string) {
     if (!months.has(month)) { months.add(month); if (months.size <= 24) keep.add(f); }
   }
   for (const f of all) if (!keep.has(f)) { try { fs.unlinkSync(path.join(dir, f)); } catch { /* in use; try next time */ } }
-  for (const f of fs.readdirSync(dir)) if (f.endsWith('.db.part')) { try { fs.unlinkSync(path.join(dir, f)); } catch { /* ignore */ } }
+  for (const f of fs.readdirSync(dir)) if (/\.db\.part(-shm|-wal)?$/.test(f)) { try { fs.unlinkSync(path.join(dir, f)); } catch { /* ignore */ } }
 }
 
 /** Checks that a file is a whole Stockwell books file before it is restored. */

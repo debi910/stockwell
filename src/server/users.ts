@@ -156,7 +156,7 @@ function operatorBlocked(req: FastifyRequest, route: string, books: Books): stri
   if (m === 'DELETE') return 'Only an Owner can delete.';
   if (route.startsWith('/api/users')) return 'Only an Owner can manage users.';
   if (m === 'PUT' && route === '/api/company') return 'Only an Owner can change company settings.';
-  if (m === 'PUT' && (route === '/api/ledgers/:id' || route === '/api/items/:id' || route === '/api/salesmen/:id')) return 'Only an Owner can alter masters. You can still create new ones.';
+  if (m === 'PUT' && ['/api/ledgers/:id', '/api/items/:id', '/api/salesmen/:id', '/api/groups/:id', '/api/units/:id', '/api/stock-groups/:id'].includes(route)) return 'Only an Owner can alter masters. You can still create new ones.';
   if (route === '/api/vouchers/:id/cancel') return 'Only an Owner can cancel a voucher.';
   if (m === 'PUT' && (route === '/api/vouchers/:id' || route === '/api/vouchers/:id/ewb')) {
     const v = books.db.prepare(`SELECT date FROM vouchers WHERE id=?`).get(id) as { date: string } | undefined;
@@ -167,7 +167,7 @@ function operatorBlocked(req: FastifyRequest, route: string, books: Books): stri
   if (route.startsWith('/api/import/') || route.startsWith('/api/tally/') || route.startsWith('/api/export/')) return 'Only an Owner can import or export data.';
   if (m !== 'GET' && route.startsWith('/api/companies')) return 'Only an Owner can create a company.';
   if (route === '/api/backup') return 'Only an Owner can make a backup.';
-  if (route === '/api/items/gst-rate' || route === '/api/items/:id/prices' || (m !== 'GET' && route.startsWith('/api/godowns/'))) return 'Only an Owner can change rates and godowns.';
+  if (route === '/api/items/gst-rate' || route === '/api/items/:id/prices' || (m !== 'GET' && route.startsWith('/api/godowns'))) return 'Only an Owner can change rates and godowns.';
   if (route === '/api/vouchers/:id/bounce' || route === '/api/vouchers/:id/bank-date') return 'Only an Owner can mark cheques and bank dates.';
   if (['/api/reports/tds', '/api/reports/brs/:ledgerId', '/api/gst/gstr2b'].includes(route)) return 'Only an Owner can see this report.';
   return null;

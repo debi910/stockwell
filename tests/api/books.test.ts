@@ -88,7 +88,8 @@ describe('vouchers', () => {
     });
     const pending = await ctx.call<any[]>('GET', `/api/reports/outstanding?asOf=2026-10-31`);
     const ramesh = pending.filter((b) => b.ledger_id === m.ramesh.id);
-    expect(ramesh.map((b) => [b.ref, b.pending])).toEqual([[s2.number, s2.total]]);
+    // The bill still due, and the extra ₹100 as an advance that counts against it (so the total is the ledger balance).
+    expect(ramesh.map((b) => [b.ref, b.pending])).toEqual([[s2.number, s2.total], [expect.any(String), -10000]]);
     // The extra ₹100 sits as an on-account credit.
     const all = await ctx.call<any[]>('GET', `/api/reports/pending-bills/${m.ramesh.id}`);
     expect(all.some((b) => b.pending === -10000)).toBe(true);

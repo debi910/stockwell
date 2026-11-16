@@ -84,10 +84,28 @@ export function gstr1(books: Books, period: string, opts: { toPeriod?: string; i
   const hsnB2B = new Map<string, Record<string, number | string>>();
   const hsnB2C = new Map<string, Record<string, number | string>>();
   const problems: string[] = [];
+  // The same figures table by table for the screen, with the vouchers behind each (amounts in paise).
+  type SecVoucher = { id: number; type: string; number: string; date: string; party: string; gstin: string; taxable: number; igst: number; cgst: number; sgst: number };
+  const sections = new Map<string, { key: string; label: string; count: number; taxable: number; igst: number; cgst: number; sgst: number; vouchers: SecVoucher[] }>();
+  const SECTION_LABEL: Record<string, string> = {
+    b2b: 'B2B invoices (table 4A): to GST-registered buyers', b2cl: 'B2C large invoices (table 5): inter-state above ₹1 lakh',
+    b2cs: 'B2C small (table 7): all other sales to unregistered buyers', cdnr: 'Credit notes to registered buyers (table 9B)',
+    cdnur: 'Credit notes to unregistered buyers (table 9B)', nil: 'Nil rated, exempt and non-GST (table 8)',
+  };
+  const note = (key: string, v: Inv, lines: InvLine[], sign: number) => {
+    if (!lines.length) return;
+    const sec = sections.get(key) ?? { key, label: SECTION_LABEL[key], count: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, vouchers: [] };
+    const sum = (f: (l: InvLine) => number) => sign * lines.reduce((a, l) => a + f(l), 0);
+    const row = { id: v.id, type: v.type, number: v.number, date: v.date, party: v.party_name ?? '', gstin: v.party_gstin, taxable: sum((l) => l.taxable), igst: sum((l) => l.igst), cgst: sum((l) => l.cgst), sgst: sum((l) => l.sgst) };
+    sec.count += 1; sec.taxable += row.taxable; sec.igst += row.igst; sec.cgst += row.cgst; sec.sgst += row.sgst;
+    sec.vouchers.push(row);
+    sections.set(key, sec);
+  };
 
   for (const v of live) {
     const sign = v.type === 'credit_note' ? -1 : 1;
     const taxed = v.lines.filter(isTaxed);
+    note('nil', v, v.lines.filter((x) => !isTaxed(x)), sign);
     const itms = byRate(taxed).map(([rt, x], i) => ({
       num: i + 1,
       itm_det: { txval: r2(x.txval), rt, iamt: r2(x.iamt), camt: r2(x.camt), samt: r2(x.samt), csamt: 0 },
@@ -117,15 +135,18 @@ export function gstr1(books: Books, period: string, opts: { toPeriod?: string; i
       const list = b2bMap.get(v.party_gstin) ?? [];
       list.push({ inum: v.number, idt: ddmmyyyy(v.date), val: r2(v.total), pos: v.place_of_supply, rchrg: 'N', inv_typ: 'R', itms });
       b2bMap.set(v.party_gstin, list);
+      note('b2b', v, taxed, sign);
     } else if (v.type === 'credit_note' && isB2B(v)) {
       const list = cdnrMap.get(v.party_gstin) ?? [];
       list.push({ ntty: 'C', nt_num: v.number, nt_dt: ddmmyyyy(v.date), val: r2(v.total), pos: v.place_of_supply, rchrg: 'N', inv_typ: 'R', itms });
       cdnrMap.set(v.party_gstin, list);
+      note('cdnr', v, taxed, sign);
     } else if (v.type === 'sales' && !v.intra && v.total > 1_00_000_00) {
       // Inter-state sale to an unregistered buyer above ₹1 lakh (B2C large, from 1 Aug 2024).
       const list = b2cl.get(v.place_of_supply) ?? [];
       list.push({ inum: v.number, idt: ddmmyyyy(v.date), val: r2(v.total), itms: itms.map((x) => ({ num: x.num, itm_det: { txval: x.itm_det.txval, rt: x.itm_det.rt, iamt: x.itm_det.iamt, csamt: 0 } })) });
       b2cl.set(v.place_of_supply, list);
+      note('b2cl', v, taxed, sign);
     } else {
       const orig = v.type === 'credit_note' && v.ref_no ? original.get(v.ref_no, v.id) as { total: number; intra: number; party_gstin: string } | undefined : undefined;
       if (orig && !orig.intra && !isValidGstin(orig.party_gstin) && orig.total > 1_00_000_00) {
@@ -134,8 +155,10 @@ export function gstr1(books: Books, period: string, opts: { toPeriod?: string; i
           typ: 'B2CL', ntty: 'C', nt_num: v.number, nt_dt: ddmmyyyy(v.date), val: r2(v.total), pos: v.place_of_supply,
           itms: itms.map((x) => ({ num: x.num, itm_det: { txval: x.itm_det.txval, rt: x.itm_det.rt, iamt: x.itm_det.iamt, csamt: 0 } })),
         });
+        note('cdnur', v, taxed, sign);
         continue;
       }
+      note('b2cs', v, taxed, sign);
       // B2C small, net of credit notes to unregistered buyers.
       for (const [rt, x] of byRate(taxed)) {
         const sply = v.intra ? 'INTRA' : 'INTER';
@@ -185,6 +208,7 @@ export function gstr1(books: Books, period: string, opts: { toPeriod?: string; i
   if (opts.iff) {
     // QRMP: the Invoice Furnishing Facility in the first two months of a quarter carries B2B invoices and notes only.
     b2cl.clear(); b2cs.clear(); cdnur.length = 0; nil.clear(); hsnB2B.clear(); hsnB2C.clear(); docDet.length = 0;
+    for (const k of [...sections.keys()]) if (k !== 'b2b' && k !== 'cdnr') sections.delete(k);
   }
   if (b2bMap.size) out.b2b = [...b2bMap.entries()].map(([ctin, inv]) => ({ ctin, inv }));
   if (b2cl.size) out.b2cl = [...b2cl.entries()].map(([pos, inv]) => ({ pos, inv }));
@@ -205,7 +229,13 @@ export function gstr1(books: Books, period: string, opts: { toPeriod?: string; i
     taxable: live.reduce((a, v) => a + (v.type === 'credit_note' ? -1 : 1) * v.lines.filter(isTaxed).reduce((x, l) => x + l.taxable, 0), 0),
     nilExempt: live.reduce((a, v) => a + (v.type === 'credit_note' ? -1 : 1) * v.lines.filter((l) => !isTaxed(l)).reduce((x, l) => x + l.taxable, 0), 0),
   };
-  return { json: out, summary, missingGstin: !company.gstin, problems: [...new Set(problems)] };
+  const order = Object.keys(SECTION_LABEL);
+  return {
+    json: out, summary, missingGstin: !company.gstin, problems: [...new Set(problems)],
+    sections: [...sections.values()].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key)),
+    // The bills left out of the return, so they can still be reached from here.
+    cancelled: all.filter((v) => v.cancelled).map((v) => ({ id: v.id, type: v.type, number: v.number, date: v.date, party: v.party_name ?? '' })),
+  };
 }
 
 type Heads = { igst: number; cgst: number; sgst: number };
@@ -294,6 +324,10 @@ export function ewayBillJson(books: Books, voucherIds: number[]) {
     if (v.type !== 'sales') throw new BooksError(`${v.number} is not a sales invoice.`);
     if (v.cancelled) throw new BooksError(`${v.number} is cancelled, so it needs no e-Way Bill.`);
     const party = books.ledger(v.party_id!);
+    // The e-Way Bill portal rejects a bill without both PIN codes; say so here, not after the upload.
+    const pin = (x: unknown) => /^[1-9]\d{5}$/.test(String(x ?? '').trim());
+    if (!pin(c.pincode)) throw new BooksError('Add the company PIN code first (F3). The e-Way Bill portal needs it.');
+    if (!pin(party.pincode)) throw new BooksError(`${v.number}: add the PIN code of ${party.name} (Gateway, Alter, Ledger). The e-Way Bill portal needs it.`);
     const lines = v.lines as Record<string, any>[];
     const main = [...lines].sort((a, b) => b.taxable - a.taxable)[0];
     const toState = Number(party.state_code || c.state_code);

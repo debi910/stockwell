@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { DB } from './db';
 import { computeBill, isIntraState, isValidGstin, schemeFreeQty, stateFromGstin } from '../core/gst';
-import { addDays, daysBetween, financialYear, shortDate, todayISO } from '../core/dates';
+import { addDays, daysBetween, financialYear, parseDate, shortDate, todayISO } from '../core/dates';
 import { formatINR } from '../core/money';
 import type { Nature } from '../core/groups';
 
@@ -194,6 +194,15 @@ export class Books {
     const allowed = Object.keys(this.company()).filter((k) => !['id', 'last_backup', 'last_cloud_backup', 'backup_error'].includes(k));
     const keys = Object.keys(patch).filter((k) => allowed.includes(k));
     if (patch.gstin && !isValidGstin(patch.gstin)) fail('The company GSTIN is not valid. Check the 15 characters.');
+    if (patch.name !== undefined) {
+      if (typeof patch.name !== 'string' || !patch.name.trim()) fail('The company name cannot be empty.');
+      patch.name = patch.name.trim();
+    }
+    if (patch.pincode !== undefined && patch.pincode !== null && String(patch.pincode).trim() !== '' && !/^[1-9]\d{5}$/.test(String(patch.pincode).trim())) fail('The PIN code is 6 digits.');
+    if (patch.email !== undefined && patch.email !== null && String(patch.email).trim() !== '' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(patch.email).trim())) fail('The e-mail address does not look right.');
+    if (patch.phone !== undefined && patch.phone !== null && String(patch.phone).trim() !== '' && !/^[0-9+\-() ,/]{6,40}$/.test(String(patch.phone).trim())) fail('The phone number may have only digits, spaces and + - ( ) , /');
+    // The books start date may be typed like every other date (1-4-26).
+    if (typeof patch.books_from === 'string' && !/^\d{4}-\d{2}-\d{2}$/.test(patch.books_from)) patch.books_from = parseDate(patch.books_from) ?? patch.books_from;
     if (patch.gstin) patch.state_code = stateFromGstin(patch.gstin) ?? patch.state_code;
     if (!keys.length) return this.company();
     const before = this.company();
@@ -206,12 +215,20 @@ export class Books {
       if (patch[k] !== undefined && !(Number(patch[k]) >= 0)) fail('Amounts and days in settings cannot be negative.');
     }
     if (patch.gst_filing !== undefined && !['monthly', 'quarterly'].includes(String(patch.gst_filing))) fail('GST filing must be monthly or quarterly.');
-    if (patch.price_levels !== undefined) patch.price_levels = String(patch.price_levels ?? '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 10).join(', ');
+    if (patch.price_levels !== undefined) {
+      const seen = new Set<string>();
+      patch.price_levels = String(patch.price_levels ?? '').split(',').map((x) => x.trim()).filter((x) => x && !seen.has(x.toLowerCase()) && !!seen.add(x.toLowerCase())).slice(0, 10).join(', ');
+    }
     if (patch.backup_every_hours !== undefined && ![0, 1, 2, 4, 8, 12].includes(Number(patch.backup_every_hours))) fail('Back up every 1, 2, 4, 8 or 12 hours, or 0 for once a day.');
     for (const k of ['backup_dir', 'cloud_backup_dir'] as const) {
       if (patch[k] !== undefined && typeof patch[k] !== 'string') fail('A backup folder must be a folder path.');
       if (patch[k]) patch[k] = String(patch[k]).trim();
+      // A folder name alone would land inside Stockwell's own program folder.
+      if (patch[k] && !/^([A-Za-z]:[\\/]|\\\\|\/)/.test(String(patch[k]))) fail('Give the full path of the backup folder, like D:\\Stockwell Backups.');
     }
+    const dirs = { backup: patch.backup_dir ?? before.backup_dir, cloud: patch.cloud_backup_dir ?? before.cloud_backup_dir };
+    const same = (a: unknown, b: unknown) => !!a && !!b && String(a).replace(/[\\/]+$/, '').toLowerCase() === String(b).replace(/[\\/]+$/, '').toLowerCase();
+    if ((patch.backup_dir !== undefined || patch.cloud_backup_dir !== undefined) && same(dirs.backup, dirs.cloud)) fail('The cloud backup folder must be a different folder from the backup folder.');
     if (patch.allow_negative_stock !== undefined) patch.allow_negative_stock = patch.allow_negative_stock ? 1 : 0;
     if (patch.msme_interest_rate !== undefined && !(Number(patch.msme_interest_rate) >= 0 && Number(patch.msme_interest_rate) <= 100)) fail('Enter the MSME interest rate as a yearly percentage, e.g. 16.5.');
     this.db.prepare(`UPDATE company SET ${keys.map((k) => `${k}=@${k}`).join(', ')} WHERE id=1`).run(patch);
@@ -227,15 +244,70 @@ export class Books {
     return this.db.prepare(`SELECT * FROM groups ORDER BY name`).all() as Group[];
   }
 
-  createGroup(g: { name: string; parentId: number }) {
+  createGroup(g: { name: string; parentId: number | null; nature?: Nature }) {
     if (!g || typeof g !== 'object') fail('The group details are missing.');
-    if (g.parentId === undefined || g.parentId === null || (g.parentId as unknown) === '') fail('Choose the group it comes under.');
-    if (typeof g.name !== 'string') fail('Group name is required.');
-    const parent = this.group(g.parentId);
-    const name = g.name?.trim() || fail('Group name is required.');
+    const name = this.masterName(g.name, 'Group name');
+    if (this.db.prepare(`SELECT 1 FROM groups WHERE name=?`).get(name)) fail(`A group named "${name}" already exists.`);
+    let parent: Group | null = null;
+    if (g.parentId === undefined || g.parentId === null || (g.parentId as unknown) === '') {
+      // A primary group (Tally's "Under: Primary") needs its nature, since there is no parent to take it from.
+      if (!['asset', 'liability', 'income', 'expense'].includes(String(g.nature))) fail('Choose the group it comes under.');
+    } else parent = this.group(g.parentId);
     const r = this.db.prepare(`INSERT INTO groups (name, parent_id, nature, direct) VALUES (?, ?, ?, ?)`)
-      .run(name, parent.id, parent.nature, parent.direct);
+      .run(name, parent?.id ?? null, parent?.nature ?? g.nature, parent?.direct ?? 0);
+    this.audit('group', Number(r.lastInsertRowid), 'create', { name });
     return this.group(Number(r.lastInsertRowid));
+  }
+
+  /** A master's name: needed, trimmed, and short enough to print. */
+  private masterName(v: unknown, what: string, max = 100): string {
+    if (typeof v !== 'string' || !v.trim()) fail(`${what} is required.`);
+    const n = (v as string).trim();
+    if (n.length > max) fail(`${what} is too long (at most ${max} letters).`);
+    return n;
+  }
+
+  private subGroupIds(id: number): number[] {
+    const out: number[] = [];
+    const walk = (p: number) => { for (const c of this.db.prepare(`SELECT id FROM groups WHERE parent_id=?`).all(p) as { id: number }[]) { out.push(c.id); walk(c.id); } };
+    walk(id);
+    return out;
+  }
+
+  updateGroup(id: number, patch: { name?: string; parentId?: number | null }) {
+    const before = this.group(id);
+    if (!patch || typeof patch !== 'object') fail('The group details are missing.');
+    const name = patch.name === undefined ? before.name : this.masterName(patch.name, 'Group name');
+    const parentId = patch.parentId === undefined ? before.parent_id : patch.parentId;
+    if (before.builtin && (name !== before.name || parentId !== before.parent_id)) fail(`"${before.name}" is one of Stockwell's own groups (reports depend on it) and cannot be changed. Make a group under it instead.`);
+    if (name.toLowerCase() !== before.name.toLowerCase() && this.db.prepare(`SELECT 1 FROM groups WHERE name=?`).get(name)) fail(`A group named "${name}" already exists.`);
+    let nature = before.nature, direct = before.direct;
+    if (parentId !== before.parent_id) {
+      if (parentId === null) fail('Choose the group it comes under.');
+      const parent = this.group(parentId as number);
+      if (parent.id === id || this.subGroupIds(id).includes(parent.id)) fail('A group cannot come under itself.');
+      if (parent.nature !== before.nature) {
+        const ids = [id, ...this.subGroupIds(id)];
+        const used = this.db.prepare(`SELECT COUNT(*) n FROM ledgers WHERE group_id IN (${ids.join(',')})`).get() as { n: number };
+        if (used.n) fail(`"${before.name}" has ledgers, so it can only move under another ${before.nature} group.`);
+      }
+      nature = parent.nature; direct = parent.direct;
+    }
+    this.db.transaction(() => {
+      this.db.prepare(`UPDATE groups SET name=?, parent_id=?, nature=?, direct=? WHERE id=?`).run(name, parentId, nature, direct, id);
+      for (const c of this.subGroupIds(id)) this.db.prepare(`UPDATE groups SET nature=?, direct=? WHERE id=?`).run(nature, direct, c);
+      this.audit('group', id, 'update', { name, before: before.name });
+    })();
+    return this.group(id);
+  }
+
+  deleteGroup(id: number) {
+    const g = this.group(id);
+    if (g.builtin) fail(`"${g.name}" is one of Stockwell's own groups and cannot be deleted.`);
+    if (this.db.prepare(`SELECT 1 FROM groups WHERE parent_id=?`).get(id)) fail(`"${g.name}" has groups under it. Delete or move those first.`);
+    const used = this.db.prepare(`SELECT COUNT(*) n FROM ledgers WHERE group_id=?`).get(id) as { n: number };
+    if (used.n) fail(`"${g.name}" has ${used.n} ledger${used.n === 1 ? '' : 's'} under it. Move them to another group first.`);
+    this.db.transaction(() => { this.db.prepare(`DELETE FROM groups WHERE id=?`).run(id); this.audit('group', id, 'delete', g); })();
   }
 
   group(id: number): Group {
@@ -272,6 +344,12 @@ export class Books {
 
   ledgerByName(name: string): Ledger | undefined {
     return this.db.prepare(`SELECT * FROM ledgers WHERE name=?`).get(name) as Ledger | undefined;
+  }
+
+  /** The ledger a bill posts to when none is picked: Stockwell's own Sales / Purchase ledger, whatever it is now called. */
+  defaultAccount(kind: 'sales' | 'purchase'): Ledger | undefined {
+    const group = kind === 'sales' ? 'Sales Accounts' : 'Purchase Accounts';
+    return this.db.prepare(`SELECT l.* FROM ledgers l JOIN groups g ON g.id=l.group_id WHERE g.name=? ORDER BY l.builtin DESC, l.id LIMIT 1`).get(group) as Ledger | undefined;
   }
 
   taxLedger(kind: 'cgst' | 'sgst' | 'igst' | 'roundoff'): Ledger {
@@ -341,6 +419,7 @@ export class Books {
 
   createLedger(input: Partial<Ledger> & { name: string; group_id: number }) {
     const l = this.cleanLedger(input);
+    if (l.group_id === undefined || l.group_id === null) fail('Choose the group this ledger comes under.');
     this.group(l.group_id!);
     if (this.ledgerByName(l.name!)) fail(`A ledger named "${l.name}" already exists.`);
     this.checkOpening(l.group_id!, l.opening);
@@ -512,10 +591,36 @@ export class Books {
     return this.db.prepare(`SELECT * FROM units ORDER BY symbol`).all();
   }
 
+  private cleanUnit(u: { symbol?: unknown; name?: unknown; uqc?: unknown }, selfId = 0) {
+    if (!u || typeof u !== 'object') fail('The unit details are missing.');
+    const symbol = this.masterName(u.symbol, 'Unit symbol', 20);
+    if (this.db.prepare(`SELECT 1 FROM units WHERE symbol=? AND id<>?`).get(symbol, selfId)) fail(`A unit named "${symbol}" already exists.`);
+    const name = typeof u.name === 'string' && u.name.trim() ? this.masterName(u.name, 'Formal name', 60) : symbol;
+    const uqc = String(u.uqc || 'OTH').trim().toUpperCase();
+    if (!/^[A-Z]{2,3}$/.test(uqc)) fail('The GST unit (UQC) is three letters, like PCS or KGS.');
+    return { symbol, name, uqc };
+  }
+
   createUnit(u: { symbol: string; name?: string; uqc?: string }) {
-    const symbol = u.symbol?.trim() || fail('Unit symbol is required.');
-    const r = this.db.prepare(`INSERT INTO units (symbol, name, uqc) VALUES (?, ?, ?)`).run(symbol, u.name || symbol, (u.uqc || 'OTH').toUpperCase());
+    const c = this.cleanUnit(u);
+    const r = this.db.prepare(`INSERT INTO units (symbol, name, uqc) VALUES (?, ?, ?)`).run(c.symbol, c.name, c.uqc);
+    this.audit('unit', Number(r.lastInsertRowid), 'create', c);
     return this.db.prepare(`SELECT * FROM units WHERE id=?`).get(r.lastInsertRowid);
+  }
+
+  updateUnit(id: number, u: { symbol?: string; name?: string; uqc?: string }) {
+    const before = (this.db.prepare(`SELECT * FROM units WHERE id=?`).get(id) as { symbol: string; name: string; uqc: string } | undefined) ?? fail('Unit not found.');
+    const c = this.cleanUnit({ ...before, ...u }, id);
+    this.db.prepare(`UPDATE units SET symbol=?, name=?, uqc=? WHERE id=?`).run(c.symbol, c.name, c.uqc, id);
+    this.audit('unit', id, 'update', { ...c, before: before.symbol });
+    return this.db.prepare(`SELECT * FROM units WHERE id=?`).get(id);
+  }
+
+  deleteUnit(id: number) {
+    const u = (this.db.prepare(`SELECT * FROM units WHERE id=?`).get(id) as { symbol: string } | undefined) ?? fail('Unit not found.');
+    const used = this.db.prepare(`SELECT COUNT(*) n FROM items WHERE unit_id=? OR alt_unit_id=?`).get(id, id) as { n: number };
+    if (used.n) fail(`"${u.symbol}" is the unit of ${used.n} stock item${used.n === 1 ? '' : 's'} and cannot be deleted.`);
+    this.db.transaction(() => { this.db.prepare(`DELETE FROM units WHERE id=?`).run(id); this.audit('unit', id, 'delete', u); })();
   }
 
   stockGroups() {
@@ -523,9 +628,46 @@ export class Books {
   }
 
   createStockGroup(name: string) {
-    const n = name?.trim() || fail('Stock group name is required.');
+    const n = this.masterName(name, 'Stock group name');
+    if (this.db.prepare(`SELECT 1 FROM stock_groups WHERE name=?`).get(n)) fail(`A stock group named "${n}" already exists.`);
     const r = this.db.prepare(`INSERT INTO stock_groups (name) VALUES (?)`).run(n);
+    this.audit('stock group', Number(r.lastInsertRowid), 'create', { name: n });
     return this.db.prepare(`SELECT * FROM stock_groups WHERE id=?`).get(r.lastInsertRowid);
+  }
+
+  updateStockGroup(id: number, name: string) {
+    const before = (this.db.prepare(`SELECT * FROM stock_groups WHERE id=?`).get(id) as { name: string } | undefined) ?? fail('Stock group not found.');
+    const n = this.masterName(name, 'Stock group name');
+    if (this.db.prepare(`SELECT 1 FROM stock_groups WHERE name=? AND id<>?`).get(n, id)) fail(`A stock group named "${n}" already exists.`);
+    this.db.prepare(`UPDATE stock_groups SET name=? WHERE id=?`).run(n, id);
+    this.audit('stock group', id, 'update', { name: n, before: before.name });
+    return this.db.prepare(`SELECT * FROM stock_groups WHERE id=?`).get(id);
+  }
+
+  deleteStockGroup(id: number) {
+    const g = (this.db.prepare(`SELECT * FROM stock_groups WHERE id=?`).get(id) as { name: string } | undefined) ?? fail('Stock group not found.');
+    const used = this.db.prepare(`SELECT COUNT(*) n FROM items WHERE stock_group_id=?`).get(id) as { n: number };
+    if (used.n) fail(`"${g.name}" has ${used.n} stock item${used.n === 1 ? '' : 's'}. Move them to another stock group first.`);
+    this.db.transaction(() => { this.db.prepare(`DELETE FROM stock_groups WHERE id=?`).run(id); this.audit('stock group', id, 'delete', g); })();
+  }
+
+  deleteItem(id: number) {
+    const i = this.item(id);
+    const used = this.db.prepare(`SELECT COUNT(*) n FROM inventory WHERE item_id=?`).get(id) as { n: number };
+    if (used.n) fail(`"${i.name}" is used in vouchers and cannot be deleted.`);
+    if (i.opening_qty || i.opening_value) fail(`"${i.name}" has opening stock. Set it to zero first, so the opening totals stay right.`);
+    this.db.transaction(() => {
+      this.db.prepare(`DELETE FROM batches WHERE item_id=?`).run(id);
+      this.db.prepare(`DELETE FROM items WHERE id=?`).run(id);
+      this.audit('item', id, 'delete', i);
+    })();
+  }
+
+  deleteGodown(id: number) {
+    const g = (this.db.prepare(`SELECT * FROM godowns WHERE id=?`).get(id) as { name: string } | undefined) ?? fail('Godown not found.');
+    if (id === 1) fail(`"${g.name}" is the main godown and cannot be deleted.`);
+    if (this.db.prepare(`SELECT 1 FROM inventory WHERE godown_id=? LIMIT 1`).get(id)) fail(`"${g.name}" is used in vouchers and cannot be deleted.`);
+    this.db.transaction(() => { this.db.prepare(`DELETE FROM godowns WHERE id=?`).run(id); this.audit('godown', id, 'delete', g); })();
   }
 
   items() {
@@ -539,7 +681,10 @@ export class Books {
     for (const p of this.db.prepare(`SELECT item_id, level, rate FROM price_list`).all() as { item_id: number; level: string; rate: number }[]) {
       prices.set(p.item_id, { ...(prices.get(p.item_id) ?? {}), [p.level]: p.rate });
     }
-    return rows.map((r) => ({ ...r, id: r.id as number, rates: rates.get(r.id as number) ?? [], prices: prices.get(r.id as number) ?? {} }));
+    // The rate in force today (after any dated change), for lists; `gst_rate` stays the item's base rate.
+    const today = todayISO();
+    const now = (id: number, base: number) => (rates.get(id) ?? []).filter((x) => x.from_date <= today).pop()?.gst_rate ?? base;
+    return rows.map((r) => ({ ...r, id: r.id as number, gst_rate_now: now(r.id as number, r.gst_rate as number), rates: rates.get(r.id as number) ?? [], prices: prices.get(r.id as number) ?? {} }));
   }
 
   // ---------- GST rate changes (applicable from a date) ----------
@@ -611,6 +756,7 @@ export class Books {
 
   renameGodown(id: number, name: string) {
     const n = String(name ?? '').trim() || fail('Godown name is required.');
+    if (n.length > 60) fail('The godown name is too long.');
     if (!this.db.prepare(`SELECT 1 FROM godowns WHERE id=?`).get(id)) fail('Godown not found.');
     if (this.db.prepare(`SELECT 1 FROM godowns WHERE name=? AND id<>?`).get(n, id)) fail(`A godown named "${n}" already exists.`);
     this.db.prepare(`UPDATE godowns SET name=? WHERE id=?`).run(n, id);
@@ -721,6 +867,18 @@ export class Books {
     }
     // Batch items keep their opening stock in batches: move the difference into the "Opening" batch, so batch-wise stock matches.
     const after = this.item(id);
+    if (after.track_batch && !before.track_batch) {
+      // Batches switched on for an item that already has stock: what is on the shelf goes into one batch ("Opening"),
+      // so it can still be sold. New purchases then bring their own batches.
+      const moved = this.db.prepare(`SELECT 1 FROM inventory WHERE item_id=? AND batch_id IS NULL LIMIT 1`).get(id);
+      const inBatches = (this.db.prepare(`SELECT COALESCE(SUM(opening_qty),0) q FROM batches WHERE item_id=?`).get(id) as { q: number }).q;
+      if (moved || after.opening_qty - inBatches > 0) {
+        const ob = this.db.prepare(`SELECT id FROM batches WHERE item_id=? AND batch_no='Opening'`).get(id) as { id: number } | undefined;
+        const bid = ob?.id ?? Number(this.db.prepare(`INSERT INTO batches (item_id, batch_no, opening_qty) VALUES (?, 'Opening', 0)`).run(id).lastInsertRowid);
+        this.db.prepare(`UPDATE batches SET opening_qty=opening_qty+? WHERE id=?`).run(Math.round((after.opening_qty - inBatches) * 1000) / 1000, bid);
+        this.db.prepare(`UPDATE inventory SET batch_id=? WHERE item_id=? AND batch_id IS NULL`).run(bid, id);
+      }
+    }
     if (after.track_batch && patch.opening_qty !== undefined && Number(patch.opening_qty) !== before.opening_qty) {
       const inBatches = (this.db.prepare(`SELECT COALESCE(SUM(opening_qty),0) q FROM batches WHERE item_id=?`).get(id) as { q: number }).q;
       const diff = Math.round((after.opening_qty - inBatches) * 1000) / 1000;
@@ -797,10 +955,15 @@ export class Books {
     })();
   }
 
-  updateVoucher(id: number, input: VoucherInput) {
+  updateVoucher(id: number, input: VoucherInput & { rev?: number }) {
     return this.db.transaction(() => {
+      if (!this.db.prepare(`SELECT 1 FROM vouchers WHERE id=?`).get(id)) fail('This voucher is no longer in the books: it was deleted, perhaps on another PC. Press Esc to leave it.');
       const before = this.voucher(id);
       if (before.cancelled) fail('A cancelled voucher cannot be changed.');
+      // Two PCs with the same voucher open: the second save must not quietly undo the first.
+      if (input.rev !== undefined && input.rev !== null && Number(input.rev) !== before.rev) {
+        fail(`${before.number} was changed on another PC after you opened it. Press Esc and open it again to see the change, then make yours.`);
+      }
       const touched = [...this.itemsOf(id), ...this.lineItemIds(input)];
       const lows = this.stockLows(touched);
       const v = this.writeVoucher({ ...input, type: before.type as VoucherType }, before);
@@ -1150,7 +1313,7 @@ export class Books {
       mode = input.mode === 'accounting' ? 'accounting' : 'item';
       if (mode === 'accounting' && !vt.books) fail(`A ${vt.label} always has items.`);
       const account = vt.books && mode === 'item'
-        ? this.ledger(input.accountId ?? (type === 'sales' || type === 'credit_note' ? this.ledgerByName('Sales')?.id : this.ledgerByName('Purchase')?.id) ?? fail('Choose the sales or purchase ledger.'))
+        ? this.ledger(input.accountId ?? this.defaultAccount(type === 'sales' || type === 'credit_note' ? 'sales' : 'purchase')?.id ?? fail('Choose the sales or purchase ledger.'))
         : null;
       if (account && account.id === party.id) fail('The party and the sales/purchase ledger cannot be the same.');
       const pos = party.state_code || company.state_code;
@@ -1618,7 +1781,9 @@ export class Books {
     const charges = this.db.prepare(`SELECT c.*, l.name AS ledger_name FROM voucher_charges c JOIN ledgers l ON l.id=c.ledger_id WHERE voucher_id=? ORDER BY line_no`).all(id);
     const against = v!.against_id ? this.db.prepare(`SELECT id, type, number, date FROM vouchers WHERE id=?`).get(v!.against_id) : null;
     const followers = this.db.prepare(`SELECT id, type, number, date FROM vouchers WHERE against_id=? AND cancelled=0`).all(id);
-    return { ...v!, entries, lines, bills, taxLines, charges, against, followers };
+    // Goes up with every change to this voucher; the screen sends it back on save (see updateVoucher).
+    const rev = (this.db.prepare(`SELECT COALESCE(MAX(id),0) r FROM audit WHERE entity='voucher' AND entity_id=?`).get(id) as { r: number }).r;
+    return { ...v!, entries, lines, bills, taxLines, charges, against, followers, rev };
   }
 
   vouchers(opts: { from?: string; to?: string; type?: string; ledgerId?: number; salesman?: string } = {}) {
@@ -1650,16 +1815,17 @@ export class Books {
         b.ref, SUM(b.amount) AS pending,
         MIN(CASE WHEN b.kind='new' THEN b.date END) AS bill_date,
         MIN(CASE WHEN b.kind='new' THEN b.due_date END) AS due_date,
-        MAX(CASE WHEN b.kind='new' THEN b.amount END) AS bill_amount
+        MAX(CASE WHEN b.kind='new' THEN b.amount END) AS bill_amount, MIN(b.date) AS first_date
       FROM bills b JOIN ledgers l ON l.id=b.ledger_id
       WHERE b.date<=? ${filter}
       GROUP BY b.ledger_id, b.ref HAVING SUM(b.amount)<>0
       ORDER BY l.name, COALESCE(MIN(CASE WHEN b.kind='new' THEN b.date END), MIN(b.date)), MIN(b.id)`).all(...args) as {
         ledger_id: number; ledger_name: string; phone: string; beat: string; salesman: string; credit_days: number;
-        msme_buyer: number; msme_supplier: number; ref: string; pending: number; bill_date: string | null; due_date: string | null; bill_amount: number | null;
+        msme_buyer: number; msme_supplier: number; ref: string; pending: number; bill_date: string | null; due_date: string | null; bill_amount: number | null; first_date: string;
       }[];
     return rows.map((r) => {
-      const billDate = r.bill_date ?? asOf;
+      // Money on account has no bill of its own: it is dated the day it was received or paid.
+      const billDate = r.bill_date ?? r.first_date ?? asOf;
       const due = r.due_date ?? billDate;
       return { ...r, bill_date: billDate, due_date: due, age_days: daysBetween(billDate, asOf), overdue_days: Math.max(0, daysBetween(due, asOf)) };
     });
@@ -1671,7 +1837,41 @@ export class Books {
       .run(entity, id, action, JSON.stringify(data), currentUser.getStore()?.name ?? null);
   }
 
-  auditLog(limit = 200) {
-    return this.db.prepare(`SELECT * FROM audit ORDER BY id DESC LIMIT ?`).all(limit);
+  /** The edit log, newest first, with each row naming what was changed (voucher number, ledger name) and how. */
+  auditLog(opts: { limit?: number; from?: string; to?: string } = {}) {
+    const limit = Math.min(Math.max(Number(opts.limit) || 500, 1), 5000);
+    // `at` is stored in UTC; the period is in local days, so take a day either side and let the screen trim.
+    const rows = this.db.prepare(`SELECT * FROM audit WHERE date(at) BETWEEN date(?, '-1 day') AND date(?, '+1 day') ORDER BY id DESC LIMIT ?`)
+      .all(opts.from || '0001-01-02', opts.to || '9998-12-30', limit) as { id: number; entity: string; entity_id: number | null; action: string; data: string | null; at: string; user_name: string | null }[];
+    const vq = this.db.prepare(`SELECT number, type, date FROM vouchers WHERE id=?`);
+    const TABLE: Record<string, [string, string]> = { ledger: ['ledgers', 'name'], item: ['items', 'name'], group: ['groups', 'name'], 'stock group': ['stock_groups', 'name'], unit: ['units', 'symbol'], godown: ['godowns', 'name'], salesman: ['salesmen', 'name'] };
+    return rows.map((r) => {
+      let d: Record<string, any> = {};
+      try { d = JSON.parse(r.data ?? '{}') ?? {}; } catch { /* an old row with no details */ }
+      let what = r.entity === 'company' ? 'Company settings' : `${r.entity} #${r.entity_id}`;
+      let voucher: { id: number; type: string } | null = null;
+      let detail = '';
+      if (r.entity === 'voucher') {
+        const v = vq.get(r.entity_id) as { number: string; type: VoucherType; date: string } | undefined;
+        const old = d.before ?? d;
+        const type = (v?.type ?? old.type ?? d.after?.type) as VoucherType | undefined;
+        const number = v?.number ?? old.number ?? d.after?.number ?? `#${r.entity_id}`;
+        what = `${type ? VOUCHER_TYPES[type]?.label ?? type : 'Voucher'} ${number}`;
+        if (v) voucher = { id: r.entity_id as number, type: v.type };
+        if (r.action === 'update' && d.before && d.after) {
+          const bits: string[] = [];
+          if (d.before.date !== d.after.date && d.after.date) bits.push(`date ${d.before.date} to ${d.after.date}`);
+          if (typeof d.before.total === 'number') bits.push(`was ₹${(d.before.total / 100).toFixed(2)}${v ? `, now ₹${((this.db.prepare(`SELECT total FROM vouchers WHERE id=?`).get(r.entity_id) as { total: number }).total / 100).toFixed(2)}` : ''}`);
+          detail = bits.join('; ');
+        } else if (typeof old.total === 'number') detail = `₹${(old.total / 100).toFixed(2)}`;
+      } else if (TABLE[r.entity]) {
+        const [table, col] = TABLE[r.entity];
+        const cur = this.db.prepare(`SELECT ${col} AS n FROM ${table} WHERE id=?`).get(r.entity_id) as { n: string } | undefined;
+        const name = cur?.n ?? d.name ?? d.symbol ?? `#${r.entity_id}`;
+        what = `${r.entity[0].toUpperCase()}${r.entity.slice(1)} ${name}`;
+        if (typeof d.before === 'string' && d.before !== name) detail = `was "${d.before}"`;
+      }
+      return { id: r.id, at: r.at, user_name: r.user_name, entity: r.entity, entity_id: r.entity_id, action: r.action, what, detail, voucher };
+    });
   }
 }

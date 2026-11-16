@@ -256,14 +256,22 @@ ipcMain.handle('restore', async (e, token: string | null, company: string | null
   fromBooks(e);
   if (config?.mode !== 'main' || !server || !store) throw new Error('Restoring is done on the main PC.');
   const id = String(company ?? store.defaultId());
-  const c = store.get(id);
-  const s = await server.inject({ method: 'GET', url: '/api/session', headers: { 'x-stockwell-company': id, ...(token ? { 'x-stockwell-token': String(token) } : {}) } });
-  const session = JSON.parse(s.body);
-  if (session.usersEnabled && session.user?.role !== 'owner') throw new Error('Only an Owner can restore a backup.');
+  // A company whose books file is damaged cannot be opened or logged in to; it can still be restored, from this (main) PC.
+  const info0 = store.list().find((x) => x.id === id);
+  if (!info0) throw new Error('That company was not found on the main PC.');
+  const damaged = !!info0.error;
+  const c = damaged
+    ? { dbPath: path.join(info0.folder, 'stockwell.db'), books: { company: () => ({ name: info0.name, backup_dir: '' }) } }
+    : store.get(id);
+  if (!damaged) {
+    const s = await server.inject({ method: 'GET', url: '/api/session', headers: { 'x-stockwell-company': id, ...(token ? { 'x-stockwell-token': String(token) } : {}) } });
+    const session = JSON.parse(s.body);
+    if (session.usersEnabled && session.user?.role !== 'owner') throw new Error('Only an Owner can restore a backup.');
+  }
 
   const pick = await dialog.showOpenDialog(win!, {
     title: `Choose the backup to restore into ${c.books.company().name || `company ${id}`}`,
-    defaultPath: path.join(c.books.company().backup_dir || defaultBackupDir, backupFolderName(c)),
+    defaultPath: damaged ? defaultBackupDir : path.join(c.books.company().backup_dir || defaultBackupDir, backupFolderName(c as never)),
     filters: [{ name: 'Stockwell backup', extensions: ['db'] }], properties: ['openFile'],
   });
   if (pick.canceled || !pick.filePaths[0]) return false;

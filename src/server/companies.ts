@@ -171,12 +171,24 @@ export class CompanyStore {
 
   /** Puts another books file (a backup) in place of a company's books. The company is closed while it is swapped. */
   async replace(id: string, file: string, safetyDir: string): Promise<string> {
-    const c = this.get(id);
     fs.mkdirSync(safetyDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
-    const safety = path.join(safetyDir, `stockwell-${id}-before-restore-${stamp}.db`);
-    await c.books.db.backup(safety);
-    c.books.db.close();
+    let c: { dbPath: string; folder: string };
+    let safety: string;
+    let opened: Company | null = null;
+    try { opened = this.get(id); } catch (e) { if (!this.broken.has(id)) throw e; }
+    if (opened) {
+      c = opened;
+      safety = path.join(safetyDir, `stockwell-${id}-before-restore-${stamp}.db`);
+      await opened.books.db.backup(safety);
+      opened.books.db.close();
+    } else {
+      // The books file is damaged and cannot be opened (the very case a restore is for): keep it aside as it is.
+      const folder = path.join(this.root!, id);
+      c = { dbPath: path.join(folder, 'stockwell.db'), folder };
+      safety = path.join(safetyDir, `stockwell-${id}-damaged-${stamp}.db`);
+      fs.copyFileSync(c.dbPath, safety);
+    }
     this.open.delete(id);
     try {
       for (const ext of ['-wal', '-shm']) fs.rmSync(c.dbPath + ext, { force: true });

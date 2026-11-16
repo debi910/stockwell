@@ -3,6 +3,7 @@ import { api } from '../api';
 import { Menu, MenuEntry } from '../components/Menu';
 import { isOwner, useBooksVersion, useNav } from '../nav';
 import { formatINR, shortDate } from '../format';
+import { financialYear } from '../../core/dates';
 
 /** Owner-only menu entries: shown to an Owner; for a Billing operator they are hidden, but their key says why. */
 function useOwnerOnly() {
@@ -30,7 +31,7 @@ export function Gateway({ active }: { active: boolean }) {
           <div className="info-grid">
             <span className="l">Name</span><b>{c.name}</b>
             <span className="l">GSTIN</span><span>{c.gstin || <span className="tag warn">Not set (F3)</span>}</span>
-            <span className="l">Current period</span><span>{shortDate(c.fy.start)} to {shortDate(c.fy.end)}</span>
+            <span className="l">Current period</span><span>{shortDate(financialYear(nav.workDate).start)} to {shortDate(financialYear(nav.workDate).end)}</span>
             <span className="l">Current date</span><span>{shortDate(nav.workDate)}</span>
             <span className="l">Books from</span><span>{shortDate(c.books_from)}</span>
             {alerts?.backup && isOwner(nav) && (
@@ -124,14 +125,18 @@ export function CreateMenu() {
 export function AlterMenu() {
   const nav = useNav();
   const go = (kind: string) => () => nav.push({ name: 'master-list', props: { kind, mode: 'alter' } });
+  const simple = (kind: string) => () => nav.push({ name: 'simple-masters', props: { kind } });
   return (
     <div style={{ padding: 24 }}>
       <Menu title="Alter" entries={[
         { section: 'Accounting masters' },
+        { label: 'Group', hot: 'G', run: simple('group') },
         { label: 'Ledger', run: go('ledger') },
         { section: 'Inventory masters' },
+        { label: 'Stock Group (Company / Brand)', hot: 'S', run: simple('stock-group') },
         { label: 'Stock Item', hot: 'I', run: go('item') },
-        { label: 'GST rate of many items', hot: 'G', run: () => nav.push({ name: 'gst-rate' }) },
+        { label: 'Unit', run: simple('unit') },
+        { label: 'GST rate of many items', hot: 'T', run: () => nav.push({ name: 'gst-rate' }) },
         { label: 'Godowns', hot: 'D', run: () => nav.push({ name: 'godowns' }) },
         { section: 'Sales team' },
         { label: 'Salesmen', hot: 'M', run: () => nav.push({ name: 'salesmen' }) },
@@ -148,14 +153,15 @@ export function ReportsMenu() {
     <div style={{ padding: 24 }}>
       <Menu title="Display More Reports" entries={[
         { section: 'Accounts' },
-        ...ownerOnly([{ label: 'Trial Balance', run: go('trial-balance') }]),
+        ...ownerOnly([{ label: 'Trial Balance', hot: 'T', run: go('trial-balance') }]),
         { label: 'Day Book', hot: 'D', run: go('day-book') },
         { label: 'Ledger', hot: 'L', run: go('master-list', { kind: 'ledger', mode: 'report' }) },
+        { label: 'Cash / Bank Book', hot: 'H', run: go('master-list', { kind: 'ledger', mode: 'report', only: 'cashbank' }) },
         { label: 'Receivables (Outstandings)', hot: 'R', run: go('outstanding', { kind: 'receivable' }) },
         { label: 'Payables (Outstandings)', hot: 'P', run: go('outstanding', { kind: 'payable' }) },
         { label: 'Sales Register', hot: 'I', run: go('register', { type: 'sales' }) },
         { label: 'Purchase Register', hot: 'U', run: go('register', { type: 'purchase' }) },
-        { label: 'Sales Analysis (Salesman / Area / Item / Month)', hot: 'B', run: go('sales-analysis') },
+        { label: 'Sales Analysis (Salesman / Area / Item / Month)', hot: 'Y', run: go('sales-analysis') },
         { label: 'Post-dated Cheques', hot: 'Q', run: go('pdc') },
         ...ownerOnly([{ label: 'Bank Reconciliation', hot: 'K', run: go('bank-reco') }]),
         { section: 'Inventory' },
@@ -166,7 +172,7 @@ export function ReportsMenu() {
         { label: 'Orders and Notes Pending', hot: 'O', run: go('pending-orders', { kind: 'sales' }) },
         { section: 'Statutory' },
         { label: 'GST Returns & e-Way Bills', hot: 'G', run: go('gst') },
-        ...ownerOnly([{ label: 'GSTR-2B Reconciliation', hot: '2', run: go('gstr2b') }, { label: 'TDS Register', hot: 'T', run: go('tds') }]),
+        ...ownerOnly([{ label: 'GSTR-2B Reconciliation', hot: '2', run: go('gstr2b') }, { label: 'Tax Deducted (TDS) Register', hot: 'X', run: go('tds') }]),
         ...ownerOnly([{ label: 'Edit Log (Audit trail)', hot: 'A', run: go('audit') }]),
       ]} />
     </div>

@@ -5,11 +5,11 @@ import { Combo } from '../components/Combo';
 import { enterNext } from '../components/Field';
 import { confirmBox } from '../components/Dialog';
 import { keyName, useKeyBar, useNav, useScreenKeys, useTitle } from '../nav';
-import { VOUCHER_LABEL, formatINR, parseDate, rupeesText, shortDate, toPaise } from '../format';
+import { VOUCHER_LABEL, formatINR, parseDate, rupeesText, shortDate, paiseOf } from '../format';
 
-interface Line { key: number; itemId: number | null; batchId: number | null; batchNo: string; qty: string; rate: string; dir: 'in' | 'out' }
+interface Line { key: number; itemId: number | null; batchId: number | null; batchNo: string; qty: string; rate: string; dir: 'in' | 'out'; godownId: number }
 let seq = 1;
-const blank = (dir: 'in' | 'out' = 'out'): Line => ({ key: seq++, itemId: null, batchId: null, batchNo: '', qty: '', rate: '', dir });
+const blank = (dir: 'in' | 'out' = 'out'): Line => ({ key: seq++, itemId: null, batchId: null, batchNo: '', qty: '', rate: '', dir, godownId: 1 });
 
 export function StockVoucherForm({ type, id, active }: { type: 'stock_journal' | 'physical_stock'; id?: number; active: boolean }) {
   const nav = useNav();
@@ -30,6 +30,10 @@ export function StockVoucherForm({ type, id, active }: { type: 'stock_journal' |
   useEffect(() => { if (!id) setDateText(shortDate(nav.workDate)); }, [nav.workDate, id]);
 
   useEffect(() => { if (active) api.get('/api/items').then(setItems).catch((e) => nav.toast(e.message, true)); }, [active]);
+  // With more than one godown each line says which godown it leaves or enters, so stock can be moved between them.
+  const [godowns, setGodowns] = useState<{ id: number; name: string }[]>([]);
+  useEffect(() => { if (active) api.get('/api/godowns').then(setGodowns).catch(() => {}); }, [active]);
+  const manyGodowns = godowns.length > 1;
   useEffect(() => {
     if (!id && date) api.get(`/api/vouchers/next-number?type=${type}&date=${date}`).then((r) => setNumber(r.number)).catch(() => {});
   }, [id, type, date]);
@@ -44,7 +48,7 @@ export function StockVoucherForm({ type, id, active }: { type: 'stock_journal' |
       setNumber(v.number);
       setDateText(shortDate(v.date));
       setNarration(v.narration ?? '');
-      setLines([...v.lines.map((l: any) => ({ key: seq++, itemId: l.item_id, batchId: l.batch_id, batchNo: l.batch_no ?? '', qty: String(l.qty), rate: rupeesText(l.rate), dir: l.direction > 0 ? 'in' : 'out' })), blank()]);
+      setLines([...v.lines.map((l: any) => ({ key: seq++, itemId: l.item_id, batchId: l.batch_id, batchNo: l.batch_no ?? '', qty: String(l.qty), rate: rupeesText(l.rate), dir: l.direction > 0 ? 'in' : 'out', godownId: l.godown_id ?? 1 })), blank()]);
       for (const l of v.lines) loadBatches(l.item_id);
       setLoaded(true);
     }).catch((e) => nav.toast(e.message, true));
@@ -54,7 +58,7 @@ export function StockVoucherForm({ type, id, active }: { type: 'stock_journal' |
   const setLine = (key: number, patch: Partial<Line>) =>
     setLines((ls) => {
       const next = ls.map((l) => (l.key === key ? { ...l, ...patch } : l));
-      if (next[next.length - 1].itemId) next.push(blank(next[next.length - 1].dir));
+      if (next[next.length - 1].itemId) next.push({ ...blank(next[next.length - 1].dir), godownId: next[next.length - 1].godownId });
       return next;
     });
   const filled = lines.filter((l) => l.itemId && l.qty !== '');
@@ -64,13 +68,15 @@ export function StockVoucherForm({ type, id, active }: { type: 'stock_journal' |
     if (saving.current) return;
     if (!date) { nav.toast('Enter a valid date', true); return; }
     if (!filled.length) { nav.toast('Add at least one item', true); return; }
+    const wrong = document.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
+    if (wrong && wrong.offsetParent !== null) { nav.toast(`"${wrong.value}" in ${wrong.getAttribute('aria-label') ?? 'a box'} is not a number. Correct it.`, true); wrong.focus(); return; }
     saving.current = true;
     try {
       const body = {
         type, date, narration,
         lines: filled.map((l) => ({
           itemId: l.itemId, batchId: l.batchId || undefined, batchNo: l.batchNo || undefined, qty: Number(l.qty),
-          rate: l.rate ? toPaise(l.rate) : undefined, direction: physical ? undefined : l.dir,
+          rate: l.rate ? paiseOf(l.rate) : undefined, direction: physical ? undefined : l.dir, godownId: manyGodowns ? l.godownId : undefined,
         })),
       };
       const v = id ? await api.put(`/api/vouchers/${id}`, body) : await api.post('/api/vouchers', body);
@@ -101,7 +107,7 @@ export function StockVoucherForm({ type, id, active }: { type: 'stock_journal' |
 
   if (!loaded) return <div className="empty-state">Loading…</div>;
   const options = items.map((i) => ({ id: i.id, label: i.name, meta: `${i.stock} ${i.unit}` }));
-  const value = filled.reduce((a, l) => a + Math.round(Number(l.qty) * toPaise(l.rate || 0)) * (l.dir === 'in' ? 1 : -1), 0);
+  const value = filled.reduce((a, l) => a + Math.round(Number(l.qty) * paiseOf(l.rate || 0)) * (l.dir === 'in' ? 1 : -1), 0);
 
   return (
     <div className="voucher" data-form>
@@ -118,6 +124,7 @@ export function StockVoucherForm({ type, id, active }: { type: 'stock_journal' |
         <thead>
           <tr>
             <th style={{ width: '38%' }}>Name of item</th><th style={{ width: '18%' }}>Batch</th>
+            {manyGodowns && <th>Godown</th>}
             {!physical && <th>In / Out</th>}
             <th className="num">{physical ? 'Counted quantity' : 'Quantity'}</th>
             {!physical && <><th className="num">Rate</th><th className="num">Value</th></>}
@@ -142,6 +149,11 @@ export function StockVoucherForm({ type, id, active }: { type: 'stock_journal' |
                           options={bl.map((b) => ({ id: b.id, label: b.batch_no, meta: `${b.qty} in books${b.expiry_date ? ` · exp ${shortDate(b.expiry_date)}` : ''}` }))} />
                   ) : <span className="subtle">—</span>}
                 </td>
+                {manyGodowns && (
+                  <td><select className="f" aria-label={`Godown ${idx + 1}`} value={l.godownId} onChange={(e) => setLine(l.key, { godownId: Number(e.target.value) })} onKeyDown={enterNext}>
+                    {godowns.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                  </select></td>
+                )}
                 {!physical && (
                   <td><select className="f" aria-label={`Direction ${idx + 1}`} value={l.dir} onChange={(e) => setLine(l.key, { dir: e.target.value as 'in' | 'out' })} onKeyDown={enterNext}>
                     <option value="out">Out</option><option value="in">In</option>
@@ -150,7 +162,7 @@ export function StockVoucherForm({ type, id, active }: { type: 'stock_journal' |
                 <td><input className="f num" aria-label={`Quantity ${idx + 1}`} value={l.qty} onChange={(e) => setLine(l.key, { qty: e.target.value })} onKeyDown={enterNext} onFocus={(e) => e.currentTarget.select()} /></td>
                 {!physical && <>
                   <td><input className="f num" aria-label={`Rate ${idx + 1}`} value={l.rate} onChange={(e) => setLine(l.key, { rate: e.target.value })} onKeyDown={enterNext} onFocus={(e) => e.currentTarget.select()} /></td>
-                  <td className="num">{l.itemId && l.qty ? formatINR(Math.round(Number(l.qty) * toPaise(l.rate || 0))) : ''}</td>
+                  <td className="num">{l.itemId && l.qty ? formatINR(Math.round(Number(l.qty) * paiseOf(l.rate || 0))) : ''}</td>
                 </>}
                 {physical && <td className="num subtle">{it ? `${inBooks ?? 0} ${it.unit}` : ''}</td>}
               </tr>

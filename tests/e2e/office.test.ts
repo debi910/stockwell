@@ -93,3 +93,44 @@ describe('two PCs, one set of books', () => {
     await gateway();
   });
 });
+
+describe('fixes from the click-by-click round', () => {
+  const home = async () => { for (let i = 0; i < 6; i++) await page.keyboard.press('Escape'); await gateway(); };
+  it('drills down the Balance Sheet with the keyboard, keeping the report date (R-01, R-05)', async () => {
+    await home();
+    await page.keyboard.press('b');
+    await page.getByRole('cell', { name: 'Current Assets' }).waitFor();
+    // F2 on a report goes to its own date box.
+    await page.keyboard.press('F2');
+    expect(await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('To date');
+    await page.keyboard.press('Escape');
+    await home();
+    await page.keyboard.press('b');
+    await page.getByRole('cell', { name: 'Current Assets' }).waitFor();
+    const rows = page.locator('[data-depth]:not([style*="none"]) tr.sel');
+    await rows.first().waitFor();
+    for (let i = 0; i < 12 && !(await rows.first().innerText()).includes('Current Assets'); i++) await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await page.getByText('Group Summary: Current Assets').first().waitFor();
+    await home();
+  });
+  it('alters a group from Alter > Group and refuses to delete a built-in one (M-03)', async () => {
+    await call('/api/groups', { name: 'Beat Typo', parentId: (await call('/api/groups')).find((g: any) => g.name === 'Sundry Debtors').id });
+    await home();
+    await page.keyboard.press('a');
+    await page.keyboard.press('g');
+    await page.getByRole('cell', { name: 'Beat Typo' }).click();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => field('Name').inputValue()).toBe('Beat Typo');
+    await field('Name').fill('Beat - Cuttack');
+    await page.keyboard.press('Control+a');
+    await page.getByRole('cell', { name: 'Beat - Cuttack' }).waitFor();
+    await page.locator('[data-depth]:not([style*="none"]) tbody tr').filter({ has: page.locator('td:first-child', { hasText: /^Sundry Debtors$/ }) }).click();
+    await page.waitForTimeout(150); // the key bar follows the selection on the next paint
+    await page.keyboard.press('Alt+d');
+    await page.getByText('Delete group "Sundry Debtors"?').waitFor();
+    await page.locator('.modal button', { hasText: 'Delete' }).click();
+    await page.getByText(/own groups and cannot be deleted/).first().waitFor();
+    await home();
+  });
+});

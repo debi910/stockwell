@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { api, openWhatsApp } from '../api';
 import { isOwner, useKeyBar, useNav, useScreenKeys, useTitle, useBooksVersion, reportList } from '../nav';
 import { confirmBox } from '../components/Dialog';
-import { VOUCHER_LABEL, drCr, financialYear, formatINR, parseDate, shortDate } from '../format';
+import { VOUCHER_LABEL, addDays, drCr, financialYear, formatINR, parseDate, shortDate } from '../format';
 
 /** Arrow keys move through rows; Enter opens the selected one. */
 export function useRows<T>(rows: T[], open: (r: T) => void, onEsc?: () => boolean) {
@@ -142,9 +142,16 @@ function flatten(nodes: Node[], expanded: boolean, depth = 0, out: Flat[] = []):
   return out;
 }
 
-function useDrill() {
+/** Opens a group or a ledger from a report, for the same date (and period) the report is showing. */
+function useDrill(to: string, from?: string) {
   const nav = useNav();
-  return (r: Flat) => nav.push(r.kind === 'ledger' ? { name: 'ledger-report', props: { id: r.id } } : { name: 'group-summary', props: { id: r.id, name: r.name } });
+  return (r: Flat) => nav.push(r.kind === 'ledger' ? { name: 'ledger-report', props: { id: r.id, to, from } } : { name: 'group-summary', props: { id: r.id, name: r.name, to, from } });
+}
+
+/** The first day a report may start from: the financial year of the date, but never before the books begin. */
+function periodStart(date: string, booksFrom: string) {
+  const fy = financialYear(date);
+  return fy.start < booksFrom ? booksFrom : fy.start;
 }
 
 // ---------------- Trial Balance ----------------
@@ -156,7 +163,7 @@ export function TrialBalance({ active }: { active: boolean }) {
   useTitle('Trial Balance');
   useEffect(() => { if (active) api.get(`/api/reports/trial-balance?to=${to}`).then(setData); }, [active, useBooksVersion(), to]);
   const rows = data ? flatten(data.tree, detailed) : [];
-  const drill = useDrill();
+  const drill = useDrill(to);
   const { sel, setSel } = useRows(rows, drill);
   useKeyBar([{ key: 'Alt+F1', label: detailed ? 'Condensed' : 'Detailed', run: () => setDetailed((d) => !d) }], [detailed]);
   if (!data) return null;
@@ -191,21 +198,25 @@ export function TrialBalance({ active }: { active: boolean }) {
   );
 }
 
-export function GroupSummary({ id, name, active }: { id: number; name: string; active: boolean }) {
+export function GroupSummary({ id, name, active, to: asOn, from }: { id: number; name: string; active: boolean; to?: string; from?: string }) {
   const nav = useNav();
   const [data, setData] = useState<any>(null);
+  const [to, setTo] = useState(asOn ?? nav.workDate);
   useTitle(`Group Summary: ${name}`);
-  useEffect(() => { if (active) api.get(`/api/reports/trial-balance?to=${nav.workDate}`).then(setData); }, [active, useBooksVersion(), nav.workDate]);
+  // Opened from the Profit & Loss A/c, the group shows that period's figures; otherwise the balance as on the date.
+  const url = from ? `/api/reports/profit-loss?from=${from}&to=${to}` : `/api/reports/trial-balance?to=${to}`;
+  useEffect(() => { if (active) api.get(url).then(setData); }, [active, useBooksVersion(), url]);
   const find = (nodes: Node[]): Node | null => { for (const n of nodes) { if (n.id === id) return n; const f = find(n.groups); if (f) return f; } return null; };
-  const node = data ? find(data.tree) : null;
+  const node = data ? find(data.tree ?? [...data.tradingDr, ...data.tradingCr, ...data.indirectDr, ...data.indirectCr]) : null;
   const rows: Flat[] = node ? [
     ...node.groups.map((g) => ({ key: `g${g.id}`, name: g.name, balance: g.balance, depth: 0, kind: 'group' as const, id: g.id })),
     ...node.ledgers.map((l) => ({ key: `l${l.id}`, name: l.name, balance: l.balance, depth: 0, kind: 'ledger' as const, id: l.id })),
   ] : [];
-  const drill = useDrill();
+  const drill = useDrill(to, from);
   const { sel, setSel } = useRows(rows, drill);
   return (
     <div className="report">
+      <div className="toolbar">{from ? <span className="subtle">{shortDate(from)} to {shortDate(to)}</span> : <Period to={to} single onChange={(_, t) => setTo(t)} />}</div>
       <table className="r">
         <thead><tr><th>Particulars</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
         <tbody>
@@ -223,18 +234,22 @@ export function GroupSummary({ id, name, active }: { id: number; name: string; a
 }
 
 // ---------------- P&L ----------------
-export function ProfitLoss({ active }: { active: boolean }) {
+export function ProfitLoss({ active, to: asOn }: { active: boolean; to?: string }) {
   const nav = useNav();
-  const fy = financialYear(nav.workDate);
-  const [range, setRange] = useState({ from: fy.start < nav.company.books_from ? nav.company.books_from : fy.start, to: nav.workDate });
+  const [range, setRange] = useState({ from: periodStart(asOn ?? nav.workDate, nav.company.books_from), to: asOn ?? nav.workDate });
   const [d, setD] = useState<any>(null);
   useTitle('Profit & Loss A/c');
   useEffect(() => { if (active) api.get(`/api/reports/profit-loss?from=${range.from}&to=${range.to}`).then(setD); }, [active, useBooksVersion(), range]);
-  const drill = useDrill();
+  const drill = useDrill(range.to, range.from);
+  // One list for the arrow keys: the left side top to bottom, then the right side.
+  const flat: Flat[] = d ? [...d.tradingDr, ...d.indirectDr, ...d.tradingCr, ...d.indirectCr].map((n: Node) => ({ key: `g${n.id}`, name: n.name, balance: n.balance, depth: 0, kind: 'group' as const, id: n.id })) : [];
+  const { sel, setSel } = useRows(flat, drill);
+  useKeyBar([{ key: 'Alt+F2', label: 'Period', run: () => (document.querySelector('[data-depth]:not([style*="none"]) [aria-label="From date"]') as HTMLInputElement | null)?.focus() }], []);
   if (!d) return null;
-  const sideRows = (nodes: Node[], sign: number) => nodes.map((n) => (
-    <tr key={n.id} className="click" onDoubleClick={() => drill({ key: '', name: n.name, balance: 0, depth: 0, kind: 'group', id: n.id })}><td>{n.name}</td><td className="num">{formatINR(sign * n.balance)}</td></tr>
-  ));
+  const sideRows = (nodes: Node[], sign: number) => nodes.map((n) => {
+    const i = flat.findIndex((f) => f.id === n.id);
+    return <tr key={n.id} className={`click ${i === sel ? 'sel' : ''}`} onClick={() => setSel(i)} onDoubleClick={() => drill(flat[i])}><td>{n.name}</td><td className="num">{formatINR(sign * n.balance)}</td></tr>;
+  });
   const gp = d.grossProfit;
   const leftTrading = d.openingStock + d.tradingDr.reduce((a: number, n: Node) => a + n.balance, 0) + (gp > 0 ? gp : 0);
   const rightTrading = -d.tradingCr.reduce((a: number, n: Node) => a + n.balance, 0) + d.closingStock + (gp < 0 ? -gp : 0);
@@ -278,24 +293,36 @@ export function BalanceSheet({ active }: { active: boolean }) {
   const [d, setD] = useState<any>(null);
   useTitle('Balance Sheet');
   useEffect(() => { if (active) api.get(`/api/reports/balance-sheet?to=${to}`).then(setD); }, [active, useBooksVersion(), to]);
-  const drill = useDrill();
+  const drill = useDrill(to);
+  type BsRow = Flat | { key: 'pl' | 'stock' };
+  const asRow = (n: Node): Flat => ({ key: `g${n.id}`, name: n.name, balance: n.balance, depth: 0, kind: 'group', id: n.id });
+  // One list for the arrow keys: liabilities top to bottom, then assets.
+  const flat: BsRow[] = d ? [...d.liabilities.map(asRow), { key: 'pl' }, ...d.assets.map(asRow), { key: 'stock' }] : [];
+  const open = (r: BsRow) => {
+    if (r.key === 'pl') nav.push({ name: 'profit-loss', props: { to } });
+    else if (r.key === 'stock') nav.push({ name: 'stock-summary', props: { to } });
+    else drill(r as Flat);
+  };
+  const { sel, setSel } = useRows(flat, open);
+  const at = (key: string) => flat.findIndex((f) => f.key === key);
+  const rowProps = (key: string) => ({ className: `click group ${at(key) === sel ? 'sel' : ''}`, onClick: () => setSel(at(key)), onDoubleClick: () => open(flat[at(key)]) });
   if (!d) return null;
   const rows = (nodes: Node[], sign: number) => nodes.map((n) => (
-    <tr key={n.id} className="click group" onDoubleClick={() => drill({ key: '', name: n.name, balance: 0, depth: 0, kind: 'group', id: n.id })}><td>{n.name}</td><td className="num">{formatINR(sign * n.balance)}</td></tr>
+    <tr key={n.id} {...rowProps(`g${n.id}`)}><td>{n.name}</td><td className="num">{formatINR(sign * n.balance)}</td></tr>
   ));
   return (
     <div className="report">
-      <div className="toolbar"><Period to={to} single onChange={(_, t) => setTo(t)} /><span className="subtle">Double-click a group to see its ledgers</span></div>
+      <div className="toolbar"><Period to={to} single onChange={(_, t) => setTo(t)} /><span className="subtle">Enter on a group shows its ledgers</span></div>
       <div className="twocol">
         <div><table className="r"><thead><tr><th>Liabilities</th><th className="num">as at {shortDate(to)}</th></tr></thead><tbody>
           {rows(d.liabilities, -1)}
-          <tr className="group click" onDoubleClick={() => nav.push({ name: 'profit-loss' })}><td>Profit & Loss A/c</td><td className="num">{formatINR(d.profit)}</td></tr>
+          <tr {...rowProps('pl')}><td>Profit & Loss A/c</td><td className="num">{formatINR(d.profit)}</td></tr>
           {d.openingDiff > 0 && <tr><td><span className="tag warn">Diff. in opening balances</span></td><td className="num">{formatINR(d.openingDiff)}</td></tr>}
           <tr className="total"><td>Total</td><td className="num">{formatINR(d.totalLiabilities)}</td></tr>
         </tbody></table></div>
         <div><table className="r"><thead><tr><th>Assets</th><th className="num">as at {shortDate(to)}</th></tr></thead><tbody>
           {rows(d.assets, 1)}
-          <tr className="group click" onDoubleClick={() => nav.push({ name: 'stock-summary' })}><td>Closing Stock</td><td className="num">{formatINR(d.closingStock)}</td></tr>
+          <tr {...rowProps('stock')}><td>Closing Stock</td><td className="num">{formatINR(d.closingStock)}</td></tr>
           {d.openingDiff < 0 && <tr><td><span className="tag warn">Diff. in opening balances</span></td><td className="num">{formatINR(-d.openingDiff)}</td></tr>}
           <tr className="total"><td>Total</td><td className="num">{formatINR(d.totalAssets)}</td></tr>
         </tbody></table></div>
@@ -305,10 +332,9 @@ export function BalanceSheet({ active }: { active: boolean }) {
 }
 
 // ---------------- Ledger ----------------
-export function LedgerReport({ id, active }: { id: number; active: boolean }) {
+export function LedgerReport({ id, active, to: asOn, from }: { id: number; active: boolean; to?: string; from?: string }) {
   const nav = useNav();
-  const fy = financialYear(nav.workDate);
-  const [range, setRange] = useState({ from: fy.start < nav.company.books_from ? nav.company.books_from : fy.start, to: nav.workDate });
+  const [range, setRange] = useState({ from: from ?? periodStart(asOn ?? nav.workDate, nav.company.books_from), to: asOn ?? nav.workDate });
   const [d, setD] = useState<any>(null);
   useTitle(d ? `Ledger: ${d.ledger.name}` : 'Ledger');
   useEffect(() => { if (active) api.get(`/api/reports/ledger/${id}?from=${range.from}&to=${range.to}`).then(setD); }, [active, useBooksVersion(), id, range]);
@@ -349,9 +375,9 @@ export function LedgerReport({ id, active }: { id: number; active: boolean }) {
 }
 
 // ---------------- Stock Summary ----------------
-export function StockSummary({ active }: { active: boolean }) {
+export function StockSummary({ active, to: asOn }: { active: boolean; to?: string }) {
   const nav = useNav();
-  const [to, setTo] = useState(nav.workDate);
+  const [to, setTo] = useState(asOn ?? nav.workDate);
   const [rows, setRows] = useState<any[]>([]);
   const [batchesOf, setBatchesOf] = useState<any>(null);
   useTitle('Stock Summary');
@@ -410,46 +436,82 @@ export function Outstanding({ kind, active }: { kind: 'receivable' | 'payable'; 
   const [rows, setRows] = useState<any[]>([]);
   const [beat, setBeat] = useState('');
   useTitle(kind === 'receivable' ? 'Bills Receivable' : 'Bills Payable');
-  useEffect(() => { if (active) api.get(`/api/reports/outstanding?kind=${kind}&asOf=${nav.workDate}`).then(setRows); }, [active, useBooksVersion(), kind, nav.workDate]);
+  const [asOn, setAsOn] = useState(nav.workDate);
+  const [partyWise, setPartyWise] = useState(false);
+  useEffect(() => { if (active) api.get(`/api/reports/outstanding?kind=${kind}&asOf=${asOn}`).then(setRows); }, [active, useBooksVersion(), kind, asOn]);
   const [salesman, setSalesman] = useState('');
   const beats = [...new Set(rows.map((r) => r.beat).filter(Boolean))].sort();
   const salesmen = [...new Set(rows.map((r) => r.salesman).filter(Boolean))].sort();
-  const shown = rows.filter((r) => (!beat || r.beat === beat) && (!salesman || r.salesman === salesman));
-  const { sel, setSel } = useRows(shown, (r: any) => nav.push({ name: 'ledger-report', props: { id: r.ledger_id } }));
+  const sign = kind === 'receivable' ? 1 : -1;
+  const bills = rows.filter((r) => (!beat || r.beat === beat) && (!salesman || r.salesman === salesman));
+  // Ageing by the bill's age in days, as in Tally's age-wise analysis. Advances reduce the first bucket.
+  const BUCKETS: [string, number][] = [['0 to 30 days', 30], ['31 to 60 days', 60], ['61 to 90 days', 90], ['Over 90 days', Infinity]];
+  const bucketOf = (r: any) => (sign * r.pending < 0 ? 0 : BUCKETS.findIndex(([, max]) => (r.age_days ?? 0) <= max));
+  const ageing = BUCKETS.map((_, b) => bills.filter((r) => bucketOf(r) === b).reduce((a, r) => a + sign * r.pending, 0));
+  // Party-wise (Alt+F1): one line per party with its own ageing.
+  const parties = [...bills.reduce((m, r) => {
+    const p = m.get(r.ledger_id) ?? { ledger_id: r.ledger_id, ledger_name: r.ledger_name, beat: r.beat, salesman: r.salesman, pending: 0, bills: 0, age: [0, 0, 0, 0] };
+    p.pending += sign * r.pending; p.bills += 1; p.age[bucketOf(r)] += sign * r.pending;
+    return m.set(r.ledger_id, p);
+  }, new Map<number, any>()).values()];
+  const shown: any[] = partyWise ? parties : bills;
+  const { sel, setSel } = useRows(shown, (r: any) => nav.push({ name: 'ledger-report', props: { id: r.ledger_id, to: asOn } }));
   const remind = async (ledgerId: number) => {
     const m = await api.get(`/api/reports/reminder/${ledgerId}`);
     await openWhatsApp(m.phone, m.text);
     if (!m.phone) nav.toast(`No mobile number saved for ${m.partyName}`, true);
   };
-  useKeyBar(kind === 'receivable' ? [
+  useKeyBar([{ key: 'Alt+F1', label: partyWise ? 'Bill-wise' : 'Party-wise', run: () => { setPartyWise((x) => !x); setSel(0); } }, ...(kind === 'receivable' ? [
     { key: 'Ctrl+Alt+W', label: 'WhatsApp reminder', run: () => shown[sel] && remind(shown[sel].ledger_id) },
     { key: 'Alt+W', label: 'WhatsApp reminder', run: () => shown[sel] && remind(shown[sel].ledger_id), hidden: true },
-  ] : [], [shown, sel]);
-  const total = shown.reduce((a, r) => a + r.pending, 0);
+  ] : [])], [shown, sel, partyWise]);
+  // What is owed counts up; an advance or money on account counts down, so the total equals the parties' ledger balances.
+  const total = bills.reduce((a, r) => a + sign * r.pending, 0);
   return (
     <div className="report">
       <div className="toolbar">
+        <Period to={asOn} single onChange={(_, t) => setAsOn(t)} />
         {beats.length > 0 && <select className="f" aria-label="Beat" style={{ width: 200, background: 'var(--paper)', border: '1px solid var(--line)' }} value={beat} onChange={(e) => setBeat(e.target.value)}>
           <option value="">All areas</option>{beats.map((b) => <option key={b}>{b}</option>)}
         </select>}
         {salesmen.length > 0 && <select className="f" aria-label="Salesman filter" style={{ width: 200, background: 'var(--paper)', border: '1px solid var(--line)' }} value={salesman} onChange={(e) => setSalesman(e.target.value)}>
           <option value="">All salesmen</option>{salesmen.map((b) => <option key={b}>{b}</option>)}
         </select>}
-        <span className="subtle">{shown.length} bills · ₹{formatINR(Math.abs(total))}</span>
+        <span className="subtle">{bills.length} bills · {parties.length} parties · ₹{formatINR(total)}</span>
       </div>
+      <table className="r" aria-label="Ageing" style={{ marginBottom: 10 }}>
+        <thead><tr>{BUCKETS.map(([l]) => <th key={l} className="num">{l}</th>)}<th className="num">Total</th></tr></thead>
+        <tbody><tr>{ageing.map((v, i) => <td key={i} className="num">{formatINR(v)}</td>)}<td className="num"><b>{formatINR(total)}</b></td></tr></tbody>
+      </table>
+      {partyWise ? (
+        <table className="r">
+          <thead><tr><th>Party</th><th>Area</th><th>Salesman</th><th className="num">Bills</th>{BUCKETS.map(([l]) => <th key={l} className="num">{l}</th>)}<th className="num">Pending</th></tr></thead>
+          <tbody>
+            {parties.map((r, i) => (
+              <tr key={r.ledger_id} className={`click ${i === sel ? 'sel' : ''}`} onClick={() => setSel(i)} onDoubleClick={() => nav.push({ name: 'ledger-report', props: { id: r.ledger_id, to: asOn } })}>
+                <td>{r.ledger_name}</td><td>{r.beat}</td><td>{r.salesman}</td><td className="num">{r.bills}</td>
+                {r.age.map((v: number, b: number) => <td key={b} className="num">{v ? formatINR(v) : ''}</td>)}<td className="num">{formatINR(r.pending)}</td>
+              </tr>
+            ))}
+            {parties.length > 0 && <tr className="total"><td colSpan={4}>Total</td>{ageing.map((v, i) => <td key={i} className="num">{formatINR(v)}</td>)}<td className="num">{formatINR(total)}</td></tr>}
+          </tbody>
+        </table>
+      ) : (
       <table className="r">
         <thead><tr><th>Date</th><th>Ref. no.</th><th>Party</th><th>Area</th><th>Salesman</th><th className="num">Pending</th><th>Due on</th><th className="num">Overdue by</th><th /></tr></thead>
         <tbody>
           {shown.map((r, i) => (
-            <tr key={`${r.ledger_id}-${r.ref}`} className={`click ${i === sel ? 'sel' : ''}`} onClick={() => setSel(i)} onDoubleClick={() => nav.push({ name: 'ledger-report', props: { id: r.ledger_id } })}>
+            <tr key={`${r.ledger_id}-${r.ref}`} className={`click ${i === sel ? 'sel' : ''}`} onClick={() => setSel(i)} onDoubleClick={() => nav.push({ name: 'ledger-report', props: { id: r.ledger_id, to: asOn } })}>
               <td>{shortDate(r.bill_date)}</td><td>{r.ref}</td><td>{r.ledger_name}</td><td>{r.beat}</td><td>{r.salesman}</td>
-              <td className="num">{formatINR(Math.abs(r.pending))}</td><td>{shortDate(r.due_date)}</td>
-              <td className="num">{r.overdue_days > 0 ? <span className={`tag ${r.overdue_days > 30 ? 'bad' : 'warn'}`}>{r.overdue_days} days</span> : ''}</td>
+              <td className="num">{sign * r.pending < 0 ? <><span className="tag">advance / on account</span> −{formatINR(Math.abs(r.pending))}</> : formatINR(Math.abs(r.pending))}</td><td>{sign * r.pending < 0 ? '' : shortDate(r.due_date)}</td>
+              <td className="num">{sign * r.pending > 0 && r.overdue_days > 0 ? <span className={`tag ${r.overdue_days > 30 ? 'bad' : 'warn'}`}>{r.overdue_days} days</span> : ''}</td>
               <td>{kind === 'receivable' && <button className="btn small wa" onClick={(e) => { e.stopPropagation(); remind(r.ledger_id); }}>Remind</button>}</td>
             </tr>
           ))}
+          {shown.length > 0 && <tr className="total"><td colSpan={5}>Total</td><td className="num">{formatINR(total)}</td><td colSpan={3} /></tr>}
         </tbody>
       </table>
+      )}
       {!shown.length && <div className="empty-state">Nothing pending.</div>}
     </div>
   );
@@ -519,15 +581,41 @@ export function Alerts({ active }: { active: boolean }) {
 }
 
 // ---------------- Edit log ----------------
+const ACTION_LABEL: Record<string, string> = {
+  create: 'Created', update: 'Altered', delete: 'Deleted', cancel: 'Cancelled', bounce: 'Cheque bounced', 'bank-date': 'Bank date set',
+  'gst-rate': 'GST rate changed', 'gst-rate-remove': 'GST rate change removed', prices: 'Price list changed', 'opening-bills': 'Opening bills set',
+};
+/** The log keeps UTC; show the PC's own date and time. */
+function localStamp(at: string) {
+  const d = new Date(`${at.replace(' ', 'T')}Z`);
+  if (Number.isNaN(d.getTime())) return { day: '', text: at };
+  const p = (n: number) => String(n).padStart(2, '0');
+  const day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return { day, text: `${shortDate(day)} ${p(d.getHours())}:${p(d.getMinutes())}` };
+}
+
 export function AuditLog({ active }: { active: boolean }) {
-  const [rows, setRows] = useState<any[]>([]);
+  const nav = useNav();
+  const [range, setRange] = useState({ from: addDays(nav.workDate, -30), to: nav.workDate });
+  const [all, setAll] = useState<any[]>([]);
   useTitle('Edit Log');
-  useEffect(() => { if (active) api.get('/api/audit').then(setRows); }, [active, useBooksVersion()]);
+  useEffect(() => { if (active) api.get(`/api/audit?from=${range.from}&to=${range.to}&limit=5000`).then(setAll).catch((e) => nav.toast(e.message, true)); }, [active, useBooksVersion(), range]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rows = all.map((r) => ({ ...r, when: localStamp(r.at) })).filter((r) => !r.when.day || (r.when.day >= range.from && r.when.day <= range.to));
+  const { sel, setSel } = useRows(rows, (r: any) => {
+    if (r.voucher) nav.push({ name: 'voucher', props: { type: r.voucher.type, id: r.voucher.id } });
+    else nav.toast(r.entity === 'voucher' ? 'This voucher was deleted, so it cannot be opened.' : 'Open this master from Gateway, Alter.');
+  });
   return (
     <div className="report">
-      <table className="r"><thead><tr><th>When</th><th>User</th><th>What</th><th>Action</th></tr></thead><tbody>
-        {rows.map((r) => <tr key={r.id}><td>{r.at}</td><td>{r.user_name ?? ''}</td><td>{r.entity} #{r.entity_id}</td><td>{r.action}</td></tr>)}
+      <div className="toolbar"><Period from={range.from} to={range.to} onChange={(from, to) => setRange({ from, to })} /><span className="subtle">{rows.length} entries · Enter opens a voucher</span></div>
+      <table className="r"><thead><tr><th>When</th><th>User</th><th>What</th><th>Action</th><th>Details</th></tr></thead><tbody>
+        {rows.map((r, i) => (
+          <tr key={r.id} className={`click ${i === sel ? 'sel' : ''}`} onClick={() => setSel(i)}>
+            <td>{r.when.text}</td><td>{r.user_name ?? ''}</td><td>{r.what}</td><td>{ACTION_LABEL[r.action] ?? r.action}</td><td>{r.detail}</td>
+          </tr>
+        ))}
       </tbody></table>
+      {!rows.length && <div className="empty-state">Nothing was changed in this period.</div>}
     </div>
   );
 }

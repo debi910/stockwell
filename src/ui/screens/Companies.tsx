@@ -1,6 +1,7 @@
 // Companies (each in its own folder on the main PC), bringing books across from TallyPrime, and exporting them.
 import { useEffect, useRef, useState } from 'react';
-import { api, desktop } from '../api';
+import { toast } from 'sonner';
+import { api, desktop, getToken } from '../api';
 import { Row, Text } from '../components/Field';
 import { isOwner, useKeyBar, useNav, useTitle } from '../nav';
 import { parseDate, shortDate, todayISO } from '../format';
@@ -45,7 +46,13 @@ export function CompanyList({ companies, current, onOpen, onCreated, canCreate }
         </table>
       </div>
       <div className="actions" style={{ justifyContent: 'flex-start' }}>
-        <button className="btn primary" onClick={() => companies[sel] && onOpen(companies[sel].id)}>Open (Enter)</button>
+        <button className="btn primary" disabled={!companies[sel] || !!companies[sel].error} onClick={() => companies[sel] && !companies[sel].error && onOpen(companies[sel].id)}>Open (Enter)</button>
+        {companies[sel]?.error && desktop?.restore && (
+          <button className="btn danger" onClick={async () => {
+            try { if (await desktop!.restore!(getToken(), companies[sel].id)) window.location.reload(); }
+            catch (e: any) { toast.error(String(e.message ?? e).replace(/^Error invoking remote method '\w+': (Error: )?/, '')); }
+          }}>Restore this company from a backup…</button>
+        )}
         {canCreate && <button className="btn" onClick={() => setMaking(true)}>Create company (Alt+C)</button>}
       </div>
       {making && <NewCompany onDone={(c) => { setMaking(false); if (c) onCreated?.(c); }} />}
@@ -91,6 +98,7 @@ export function CompanyPicker({ companies, current, onOpen }: { companies: Compa
       <p className="hint" style={{ marginTop: 0 }}>Each company keeps its own books in its own folder on the main PC. Pick one with the arrow keys and press Enter.</p>
       <CompanyList companies={companies} current={current} onOpen={onOpen} canCreate={false} />
       <p className="hint">To make a new company or bring one from Tally, open any company as Owner, then use the Gateway (Select Company, or Import from Tally).</p>
+      {companies.some((c) => c.error) && <p className="hint" role="alert">A company marked in red could not be opened: its books file is damaged (often after a power cut). Select it and choose "Restore this company from a backup…" on the main PC. Backups are in Documents &gt; Stockwell &gt; Backups.</p>}
     </div>
   );
 }

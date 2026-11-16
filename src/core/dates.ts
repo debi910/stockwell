@@ -32,8 +32,9 @@ export function shortDate(iso: string): string {
 /** Accepts "2-11-26", "02/11/2026", "2.11", "2026-11-02"; missing parts come from the reference date. */
 export function parseDate(text: string, ref: string = todayISO()): string | null {
   const t = text.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
-  const parts = t.split(/[-/.\s]+/).filter(Boolean);
+  // 2026-11-07 is day-month-year the other way round: read it the same careful way.
+  const isoForm = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t);
+  const parts = isoForm ? [isoForm[3], isoForm[2], isoForm[1]] : t.split(/[-/.\s]+/).filter(Boolean);
   if (parts.length === 0 || parts.length > 3) return null;
   const [ry, rm] = ref.split('-').map(Number);
   const d = Number(parts[0]);
@@ -50,7 +51,8 @@ export function parseDate(text: string, ref: string = todayISO()): string | null
     const fyStartYear = rm >= 4 ? ry : ry - 1;
     y = m >= 4 ? fyStartYear : fyStartYear + 1;
   }
-  if (!d || !m || m < 1 || m > 12 || d < 1 || d > 31 || !y) return null;
+  // Books are kept for this century: 1-1-1900 or 1-4-2126 is a slip of the finger, not a date.
+  if (!d || !m || m < 1 || m > 12 || d < 1 || d > 31 || !y || y < 1990 || y > 2099) return null;
   const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
   const check = new Date(`${iso}T00:00:00Z`);
   if (check.getUTCDate() !== d) return null;

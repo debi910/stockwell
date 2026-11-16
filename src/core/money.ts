@@ -16,6 +16,14 @@ export function toPaise(rupees: number | string): Paise {
   return rupees < 0 ? -paise : paise;
 }
 
+/** For text still being typed on a screen: a half-typed or wrong amount ("12o", "1..2") counts as nothing and never fails. */
+export function paiseOf(rupees: number | string | null | undefined): Paise {
+  try { return toPaise(rupees ?? 0); } catch { return 0; }
+}
+
+/** True when the text is empty or a plain amount such as "1,250.50" or "-30". */
+export const isAmountText = (t: string) => /^\s*-?\s*[\d,]*\.?\d*\s*$/.test(t);
+
 export function toRupees(paise: Paise): number {
   return paise / 100;
 }

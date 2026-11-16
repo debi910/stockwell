@@ -5,7 +5,7 @@ import { Combo } from '../components/Combo';
 import { enterNext } from '../components/Field';
 import { confirmBox } from '../components/Dialog';
 import { isOwner, useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle, keyName } from '../nav';
-import { VOUCHER_LABEL, computeBill, drCr, focusNext, formatINR, isIntraState, parseDate, rateOn, rupeesText, schemeFreeQty, shortDate, toPaise } from '../format';
+import { VOUCHER_LABEL, computeBill, drCr, focusNext, formatINR, isIntraState, parseDate, rateOn, rupeesText, schemeFreeQty, shortDate, paiseOf } from '../format';
 
 const INVENTORY = ['sales', 'purchase', 'credit_note', 'debit_note', 'sales_order', 'purchase_order', 'rejection_in', 'rejection_out', 'delivery_note', 'receipt_note'];
 /** Types that post to ledgers (orders, notes and rejections only move stock or nothing). */
@@ -23,7 +23,10 @@ const JOURNAL_LIKE = ['journal', 'memorandum', 'reversing_journal'];
 /** What a voucher can be made against (orders and delivery/receipt notes), as in Tally's tracking. */
 const FOLLOWS: Record<string, string[]> = {
   sales: ['sales_order', 'delivery_note'], purchase: ['purchase_order', 'receipt_note'], delivery_note: ['sales_order'], receipt_note: ['purchase_order'],
+  credit_note: ['rejection_in'], debit_note: ['rejection_out'],
 };
+/** Notes that already moved the goods: a voucher against one keeps the note's batches. An order moved nothing. */
+const MOVED = ['delivery_note', 'receipt_note', 'rejection_in', 'rejection_out'];
 /** TallyPrime's voucher keys (help.tallysolutions.com/keyboard-shortcuts-tally-prime). */
 export const TYPE_KEYS: Record<string, string> = {
   F4: 'contra', F5: 'payment', F6: 'receipt', F7: 'journal', F8: 'sales', F9: 'purchase',
@@ -37,7 +40,9 @@ interface ItemLine {
   key: number; itemId: number | null; batchId: number | null; batchNo: string; expiry: string; mrp: string;
   qty: string; free: string; freeTouched: boolean; rate: string; disc: string; alt: boolean; godownId: number | null;
 }
-interface AccLine { key: number; ledgerId: number | null; amount: string; side: 'Dr' | 'Cr'; bills: { ref: string; amount: number }[] | null }
+interface AccLine { key: number; ledgerId: number | null; amount: string; side: 'Dr' | 'Cr'; bills: { ref: string; amount: number }[] | null;
+  /** The person picked Dr or Cr on this line, so it is not switched to the balancing side. */
+  sideSet?: boolean }
 interface TaxRow { key: number; ledgerId: number | null; hsn: string; gst: string; amount: string }
 interface Charge { key: number; ledgerId: number | null; amount: string }
 
@@ -115,6 +120,8 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
   const [refDate, setRefDate] = useState('');
   const [againstRef, setAgainstRef] = useState('');
   const [againstId, setAgainstId] = useState<number | null>(null);
+  const [againstType, setAgainstType] = useState('');
+  const againstNote = !!againstId && (!againstType || MOVED.includes(againstType));
   const [orders, setOrders] = useState<any[]>([]);
   const [vehicle, setVehicle] = useState('');
   const [distance, setDistance] = useState('');
@@ -163,6 +170,8 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
   const booksVersion = useBooksVersion();
   useEffect(() => {
     if (!booksVersion) return;
+    // A party or item made on another PC shows up in this voucher's pick lists too.
+    reloadMasters().catch(() => {});
     if (!id && date && !optional && !numberTyped.current) api.get(`/api/vouchers/next-number?type=${type}&date=${date}`).then((r) => { if (!numberTyped.current) setNumber(r.number); }).catch(() => {});
     for (const k of Object.keys(pending)) loadPending(Number(k)).catch(() => {});
   }, [booksVersion]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -172,8 +181,10 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
     if (id || !ledgers.length) return;
     if (inventory && !books) return;
     if (inventory) {
-      const name = type === 'sales' || type === 'credit_note' ? 'Sales' : 'Purchase';
-      setAccountId((a) => a ?? ledgers.find((l) => l.name === name)?.id ?? null);
+      // Stockwell's own Sales / Purchase ledger, whatever it has been renamed to.
+      const group = type === 'sales' || type === 'credit_note' ? 'Sales Accounts' : 'Purchase Accounts';
+      const own = ledgers.filter((l) => l.group_name === group).sort((a, b) => (b.builtin ?? 0) - (a.builtin ?? 0) || a.id - b.id)[0];
+      setAccountId((a) => a ?? own?.id ?? null);
     } else if (!journal) {
       setAccountId((a) => a ?? ledgers.find((l) => l.name === 'Cash')?.id ?? null);
     }
@@ -195,7 +206,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
         setLoadedVoucher(v); setCancelled(!!v.cancelled); setNumber(v.number); setDateText(shortDate(v.date)); setRefNo(v.ref_no ?? ''); setVehicle(v.vehicle_no ?? '');
         setRefDate(v.ref_date ? shortDate(v.ref_date) : ''); setTransporter(v.transporter_name ?? ''); setOptional(!!v.optional); setPdc(!!v.pdc);
         setCheque({ no: v.cheque_no ?? '', date: v.cheque_date ? shortDate(v.cheque_date) : '', bank: v.bank_name ?? '' });
-        setAgainstId(v.against_id ?? null);
+        setAgainstId(v.against_id ?? null); setAgainstType(v.against?.type ?? '');
         setDistance(v.distance_km ? String(v.distance_km) : '');
       }
       setNarration(v.narration ?? '');
@@ -247,7 +258,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
   const ledgerById = (lid: number | null) => ledgers.find((l) => l.id === lid);
   const showGodown = godowns.length > 1;
   // Goods coming in take a batch number, expiry and MRP on the line: give them room.
-  const wideBatch = STOCK_IN.includes(type) && !againstId && lines.some((l) => itemById(l.itemId)?.track_batch);
+  const wideBatch = STOCK_IN.includes(type) && !againstNote && lines.some((l) => itemById(l.itemId)?.track_batch);
 
   const loadPending = useCallback(async (ledgerId: number) => {
     const b = await api.get(`/api/reports/pending-bills/${ledgerId}`);
@@ -257,7 +268,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
   // Orders and notes of this party that this voucher can be made against.
   useEffect(() => {
     if (!partyId || !FOLLOWS[type]) { setOrders([]); return; }
-    api.get(`/api/reports/pending-orders?kind=${SELL.includes(type) ? 'sales' : 'purchase'}`)
+    api.get(`/api/reports/pending-orders?kind=${type === 'credit_note' ? 'rejection_in' : type === 'debit_note' ? 'rejection_out' : SELL.includes(type) ? 'sales' : 'purchase'}`)
       .then((list: any[]) => setOrders(list.filter((o) => o.party_id === partyId && FOLLOWS[type].includes(o.type))))
       .catch(() => setOrders([]));
   }, [partyId, type]);
@@ -273,16 +284,16 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
     const it = itemById(l.itemId);
     const q = qtyParts(l.qty).n;
     const conv = l.alt && it?.alt_conv > 0 ? it.alt_conv : 1;
-    return { qty: Math.round(q * conv * 1000) / 1000, rate: toPaise(l.rate || 0) / conv };
+    return { qty: Math.round(q * conv * 1000) / 1000, rate: paiseOf(l.rate || 0) / conv };
   };
   const filledLines = lines.filter((l) => l.itemId && qtyParts(l.qty).n > 0);
-  const filledTax = taxRows.filter((t) => t.ledgerId && toPaise(t.amount || 0) > 0);
-  const filledCharges = charges.filter((c) => c.ledgerId && toPaise(c.amount || 0) !== 0);
-  const roundOverride = roundOffText.trim() === '' ? null : toPaise(roundOffText);
+  const filledTax = taxRows.filter((t) => t.ledgerId && paiseOf(t.amount || 0) > 0);
+  const filledCharges = charges.filter((c) => c.ledgerId && paiseOf(c.amount || 0) !== 0);
+  const roundOverride = roundOffText.trim() === '' ? null : paiseOf(roundOffText);
   const totals = useMemo(() => {
-    const ch = filledCharges.map((c) => ({ amount: toPaise(c.amount), assessable: !!ledgerById(c.ledgerId)?.assessable }));
+    const ch = filledCharges.map((c) => ({ amount: paiseOf(c.amount), assessable: !!ledgerById(c.ledgerId)?.assessable }));
     if (mode === 'accounting') {
-      return computeBill(filledTax.map((t) => ({ qty: 1, rate: toPaise(t.amount), gstRate: PURCHASE_SIDE.includes(type) && party && !party.gstin ? 0 : Number(t.gst) || 0 })), intra, ch, roundOverride);
+      return computeBill(filledTax.map((t) => ({ qty: 1, rate: paiseOf(t.amount), gstRate: PURCHASE_SIDE.includes(type) && party && !party.gstin ? 0 : Number(t.gst) || 0 })), intra, ch, roundOverride);
     }
     return computeBill(filledLines.map((l) => ({ ...baseOf(l), discountPct: Number(l.disc) || 0, gstRate: gstOf(itemById(l.itemId)) })), intra, ch, roundOverride);
   }, [filledLines, filledTax, filledCharges, intra, items, ledgers, mode, roundOverride, date, party]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -325,7 +336,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
     // "2 cs" or "2 case" is in the item's alternate unit; the rate follows the unit.
     const unit = qtyParts(qty).unit;
     const alt = !!(unit && it?.alt_unit && it.alt_conv > 0 && it.alt_unit.toLowerCase().startsWith(unit.slice(0, 2)));
-    if (alt !== l.alt && it?.alt_conv > 0 && l.rate) patch.rate = rupeesText(Math.round(toPaise(l.rate) * (alt ? it.alt_conv : 1 / it.alt_conv)));
+    if (alt !== l.alt && it?.alt_conv > 0 && l.rate) patch.rate = rupeesText(Math.round(paiseOf(l.rate) * (alt ? it.alt_conv : 1 / it.alt_conv)));
     patch.alt = alt;
     if (type === 'sales' && !l.freeTouched) {
       const baseQty = qtyParts(qty).n * (alt ? it.alt_conv : 1);
@@ -344,22 +355,26 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
       const diff = drTotal(others) - crTotal(others);
       next = next.map((l) => {
         if (l.key !== key || !patch.ledgerId || l.amount) return l;
-        return diff ? { ...l, side: diff > 0 ? 'Cr' : 'Dr', amount: rupeesText(Math.abs(diff)) } : l;
+        if (!diff) return l;
+        const side: 'Dr' | 'Cr' = diff > 0 ? 'Cr' : 'Dr';
+        // A side chosen by hand stays ("Dr A, Dr B, Cr C"); the difference is filled only when it is on that side.
+        if (l.sideSet) return l.side === side ? { ...l, amount: rupeesText(Math.abs(diff)) } : l;
+        return { ...l, side, amount: rupeesText(Math.abs(diff)) };
       });
     }
     if (next[next.length - 1].ledgerId) next.push(blankAcc(journal ? (drTotal(next) > crTotal(next) ? 'Cr' : 'Dr') : 'Cr'));
     if (journal) {
       const last = next[next.length - 1];
-      if (!last.ledgerId && !last.amount) {
+      if (!last.ledgerId && !last.amount && !last.sideSet) {
         const side: 'Dr' | 'Cr' = drTotal(next) > crTotal(next) ? 'Cr' : 'Dr';
         if (last.side !== side) next = [...next.slice(0, -1), { ...last, side }];
       }
     }
     return next;
   });
-  const drTotal = (ls = acc) => ls.filter((l) => l.side === 'Dr').reduce((a, l) => a + toPaise(l.amount || 0), 0);
-  const crTotal = (ls = acc) => ls.filter((l) => l.side === 'Cr').reduce((a, l) => a + toPaise(l.amount || 0), 0);
-  const accTotal = acc.reduce((a, l) => a + toPaise(l.amount || 0), 0);
+  const drTotal = (ls = acc) => ls.filter((l) => l.side === 'Dr').reduce((a, l) => a + paiseOf(l.amount || 0), 0);
+  const crTotal = (ls = acc) => ls.filter((l) => l.side === 'Cr').reduce((a, l) => a + paiseOf(l.amount || 0), 0);
+  const accTotal = acc.reduce((a, l) => a + paiseOf(l.amount || 0), 0);
 
   /** Oldest bills first, the way most shops settle. */
   const autoAllocate = (ledgerId: number, amount: number) => {
@@ -380,12 +395,13 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
   /** Copies the pending lines of an order or note into this voucher (Tally's "Order No." / "Tracking No."). */
   const pickAgainst = async (srcId: number | null) => {
     setAgainstId(srcId);
-    if (!srcId) return;
+    if (!srcId) { setAgainstType(''); return; }
     try {
       const src = await api.get(`/api/vouchers/${srcId}`);
       const pend = orders.find((o) => o.id === srcId);
       const left = new Map<number, number>((pend?.lines ?? []).map((l: any) => [l.item_id, l.pending]));
-      const note = src.type === 'delivery_note' || src.type === 'receipt_note';
+      const note = MOVED.includes(src.type);
+      setAgainstType(src.type);
       const copied = src.lines
         .filter((l: any) => note || (left.get(l.item_id) ?? 0) > 0)
         .map((l: any) => ({
@@ -412,14 +428,18 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
     setRefNo('');
     setRefDate('');
     setAgainstRef('');
-    setAgainstId(null);
+    setAgainstId(null); setAgainstType('');
     setVehicle('');
     setDistance('');
     setTransporter('');
     setCheque({ no: '', date: '', bank: '' });
     setPdc(false);
     setOptional(false);
-    setTimeout(() => (formRef.current?.querySelector('input.f') as HTMLElement | null)?.focus(), 50);
+    // The next voucher starts on its first field (party or account), not on the number or date, as in Tally.
+    setTimeout(() => {
+      const boxes = [...(formRef.current?.querySelectorAll<HTMLElement>('input.f, select.f') ?? [])];
+      (boxes.find((b) => !['Voucher number', 'Date'].includes(b.getAttribute('aria-label') ?? '')) ?? boxes[0])?.focus();
+    }, 50);
   };
 
   // Enter at the end of a voucher asks "Accept?", as Tally does; Ctrl+A saves straight away.
@@ -428,6 +448,10 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
   const save = async () => {
     if (saving.current) return; // a second Ctrl+A while saving must not make a second voucher
     if (!date) { nav.toast('Enter a valid date', true); return; }
+    // A box marked red holds something that is not a number ("12o"): it must be put right, never read as nothing.
+    const wrong = formRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
+    if (wrong) { nav.toast(`"${wrong.value}" in ${wrong.getAttribute('aria-label') ?? 'a box'} is not a number. Correct it.`, true); wrong.focus(); wrong.select(); return; }
+    if (!inventory && acc.some((l) => l.ledgerId && paiseOf(l.amount) < 0)) { nav.toast('Type the amount without a minus sign.', true); return; }
     if (inventory && mode === 'item') {
       const noQty = lines.find((l) => l.itemId && !(qtyParts(l.qty).n > 0));
       if (noQty) { nav.toast(`Enter a quantity for ${itemById(noQty.itemId)?.name ?? 'the item'}, or remove the line with Ctrl+D.`, true); return; }
@@ -435,6 +459,13 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
       if (noRate) { nav.toast(`Enter a rate for ${itemById(noRate.itemId)?.name ?? 'the item'} (type 0 if it is free).`, true); return; }
     }
     if (roundOffText.trim() && Number.isNaN(Number(roundOffText))) { nav.toast('Round off must be a number, e.g. -0.45', true); return; }
+    // Tally warns before cash goes negative: more is being paid out than the cash box holds.
+    if (!id && !optional && (type === 'payment' || type === 'contra')) {
+      const cash = ledgers.find((l) => l.id === accountId);
+      const out = acc.reduce((a, l) => a + (l.ledgerId ? paiseOf(l.amount || 0) : 0), 0);
+      if (cash?.group_name === 'Cash-in-Hand' && (cash.balance ?? 0) - out < 0
+        && !(await confirmBox(`${cash.name} has ${drCr(cash.balance ?? 0) || 'nil'}. This ${label.toLowerCase()} of ₹${formatINR(out)} takes it below zero.\nSave anyway?`, { yes: 'Save anyway', no: 'Go back' }))) return;
+    }
     saving.current = true;
     try { await doSave(false); } finally { saving.current = false; }
   };
@@ -445,32 +476,33 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
     if (showSalesman) body.salesman = salesman;
     if ((id || numberTyped.current) && !optional) body.number = number;
     if (!id) body.clientKey = clientKey.current;
+    else if (loadedVoucher?.rev !== undefined) body.rev = loadedVoucher.rev;
     if (overrideCredit) body.overrideCredit = true;
     if (inventory) {
       Object.assign(body, {
         partyId, mode, againstRef: againstRef || undefined, againstId: againstId || undefined, vehicleNo: vehicle, distanceKm: Number(distance) || 0, transporterName: transporter,
-        charges: books ? filledCharges.map((c) => ({ ledgerId: c.ledgerId, amount: toPaise(c.amount) })) : undefined,
+        charges: books ? filledCharges.map((c) => ({ ledgerId: c.ledgerId, amount: paiseOf(c.amount) })) : undefined,
         roundOff: books && roundOverride !== null ? roundOverride : undefined,
       });
       if (mode === 'accounting') {
-        body.taxLines = filledTax.map((t) => ({ ledgerId: t.ledgerId, amount: toPaise(t.amount), gstRate: Number(t.gst) || 0, hsn: t.hsn || undefined }));
+        body.taxLines = filledTax.map((t) => ({ ledgerId: t.ledgerId, amount: paiseOf(t.amount), gstRate: Number(t.gst) || 0, hsn: t.hsn || undefined }));
       } else {
         body.accountId = books ? accountId : undefined;
         body.lines = filledLines.map((l) => ({
           itemId: l.itemId, batchId: l.batchId || undefined, batchNo: l.batchNo || undefined, expiryDate: l.expiry ? parseDate(l.expiry, date ?? undefined) ?? undefined : undefined,
-          mrp: l.mrp ? toPaise(l.mrp) : undefined, qty: qtyParts(l.qty).n, unit: l.alt ? 'alt' : undefined, godownId: l.godownId || undefined,
-          freeQty: Number(l.free) || 0, rate: toPaise(l.rate || 0), discountPct: Number(l.disc) || 0,
+          mrp: l.mrp ? paiseOf(l.mrp) : undefined, qty: qtyParts(l.qty).n, unit: l.alt ? 'alt' : undefined, godownId: l.godownId || undefined,
+          freeQty: Number(l.free) || 0, rate: paiseOf(l.rate || 0), discountPct: Number(l.disc) || 0,
         }));
       }
     } else if (journal) {
-      body.entries = acc.filter((l) => l.ledgerId && toPaise(l.amount || 0)).map((l) => ({ ledgerId: l.ledgerId, amount: toPaise(l.amount) * (l.side === 'Dr' ? 1 : -1) }));
+      body.entries = acc.filter((l) => l.ledgerId && paiseOf(l.amount || 0)).map((l) => ({ ledgerId: l.ledgerId, amount: paiseOf(l.amount) * (l.side === 'Dr' ? 1 : -1) }));
       body.pdc = pdc;
     } else {
       body.accountId = accountId;
       body.pdc = pdc;
       Object.assign(body, { chequeNo: cheque.no, chequeDate: cheque.date ? parseDate(cheque.date, date ?? undefined) : null, bankName: cheque.bank });
-      body.entries = acc.filter((l) => l.ledgerId && toPaise(l.amount || 0)).map((l) => {
-        const amount = toPaise(l.amount);
+      body.entries = acc.filter((l) => l.ledgerId && paiseOf(l.amount || 0)).map((l) => {
+        const amount = paiseOf(l.amount);
         const bills = isBillWise(l.ledgerId) && type !== 'contra' ? (l.bills ?? autoAllocate(l.ledgerId!, amount)) : undefined;
         return { ledgerId: l.ledgerId, amount, bills };
       });
@@ -727,10 +759,11 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
           <tr><td>CGST</td><td className="num">{formatINR(totals.cgst)}</td></tr>
           <tr><td>SGST</td><td className="num">{formatINR(totals.sgst)}</td></tr>
         </> : <tr><td>IGST</td><td className="num">{formatINR(totals.igst)}</td></tr>}
-        {filledCharges.filter((c) => !ledgerById(c.ledgerId)?.assessable).map((c) => <tr key={c.key}><td>{ledgerById(c.ledgerId)?.name}</td><td className="num">{formatINR(toPaise(c.amount))}</td></tr>)}
+        {filledCharges.filter((c) => !ledgerById(c.ledgerId)?.assessable).map((c) => <tr key={c.key}><td>{ledgerById(c.ledgerId)?.name}</td><td className="num">{formatINR(paiseOf(c.amount))}</td></tr>)}
         {books && PURCHASE_SIDE.includes(type) ? (
           <tr><td>Round off</td><td className="num"><input className="f num" aria-label="Round off" style={{ width: 90 }} placeholder={rupeesText(totals.roundOff) || '0'} title="Leave blank to round to the rupee, or type the round off on the supplier's bill"
-            value={roundOffText} onChange={(e) => setRoundOffText(e.target.value)} onKeyDown={enterNext} /></td></tr>
+            value={roundOffText} onChange={(e) => setRoundOffText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); askAccept(); } }} /></td></tr>
         ) : totals.roundOff !== 0 && <tr><td>Round off</td><td className="num">{formatINR(totals.roundOff)}</td></tr>}
         <tr className="grand"><td>Total</td><td className="num">₹{formatINR(totals.total)}</td></tr>
       </tbody>
@@ -838,7 +871,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
                       </td>}
                       <td>
                         {it?.track_batch && !['sales_order', 'purchase_order'].includes(type) ? (
-                          STOCK_IN.includes(type) && !againstId ? (
+                          STOCK_IN.includes(type) && !againstNote ? (
                             <div style={{ display: 'flex', gap: 4 }}>
                               <input className="f" aria-label={`Batch ${idx + 1}`} placeholder="Batch" style={{ flex: '1 1 96px', minWidth: 96 }} value={l.batchNo} onChange={(e) => setLine(l.key, { batchNo: e.target.value })} onKeyDown={enterNext} />
                               <input className="f" aria-label={`Expiry ${idx + 1}`} placeholder="Expiry" title="Expiry date, e.g. 30-11-26" style={{ flex: 'none', width: 84 }} value={l.expiry} onChange={(e) => setLine(l.key, { expiry: e.target.value })}
@@ -909,7 +942,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
             </thead>
             <tbody>
               {acc.map((l, idx) => {
-                const amt = toPaise(l.amount || 0);
+                const amt = paiseOf(l.amount || 0);
                 const bw = isBillWise(l.ledgerId);
                 const alloc = bw && amt && !journal && type !== 'contra' ? (l.bills ?? autoAllocate(l.ledgerId!, amt)) : [];
                 const onAcc = amt - alloc.reduce((a, b) => a + b.amount, 0);
@@ -917,7 +950,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
                 return (
                   <tr key={l.key} data-line={l.key}>
                     {journal && <td>
-                      <select className="f" aria-label={`Side ${idx + 1}`} autoFocus={idx === 0 && !id} value={l.side} onChange={(e) => setAccLine(l.key, { side: e.target.value as 'Dr' | 'Cr' })} onKeyDown={enterNext}><option>Dr</option><option>Cr</option></select>
+                      <select className="f" aria-label={`Side ${idx + 1}`} autoFocus={idx === 0 && !id} value={l.side} onChange={(e) => setAccLine(l.key, { side: e.target.value as 'Dr' | 'Cr', sideSet: true })} onKeyDown={enterNext}><option>Dr</option><option>Cr</option></select>
                     </td>}
                     <td>
                       <Combo name={`Particulars ${idx + 1}`} title="List of Ledger Accounts" value={l.ledgerId} options={options} autoFocus={false}
@@ -939,7 +972,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
                     </> : <td><input className="f num" aria-label={`Amount ${idx + 1}`} value={l.amount} onChange={(e) => setAccLine(l.key, { amount: e.target.value, bills: null })}
                       onKeyDown={(e) => {
                         // As in Tally, Enter on the amount of a party opens its bill-wise details.
-                        if (e.key === 'Enter' && bw && toPaise(l.amount || 0) > 0 && type !== 'contra') { e.preventDefault(); e.stopPropagation(); setBillEdit(l.key); return; }
+                        if (e.key === 'Enter' && bw && paiseOf(l.amount || 0) > 0 && type !== 'contra') { e.preventDefault(); e.stopPropagation(); setBillEdit(l.key); return; }
                         enterNext(e);
                       }} onFocus={(e) => e.currentTarget.select()} /></td>}
                   </tr>
@@ -974,8 +1007,8 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
         };
         return <BillAllocation
           bills={(pending[line.ledgerId!] ?? []).filter((b: any) => (type === 'receipt' ? b.pending > 0 : b.pending < 0))}
-          amount={toPaise(line.amount || 0)}
-          initial={line.bills ?? autoAllocate(line.ledgerId!, toPaise(line.amount || 0))}
+          amount={paiseOf(line.amount || 0)}
+          initial={line.bills ?? autoAllocate(line.ledgerId!, paiseOf(line.amount || 0))}
           onDone={close}
         />;
       })()}
@@ -1063,8 +1096,8 @@ function StockQuery({ itemId, asOf, onClose }: { itemId: number; asOf: string; o
 
 function BillAllocation({ bills, amount, initial, onDone }: { bills: any[]; amount: number; initial: { ref: string; amount: number }[]; onDone: (b: { ref: string; amount: number }[] | null) => void }) {
   const [vals, setVals] = useState<Record<string, string>>(Object.fromEntries(initial.map((b) => [b.ref, rupeesText(b.amount)])));
-  const used = Object.values(vals).reduce((a, v) => a + toPaise(v || 0), 0);
-  const finish = () => onDone(Object.entries(vals).filter(([, v]) => toPaise(v || 0) > 0).map(([ref, v]) => ({ ref, amount: toPaise(v) })));
+  const used = Object.values(vals).reduce((a, v) => a + paiseOf(v || 0), 0);
+  const finish = () => onDone(Object.entries(vals).filter(([, v]) => paiseOf(v || 0) > 0).map(([ref, v]) => ({ ref, amount: paiseOf(v) })));
   return (
     <div className="modal-back" onKeyDown={(e) => {
       e.stopPropagation();

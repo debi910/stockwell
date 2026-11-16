@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, desktop, openExternal, saveTextFile, setToken, getToken, getCompany } from '../api';
 import { Row, Select, Text } from '../components/Field';
 import { confirmBox, promptBox } from '../components/Dialog';
-import { useKeyBar, useNav, useScreenKeys, useTitle } from '../nav';
-import { formatINR, rupeesText, shortDate, toPaise } from '../format';
+import { useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle } from '../nav';
+import { formatINR, rupeesText, shortDate, paiseOf } from '../format';
 
 function useSave(save: () => void | Promise<void>) {
   useScreenKeys((e) => {
@@ -24,7 +24,7 @@ export function CompanySettings() {
       const { fy, ewb_rupees, ...rest } = c;
       await api.put('/api/company', {
         ...rest,
-        ewb_threshold: toPaise(Number(ewb_rupees) || 0),
+        ewb_threshold: paiseOf(Number(ewb_rupees) || 0),
         msme_interest_rate: Number(c.msme_interest_rate) || 0,
         expiry_alert_days: Number(c.expiry_alert_days) || 0,
         backup_every_hours: Number(c.backup_every_hours) || 0,
@@ -204,7 +204,7 @@ function PasswordField({ value, onChange, name = 'Password' }: { value: string; 
 }
 
 // ---------------- Login ----------------
-export function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
+export function LoginScreen({ onLogin, note }: { onLogin: (user: any) => void; note?: string }) {
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [err, setErr] = useState('');
@@ -219,6 +219,7 @@ export function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
     <div className="login">
       <form className="login-card" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <div className="brand-big"><img src="./logo.svg" alt="" />Stockwell</div>
+        {note && <p className="hint" role="status">{note}</p>}
         <label>Name of user<input className="f" autoFocus value={name} onChange={(e) => setName(e.target.value)} aria-label="Name of user" autoComplete="username" /></label>
         <label>Password<input className="f" type="password" value={password} onChange={(e) => setPassword(e.target.value)} aria-label="Password" autoComplete="current-password" /></label>
         <div className="err" role="alert">{err}</div>
@@ -270,10 +271,34 @@ export function GstScreen({ active }: { active: boolean }) {
     setEwb(pending);
     setChosen(new Set(pending.filter((v: any) => !v.ewb_no).map((v: any) => v.id)));
   }, [period, range, iff]);
-  useEffect(() => { if (active) load().catch((e) => nav.toast(e.message, true)); }, [active, load]);
+  const booksVersion = useBooksVersion();
+  useEffect(() => { if (active) load().catch((e) => nav.toast(e.message, true)); }, [active, load, booksVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // GSTR-1 on screen: each table of the return, and under an opened table the bills in it.
+  const [openSec, setOpenSec] = useState<string | null>(null);
+  const [sel, setSel] = useState(0);
+  type G1Row = { kind: 'sec'; sec: any } | { kind: 'vch'; v: any };
+  const g1Rows: G1Row[] = [];
+  for (const sec of g1?.sections ?? []) {
+    g1Rows.push({ kind: 'sec', sec });
+    if (openSec === sec.key) for (const v of sec.vouchers) g1Rows.push({ kind: 'vch', v });
+  }
+  if (g1?.cancelled?.length) {
+    const sec = { key: 'cancelled', label: 'Cancelled bills (not in the return; counted in documents issued)', count: g1.cancelled.length, vouchers: g1.cancelled };
+    g1Rows.push({ kind: 'sec', sec });
+    if (openSec === 'cancelled') for (const v of sec.vouchers) g1Rows.push({ kind: 'vch', v });
+  }
+  const openRow = (r: G1Row | undefined) => {
+    if (!r) return;
+    if (r.kind === 'sec') setOpenSec((k) => (k === r.sec.key ? null : r.sec.key));
+    else nav.push({ name: 'voucher', props: { type: r.v.type, id: r.v.id } });
+  };
+  useEffect(() => { setSel(0); setOpenSec(null); }, [period, tab]);
+  useEffect(() => { document.querySelector('.main > div:not([style*="none"]) tr.sel')?.scrollIntoView?.({ block: 'nearest' }); }, [sel]);
 
   const saveGstr1 = async () => {
     if (g1.missingGstin) { nav.toast('Add the company GSTIN first (F3).', true); return; }
+    if (!g1.sections?.length && !g1.cancelled?.length && !(await confirmBox(`There are no sales bills or credit notes in ${monthLabel(period)}. Save an empty (nil) file anyway?`, { yes: 'Save', no: 'Cancel' }))) return;
     const where = await saveTextFile(`${iff ? 'IFF' : 'GSTR1'}_${nav.company.gstin}_${period.replace('-', '')}.json`, JSON.stringify(g1.json, null, 1));
     if (where) nav.toast(`GSTR-1 file saved: ${where}`);
   };
@@ -299,8 +324,12 @@ export function GstScreen({ active }: { active: boolean }) {
   ], [tab, g1, chosen, period]);
   useScreenKeys((e) => {
     if (e.target instanceof HTMLInputElement) return false;
-    if (e.key === 'F2' && !e.shiftKey) { setPeriod((p) => shiftMonth(p, -1)); return true; }
-    if (e.key === 'F2' && e.shiftKey) { setPeriod((p) => shiftMonth(p, 1)); return true; }
+    // Plain F2 stays the working date, as everywhere else; Alt+F2 and Shift+F2 (key bar) change the month.
+    if (tab === 'gstr1' && !e.ctrlKey && !e.altKey) {
+      if (e.key === 'ArrowDown') { setSel((x) => Math.min(x + 1, g1Rows.length - 1)); return true; }
+      if (e.key === 'ArrowUp') { setSel((x) => Math.max(x - 1, 0)); return true; }
+      if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) { openRow(g1Rows[sel]); return true; }
+    }
     if (e.key === '1') { setTab('gstr1'); return true; }
     if (e.key === '3') { setTab('gstr3b'); return true; }
     if (e.key.toLowerCase() === 'e' && !e.ctrlKey) { setTab('ewb'); return true; }
@@ -339,6 +368,45 @@ export function GstScreen({ active }: { active: boolean }) {
               <b>Fix these before uploading:</b>
               <ul className="steps">{g1.problems.slice(0, 20).map((p: string) => <li key={p}>{p}</li>)}</ul>
             </div>
+          )}
+          <table className="r" aria-label="GSTR-1 tables">
+            <thead><tr><th>Table</th><th className="num">Vouchers</th><th className="num">Taxable value</th><th className="num">IGST</th><th className="num">CGST</th><th className="num">SGST</th><th className="num">Total tax</th></tr></thead>
+            <tbody>
+              {g1Rows.map((r, i) => (r.kind === 'sec' ? (
+                <tr key={r.sec.key} className={`click group ${i === sel ? 'sel' : ''}`} onClick={() => { setSel(i); openRow(r); }}>
+                  <td>{openSec === r.sec.key ? '▾' : '▸'} {r.sec.label}</td><td className="num">{r.sec.count}</td>
+                  {r.sec.key === 'cancelled' ? <td colSpan={5} /> : <><td className="num">{rs(r.sec.taxable)}</td><td className="num">{rs(r.sec.igst)}</td><td className="num">{rs(r.sec.cgst)}</td><td className="num">{rs(r.sec.sgst)}</td><td className="num">{rs(r.sec.igst + r.sec.cgst + r.sec.sgst)}</td></>}
+                </tr>
+              ) : (
+                <tr key={`v${r.v.id}-${i}`} className={`click sub ${i === sel ? 'sel' : ''}`} onClick={() => setSel(i)} onDoubleClick={() => openRow(r)}>
+                  <td style={{ paddingLeft: 26 }}>{shortDate(r.v.date)} · {r.v.number} · {r.v.party}{r.v.gstin ? ` · ${r.v.gstin}` : ''}</td><td />
+                  {r.v.taxable === undefined ? <td colSpan={5} /> : <><td className="num">{rs(r.v.taxable)}</td><td className="num">{rs(r.v.igst)}</td><td className="num">{rs(r.v.cgst)}</td><td className="num">{rs(r.v.sgst)}</td><td className="num">{rs(r.v.igst + r.v.cgst + r.v.sgst)}</td></>}
+                </tr>
+              )))}
+            </tbody>
+          </table>
+          {!g1Rows.length && <div className="empty-state">No sales bills or credit notes in {monthLabel(period)}.</div>}
+          {g1Rows.length > 0 && <p className="hint">Enter opens a table to show its bills; Enter on a bill opens it.</p>}
+          {(g1.json.hsn?.hsn_b2b || g1.json.hsn?.hsn_b2c) && (
+            <table className="r" style={{ marginTop: 12 }} aria-label="HSN summary">
+              <thead><tr><th>HSN summary (table 12)</th><th>Description</th><th>UQC</th><th className="num">Quantity</th><th className="num">Rate %</th><th className="num">Taxable value</th><th className="num">IGST</th><th className="num">CGST</th><th className="num">SGST</th></tr></thead>
+              <tbody>
+                {([['hsn_b2b', 'B2B'], ['hsn_b2c', 'B2C']] as const).flatMap(([k, label]) => (g1.json.hsn[k] ?? []).map((h: any) => (
+                  <tr key={`${k}-${h.num}`}><td>{h.hsn_sc} <span className="subtle">{label}</span></td><td>{h.desc}</td><td>{h.uqc}</td><td className="num">{h.qty}</td><td className="num">{h.rt}</td>
+                    <td className="num">{rs(Math.round(h.txval * 100))}</td><td className="num">{rs(Math.round(h.iamt * 100))}</td><td className="num">{rs(Math.round(h.camt * 100))}</td><td className="num">{rs(Math.round(h.samt * 100))}</td></tr>
+                )))}
+              </tbody>
+            </table>
+          )}
+          {g1.json.doc_issue?.doc_det?.length > 0 && (
+            <table className="r" style={{ marginTop: 12 }} aria-label="Documents issued">
+              <thead><tr><th>Documents issued (table 13)</th><th>From</th><th>To</th><th className="num">Total</th><th className="num">Cancelled</th><th className="num">Net issued</th></tr></thead>
+              <tbody>
+                {g1.json.doc_issue.doc_det.flatMap((d: any) => d.docs.map((x: any) => (
+                  <tr key={`${d.doc_num}-${x.num}`}><td>{d.doc_num === 1 ? 'Invoices for outward supply' : 'Credit notes'}</td><td>{x.from}</td><td>{x.to}</td><td className="num">{x.totnum}</td><td className="num">{x.cancel}</td><td className="num">{x.net_issue}</td></tr>
+                )))}
+              </tbody>
+            </table>
           )}
           <div className="actions" style={{ justifyContent: 'flex-start' }}>
             <button className="btn primary" onClick={saveGstr1}>Save GSTR-1 file (Ctrl+E)</button>

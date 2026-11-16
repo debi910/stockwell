@@ -5,7 +5,7 @@ import { Component, type ReactNode } from 'react';
  * Catches a screen that fails to draw, so one bad screen never blanks the whole app.
  * The books are safe: they live on the server, and nothing half-saved is written.
  */
-export class ErrorBoundary extends Component<{ children: ReactNode; onBack?: () => void }, { error: Error | null }> {
+export class ErrorBoundary extends Component<{ children: ReactNode; onBack?: () => void; onError?: () => void }, { error: Error | null }> {
   state = { error: null as Error | null };
 
   static getDerivedStateFromError(error: Error) {
@@ -14,6 +14,8 @@ export class ErrorBoundary extends Component<{ children: ReactNode; onBack?: () 
 
   componentDidCatch(error: Error, info: { componentStack?: string | null }) {
     console.error('Screen error', error, info.componentStack);
+    // The screen is gone: its keys (Ctrl+A to save, and the rest) must go with it.
+    this.props.onError?.();
     fetch('/api/client-error', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders() },
@@ -26,7 +28,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; onBack?: () 
     return (
       <div className="form" style={{ maxWidth: 560 }}>
         <h2>This screen hit a problem</h2>
-        <p className="hint">Nothing was lost: saved vouchers are safe, and an unsaved one was not written. The problem was noted in the error log.</p>
+        <p className="hint">Saved vouchers are safe. What was being typed on this screen was not saved; please enter it again. The problem was noted in the error log.</p>
         <pre className="subtle" style={{ whiteSpace: 'pre-wrap' }}>{this.state.error.message}</pre>
         <div className="actions">
           {this.props.onBack && <button className="btn" onClick={() => { this.setState({ error: null }); this.props.onBack!(); }}>Go back (Esc)</button>}

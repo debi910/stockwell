@@ -40,7 +40,7 @@ export function Register({ type, active }: { type: string; active: boolean }) {
           <tbody>
             {rows.map((m: any, i) => (
               <tr key={m.month} className={`click ${i === sel ? 'sel' : ''}`} onClick={() => setSel(i)} onDoubleClick={() => setMonth(m.month)}>
-                <td>{monthName(m.month)}</td><td className="num">{m.count}</td><td className="num">{formatINR(m.taxable)}</td><td className="num">{formatINR(m.tax)}</td><td className="num">{formatINR(m.total)}</td>
+                <td>{monthName(m.month)}{m.cancelled ? <span className="subtle"> · {m.cancelled} cancelled</span> : ''}</td><td className="num">{m.count}</td><td className="num">{formatINR(m.taxable)}</td><td className="num">{formatINR(m.tax)}</td><td className="num">{formatINR(m.total)}</td>
               </tr>
             ))}
             <tr className="total"><td>Total</td><td className="num">{data.totals.count}</td><td className="num">{formatINR(data.totals.taxable)}</td><td className="num">{formatINR(data.totals.tax)}</td><td className="num">{formatINR(data.totals.total)}</td></tr>
@@ -219,14 +219,19 @@ export function Godowns({ active }: { active: boolean }) {
     try { await api.put(`/api/godowns/${g.id}`, { name }); load(); } catch (e: any) { nav.toast(e.message, true); }
   };
   const { sel, setSel } = useRows(list, (g) => (isOwner(nav) ? rename(g) : undefined));
-  useKeyBar([{ key: 'Alt+C', label: 'New godown', run: create }], []);
+  const remove = async () => {
+    const g = list[sel];
+    if (!g || !(await confirmBox(`Delete godown "${g.name}"?`, { yes: 'Delete', no: 'Keep', danger: true }))) return;
+    try { await api.del(`/api/godowns/${g.id}`); nav.toast(`${g.name} deleted`); load(); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  useKeyBar([{ key: 'Alt+C', label: 'New godown', run: create }, ...(isOwner(nav) ? [{ key: 'Alt+D', label: 'Delete', run: remove, disabled: !list[sel] }] : [])], [list, sel]);
   return (
     <div className="report" style={{ maxWidth: 640 }}>
       <table className="r">
         <thead><tr><th>Godown / location</th></tr></thead>
         <tbody>{list.map((g, i) => <tr key={g.id} className={`click ${i === sel ? 'sel' : ''}`} onClick={() => setSel(i)} onDoubleClick={() => rename(g)}><td>{g.name}{g.id === 1 ? ' (opening stock is here)' : ''}</td></tr>)}</tbody>
       </table>
-      <p className="hint">Alt+C makes a godown; Enter renames it. With more than one godown, vouchers show a Godown column.</p>
+      <p className="hint">Alt+C makes a godown; Enter renames it; Alt+D deletes one that was never used. With more than one godown, vouchers show a Godown column.</p>
     </div>
   );
 }
@@ -508,7 +513,7 @@ export function GstRateChange({ active }: { active: boolean }) {
         <tbody>
           {shown.map((i) => (
             <tr key={i.id} className="click" onClick={() => setChosen((s) => { const n = new Set(s); if (n.has(i.id)) n.delete(i.id); else n.add(i.id); return n; })}>
-              <td><input type="checkbox" readOnly checked={chosen.has(i.id)} aria-label={`Choose ${i.name}`} /></td><td>{i.name}</td><td>{i.stock_group}</td><td>{i.hsn}</td><td className="num">{i.gst_rate}%</td>
+              <td><input type="checkbox" readOnly checked={chosen.has(i.id)} aria-label={`Choose ${i.name}`} /></td><td>{i.name}</td><td>{i.stock_group}</td><td>{i.hsn}</td><td className="num">{i.gst_rate_now ?? i.gst_rate}%</td>
               <td className="subtle">{(i.rates ?? []).map((r: any) => `${r.gst_rate}% from ${shortDate(r.from_date)}`).join(', ')}</td>
             </tr>
           ))}

@@ -1,4 +1,4 @@
-export { formatINR, drCr, toPaise, amountInWords } from '../core/money';
+export { formatINR, drCr, paiseOf, amountInWords } from '../core/money';
 export { shortDate, parseDate, ddmmyyyy, financialYear, addDays, monthRange, todayISO } from '../core/dates';
 export { isValidGstin, computeInvoice, computeBill, rateOn, isIntraState, schemeFreeQty } from '../core/gst';
 

@@ -75,6 +75,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 input.f, select.f, textarea.f { width: 100%; border: 1px solid transparent; border-bottom-color: var(--line); background: transparent; padding: 4px 6px; border-radius: 3px; outline: none; }
 input.f:focus, select.f:focus, textarea.f:focus { background: var(--amber-soft); border-color: var(--amber); }
 input.f.num { text-align: right; }
+input.f[aria-invalid='true'] { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
 .section-title { grid-column: 1 / 3; margin: 12px 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--navy); border-bottom: 1px solid var(--line-soft); padding-bottom: 3px; }
 .hint { color: var(--muted); font-size: 12px; }
 .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
@@ -193,3 +194,24 @@ table.lines tr.empty td { height: 26px; }
 .linkish { border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
 .linkish:hover { color: var(--navy); text-decoration: underline; }
 .report table.r:focus { outline: none; }
+
+/* Printing a report (Ctrl+P): only the report on plain paper, with the company and report name on top. */
+.print-head { display: none; }
+.print-head::before { content: attr(data-text); }
+@media print {
+  html, body, #root { height: auto; }
+  body { overflow: visible; background: #fff; }
+  .shell { display: block; height: auto; }
+  .topbar, .titlebar, .keybar, .statusbar, .modal-back, [data-sonner-toaster], .report .toolbar button, .report .actions, .report .hint, .report .panel { display: none !important; }
+  .print-head { display: block; font-weight: 700; font-size: 14px; padding: 0 0 8px; border-bottom: 1px solid #000; margin-bottom: 8px; }
+  .main { overflow: visible; }
+  .main > div { height: auto !important; }
+  .report { padding: 0; }
+  .report table.r th { position: static; }
+  .report table.r tr.sel td { background: none; }
+  .report table.r tr { break-inside: avoid; }
+  .report .toolbar input.f, .report .toolbar select.f { border: 0; background: none; padding: 0; width: auto; }
+}
+
+/* Logging in again on top of open work. */
+.relogin { position: fixed; inset: 0; z-index: 60; background: color-mix(in srgb, var(--cream) 94%, transparent); overflow: auto; }

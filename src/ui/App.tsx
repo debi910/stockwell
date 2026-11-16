@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
+import { isAmountText } from '../core/money';
+import { financialYear } from '../core/dates';
 import { api, downloadText, saveTextFile, desktop, getToken, setToken, whenLoggedOut, getCompany, setCompany, whenNoCompany } from './api';
 import { CompanyPicker, type CompanyRow } from './screens/Companies';
 import { DepthContext, KeyAction, Nav, NavContext, Screen, keyName, reportList } from './nav';
@@ -18,6 +20,11 @@ export function App() {
   // undefined: still asking the main PC; null: this PC must pick a company first.
   const [chosen, setChosen] = useState<string | null | undefined>(undefined);
   const [companies, setCompanies] = useState<CompanyRow[]>([]);
+  // The login ended in the middle of work (12 hours idle, or the Owner changed this user): ask for it again on top
+  // of the open screens, so a half-typed voucher is still there afterwards.
+  const [relogin, setRelogin] = useState(false);
+  const [userKey, setUserKey] = useState(0);
+  const sessionRef = useRef<typeof session>(null);
   const check = useCallback(() => api.get('/api/session').then(setSession).catch((e) => setFailed(e.message)), []);
   const loadCompanies = useCallback(async () => {
     try {
@@ -38,14 +45,42 @@ export function App() {
     if (id !== getCompany()) setToken(null);
     setCompany(id);
     setSession(null);
+    setRelogin(false);
     setChosen(id);
+  }, []);
+  // Number boxes: anything that is not a number ("12o", "1..2") turns the box red at once, and Ctrl+A will not save
+  // while one is red. A half-typed amount is never quietly read as nothing.
+  useEffect(() => {
+    const check = (el: EventTarget | null) => {
+      if (!(el instanceof HTMLInputElement) || !el.matches('input.f.num')) return;
+      const qty = /^(Quantity|Free)/i.test(el.getAttribute('aria-label') ?? '');
+      const ok = qty ? /^\s*-?[\d,]*\.?\d*\s*[^\d\s]*\s*$/.test(el.value) : isAmountText(el.value);
+      if (ok) el.removeAttribute('aria-invalid'); else el.setAttribute('aria-invalid', 'true');
+    };
+    const onInput = (e: Event) => check(e.target);
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'a') return;
+      const wrong = [...document.querySelectorAll<HTMLInputElement>('input[aria-invalid="true"]')].find((x) => x.offsetParent !== null);
+      if (!wrong) return;
+      e.preventDefault(); e.stopPropagation();
+      toast.error(`"${wrong.value}" in ${wrong.getAttribute('aria-label') ?? 'a box'} is not a number. Correct it.`, { id: 'sw-error', duration: 6000 });
+      wrong.focus(); wrong.select();
+    };
+    document.addEventListener('input', onInput, true);
+    document.addEventListener('keydown', onKey, true);
+    return () => { document.removeEventListener('input', onInput, true); document.removeEventListener('keydown', onKey, true); };
   }, []);
   useEffect(() => {
     loadCompanies();
-    whenLoggedOut(() => { setToken(null); check(); });
+    whenLoggedOut(() => { setToken(null); if (sessionRef.current?.user) setRelogin(true); else check(); });
     whenNoCompany(() => { setCompany(null); setSession(null); loadCompanies(); });
   }, [check, loadCompanies]);
-  useEffect(() => { if (chosen !== undefined && chosen !== null) check(); }, [chosen, check]);
+  useEffect(() => {
+    if (chosen === undefined || chosen === null) return;
+    check();
+    // A company made in this session must be on offer too ("Open another company").
+    api.get<{ companies: CompanyRow[] }>('/api/companies/list').then((l) => setCompanies(l.companies)).catch(() => {});
+  }, [chosen, check]);
   useEffect(() => {
     // A failed request that a screen forgot to handle still shows a message instead of failing silently.
     const onRejection = (e: PromiseRejectionEvent) => {
@@ -56,6 +91,7 @@ export function App() {
     return () => window.removeEventListener('unhandledrejection', onRejection);
   }, []);
   const toaster = <><DialogHost /><Toaster position="bottom-right" duration={3000} visibleToasts={3} gap={8} offset={{ bottom: 40, right: 196 }} toastOptions={{ className: 'sw-toast' }} /></>;
+  sessionRef.current = session;
   if (failed) return <div className="empty-state">Cannot reach the Stockwell server: {failed}. If this is the second PC, check the main PC is on.</div>;
   if (chosen === undefined) return <div className="empty-state">Opening Stockwell…</div>;
   if (chosen === null) return <>{toaster}<CompanyPicker companies={companies} current={getCompany()} onOpen={(id) => openCompany(id)} /></>;
@@ -74,14 +110,25 @@ export function App() {
   if (session.usersEnabled && !session.user) {
     return <>{toaster}<LoginScreen onLogin={(user) => setSession({ usersEnabled: true, user })} />{others}</>;
   }
-  const logout = async () => { await api.post('/api/logout').catch(() => {}); setToken(null); check(); };
-  return <>{toaster}<Books key={chosen} user={session.user} onLogout={session.usersEnabled ? logout : undefined} openCompany={openCompany} /></>;
+  const logout = async () => { await api.post('/api/logout').catch(() => {}); setToken(null); setRelogin(false); check(); };
+  const again = (user: any) => {
+    setRelogin(false);
+    // Someone else logged in: they start from the Gateway with their own rights.
+    if (user?.name !== session.user?.name || user?.role !== session.user?.role) { setSession({ usersEnabled: true, user }); setUserKey((k) => k + 1); }
+  };
+  return (
+    <>
+      {toaster}
+      <Books key={`${chosen}:${userKey}`} user={session.user} locked={relogin} onLogout={session.usersEnabled ? logout : undefined} openCompany={openCompany} />
+      {relogin && <div className="relogin"><LoginScreen onLogin={again} note="Your login has ended. Log in again to carry on. What you typed is still there." /></div>}
+    </>
+  );
 }
 
 /** Each opened screen gets its own id, so a replaced screen always starts fresh. */
 let screenSeq = 0;
 
-function Books({ user, onLogout, openCompany }: { user: any; onLogout?: () => void; openCompany: (id: string | null) => void }) {
+function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: boolean; onLogout?: () => void; openCompany: (id: string | null) => void }) {
   const [stack, setStack] = useState<Screen[]>([{ name: 'gateway' }]);
   const stackRef = useRef(stack);
   stackRef.current = stack;
@@ -163,7 +210,7 @@ function Books({ user, onLogout, openCompany }: { user: any; onLogout?: () => vo
   const restoreFocus = useCallback(() => {
     const a = document.activeElement;
     if (a && a !== document.body && (a as HTMLElement).offsetParent !== null) return;
-    if (document.querySelector('.modal-back, [role=dialog], [role=alertdialog]')) return;
+    if (document.querySelector('.modal-back, .relogin, [role=dialog], [role=alertdialog]')) return;
     const depth = stackRef.current.length - 1;
     const host = document.querySelector(`[data-depth="${depth}"]`);
     if (!host) return;
@@ -214,7 +261,7 @@ function Books({ user, onLogout, openCompany }: { user: any; onLogout?: () => vo
 
   const globalKeys: KeyAction[] = [
     { key: 'F2', label: 'Date', run: () => setAskDate(true) },
-    { key: 'F3', label: 'Company', run: () => (user && user.role !== 'owner' ? toast.error('Only an Owner can change company settings.', { id: 'owner-only-f3' }) : navRef.current.push({ name: 'company' })) },
+    { key: 'F3', label: 'Company', hidden: !!user && user.role !== 'owner', run: () => (user && user.role !== 'owner' ? toast.error('Only an Owner can change company settings.', { id: 'owner-only-f3' }) : navRef.current.push({ name: 'company' })) },
     { key: 'F4', label: 'Contra', run: () => openVoucher('contra') },
     { key: 'F5', label: 'Payment', run: () => openVoucher('payment') },
     { key: 'F6', label: 'Receipt', run: () => openVoucher('receipt') },
@@ -224,7 +271,7 @@ function Books({ user, onLogout, openCompany }: { user: any; onLogout?: () => vo
     { key: 'F10', label: 'Other Vouchers', run: () => navRef.current.push({ name: 'voucher-types' }) },
     // TallyPrime's other voucher keys work everywhere but are not listed, as in Tally's button bar.
     ...Object.entries(TYPE_KEYS).filter(([k]) => !/^F\d$/.test(k)).map(([key, type]) => ({ key, label: VOUCHER_LABEL[type], run: () => openVoucher(type), hidden: true })),
-    { key: 'F11', label: 'Features', run: () => (user && user.role !== 'owner' ? toast.error('Only an Owner can change company features.', { id: 'owner-only-f11' }) : navRef.current.push({ name: 'features' })) },
+    { key: 'F11', label: 'Features', hidden: !!user && user.role !== 'owner', run: () => (user && user.role !== 'owner' ? toast.error('Only an Owner can change company features.', { id: 'owner-only-f11' }) : navRef.current.push({ name: 'features' })) },
     { key: 'Ctrl+E', label: 'Export', hidden: true, run: () => exportVisibleTable(titles[stack.length - 1] ?? screenTitle(stack[stack.length - 1])) },
     { key: 'Ctrl+N', label: 'Calculator', hidden: true, run: () => setCalc(true) },
     { key: 'Alt+F3', label: 'Select Company', hidden: true, run: () => navRef.current.push({ name: 'companies' }) },
@@ -242,13 +289,26 @@ function Books({ user, onLogout, openCompany }: { user: any; onLogout?: () => vo
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (askDate || calc) return;
+      if (askDate || calc || locked) return;
       const name = keyName(e);
       const h = handlers.current[stack.length - 1];
       if (h && h(e)) { e.preventDefault(); return; }
       const local = (screenKeys[stack.length - 1] ?? []).find((k) => k.key === name && !k.disabled);
       if (local?.run) { e.preventDefault(); local.run(); return; }
       if (name === 'Esc') { e.preventDefault(); navRef.current.pop(); return; }
+      // Keys every report shares, as in Tally: F2 / Alt+F2 the report's date or period, Alt+F5 detailed, Ctrl+P / Alt+P print.
+      const host = document.querySelector(`[data-depth="${stack.length - 1}"]`);
+      if (host?.querySelector('.report')) {
+        const period = host.querySelector<HTMLInputElement>('.toolbar [aria-label="From date"], .toolbar [aria-label="To date"]');
+        if ((name === 'F2' || name === 'Alt+F2') && period) { e.preventDefault(); period.focus(); return; }
+        if (name === 'Alt+F5') {
+          e.preventDefault();
+          const detail = (screenKeys[stack.length - 1] ?? []).find((k) => k.key === 'Alt+F1' && !k.disabled);
+          if (detail?.run) detail.run(); else toast.info('This report has no detailed view.', { id: 'no-detail' });
+          return;
+        }
+        if ((name === 'Ctrl+P' || name === 'Alt+P') && host.querySelector('table.r')) { e.preventDefault(); window.print(); return; }
+      }
       const g = globalKeys.find((k) => k.key === name);
       if (g?.run) { e.preventDefault(); g.run(); return; }
       if (/^F\d+$/.test(e.key) || name === 'Ctrl+R') e.preventDefault(); // keep the browser from reloading on F5
@@ -265,9 +325,10 @@ function Books({ user, onLogout, openCompany }: { user: any; onLogout?: () => vo
         <header className="topbar">
           <div className="brand"><img src="./logo.svg" alt="" />Stockwell</div>
           <button className="company linkish" title="Select another company (Alt+F3)" onClick={() => navRef.current.push({ name: 'companies' })}>{company.name || 'Company'}</button>
-          <div className="date">Date: {shortDate(workDate)} · FY {company.fy.label}</div>
+          <div className="date">Date: {shortDate(workDate)} · FY {financialYear(workDate).label}</div>
           {user && <div className="user" title={user.role === 'owner' ? 'Owner' : 'Billing operator'}>{user.name}</div>}
         </header>
+        <div className="print-head" aria-hidden="true" data-text={`${company.name} · ${titles[top] ?? screenTitle(stack[top])} · printed ${shortDate(todayISO())}`} />
         <div className="titlebar">
           <span>{titles[top] ?? screenTitle(stack[top])}</span>
           <span className="crumbs">{stack.slice(0, -1).map((s, i) => titles[i] ?? screenTitle(s)).join('  ›  ')}</span>
@@ -278,7 +339,7 @@ function Books({ user, onLogout, openCompany }: { user: any; onLogout?: () => vo
             return (
               <DepthContext.Provider key={`${i}-${s.name}-${s.uid ?? 0}`} value={i}>
                 <div data-depth={i} style={{ display: i === top ? 'block' : 'none', height: '100%' }}>
-                  <ErrorBoundary onBack={() => nav.pop()}>
+                  <ErrorBoundary onBack={() => nav.pop()} onError={() => { handlers.current[i] = null; setScreenKeysState((k) => ({ ...k, [i]: [] })); }}>
                     {C ? <C {...(s.props ?? {})} active={i === top} /> : <div className="empty-state">Unknown screen {s.name}</div>}
                   </ErrorBoundary>
                 </div>
@@ -306,16 +367,16 @@ function Books({ user, onLogout, openCompany }: { user: any; onLogout?: () => vo
         </footer>
       </div>
       {calc && <Calculator onClose={() => setCalc(false)} />}
-      {askDate && <DatePrompt current={workDate} onDone={(d) => { if (d) setWorkDate(d); setAskDate(false); }} />}
+      {askDate && <DatePrompt current={workDate} booksFrom={company?.books_from} onDone={(d) => { if (d) setWorkDate(d); setAskDate(false); }} />}
     </NavContext.Provider>
   );
 }
 
-function DatePrompt({ current, onDone }: { current: string; onDone: (d: string | null) => void }) {
+function DatePrompt({ current, booksFrom, onDone }: { current: string; booksFrom?: string; onDone: (d: string | null) => void }) {
   const [text, setText] = useState(shortDate(current));
   const [err, setErr] = useState('');
   return (
-    <div className="modal-back">
+    <div className="modal-back" onMouseDown={(e) => { if (!(e.target as HTMLElement).closest('input')) e.preventDefault(); }}>
       <div className="modal">
         <h3>Change current date</h3>
         <input
@@ -326,7 +387,9 @@ function DatePrompt({ current, onDone }: { current: string; onDone: (d: string |
             if (e.key === 'Escape') onDone(null);
             if (e.key === 'Enter') {
               const d = parseDate(text, current);
-              if (d) onDone(d); else setErr('Type a date like 2-11-26');
+              if (!d) setErr('Type a date like 2-11-26');
+              else if (booksFrom && d < booksFrom) setErr(`The books begin on ${shortDate(booksFrom)}. Type that date or a later one.`);
+              else onDone(d);
             }
           }}
         />
@@ -338,14 +401,18 @@ function DatePrompt({ current, onDone }: { current: string; onDone: (d: string |
 
 /** Ctrl+E: saves the table on the open screen as a CSV file that opens in Excel. */
 function exportVisibleTable(title: string) {
-  const table = Array.from(document.querySelectorAll<HTMLTableElement>('.main table')).find((t) => t.offsetParent !== null);
-  if (!table) { toast.info('There is no table on this screen to export.'); return; }
+  // Every table on the open screen: a Balance Sheet or P&L has two sides, and both must be in the file.
+  const tables = Array.from(document.querySelectorAll<HTMLTableElement>('.main table')).filter((t) => t.offsetParent !== null);
+  if (!tables.length) { toast.info('There is no table on this screen to export.'); return; }
   const cell = (c: Element) => {
     const input = c.querySelector('input, select') as HTMLInputElement | null;
     const v = (input ? input.value : (c as HTMLElement).innerText).replace(/\s+/g, ' ').trim();
-    return /[",\n]/.test(v) || /^[=+\-@]/.test(v) && !/^-?[\d,.]+$/.test(v) ? `"${v.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"` : v;
+    // A number goes out as a plain number (no commas, so Excel adds it up); text that starts like a formula is made safe.
+    if (/^-?[\d,]+(\.\d+)?$/.test(v)) return v.replace(/,/g, '');
+    const safe = /^[=+\-@]/.test(v) ? `'${v}` : v;
+    return /[",\n']/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
-  const rows = Array.from(table.rows).map((r) => Array.from(r.cells).map(cell).join(','));
+  const rows = tables.flatMap((table, n) => [...(n ? [''] : []), ...Array.from(table.rows).map((r) => Array.from(r.cells).map(cell).join(','))]);
   const name = `${title.replace(/[^\w\- ]+/g, '').trim() || 'Stockwell'} ${todayISO()}.csv`;
   const text = rows.join('\r\n');
   if (desktop) saveTextFile(name, '\ufeff' + text).then((p) => { if (p) toast.success(`Saved ${p}`); }).catch((e) => toast.error(e.message));
@@ -382,9 +449,11 @@ export function calculate(expr: string): number | null {
   const sum = (): number | null => {
     let v = product();
     while (v !== null && (peek() === '+' || peek() === '-')) {
-      const op = src[i++]; const r = product();
+      const op = src[i++]; const start = i; const r = product();
       if (r === null) return null;
-      v = op === '+' ? v + r : v - r;
+      // "100 + 18%" adds 18% of the 100, as a desk calculator and Tally do.
+      const add = /^\d*\.?\d+%$/.test(src.slice(start, i)) ? v * r : r;
+      v = op === '+' ? v + add : v - add;
     }
     return v;
   };
@@ -397,7 +466,7 @@ function Calculator({ onClose }: { onClose: () => void }) {
   const [tape, setTape] = useState<string[]>([]);
   const value = calculate(text);
   return (
-    <div className="modal-back">
+    <div className="modal-back" onMouseDown={(e) => { if (!(e.target as HTMLElement).closest('input')) e.preventDefault(); }}>
       <div className="modal" data-testid="calculator">
         <h3>Calculator</h3>
         <div className="hint" style={{ minHeight: 18 }}>{tape.slice(-5).map((t, k) => <div key={k}>{t}</div>)}</div>
