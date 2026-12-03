@@ -14,7 +14,8 @@
     "build": "npm run build:ui && npm run build:electron",
     "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run tests/core tests/api tests/qa/fmcg tests/qa/pharma",
+    "test": "vitest run tests/core tests/api tests/qa/fmcg tests/qa/pharma tests/cloudflare",
+    "test:durable": "vitest run --mode durable tests/core tests/api tests/qa/fmcg tests/qa/pharma",
     "test:e2e": "npm run build:ui && vitest run tests/e2e",
     "dist": "npm run build && electron-builder --win --publish never"
   },
@@ -60,6 +61,7 @@
     "esbuild": "^0.28.2",
     "fast-xml-parser": "^5.11.2",
     "fastify": "^5.12.8",
+    "miniflare": "^4.20260730.0",
     "playwright": "^1.63.0",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",

@@ -5,7 +5,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
-import { openDb, type DB } from './db';
+import { openDb, rawDatabase, type DB } from './db';
 import { Books, BooksError } from './books';
 import { Users } from './users';
 import { financialYear, todayISO } from '../core/dates';
@@ -180,7 +180,7 @@ export class CompanyStore {
     if (opened) {
       c = opened;
       safety = path.join(safetyDir, `stockwell-${id}-before-restore-${stamp}.db`);
-      await opened.books.db.backup(safety);
+      await rawDatabase(opened.books.db).backup(safety);
       opened.books.db.close();
     } else {
       // The books file is damaged and cannot be opened (the very case a restore is for): keep it aside as it is.

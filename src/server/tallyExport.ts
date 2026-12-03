@@ -1,8 +1,6 @@
 // A company's data as TallyPrime XML (the same layout Tally uses for Alt+E export and for Import Data):
 // Masters.xml (groups, ledgers with openings and pending bills, units, stock groups, godowns, items with openings)
-// and DayBook.xml (every voucher). Each company goes into a folder of its own, as Tally keeps them.
-import fs from 'node:fs';
-import path from 'node:path';
+// and DayBook.xml (every voucher). Runs anywhere (PC or Cloudflare); writing the files is tallyFolder.ts (PC only).
 import type { Books } from './books';
 import { VOUCHER_TYPES, type VoucherType } from './books';
 import { STATES } from '../core/gst';
@@ -187,19 +185,4 @@ export function tallyDayBookXml(books: Books, from = '0000-01-01', to = '9999-12
       lineXml + ledgerXml + `</VOUCHER>`));
   }
   return { xml: envelope('Vouchers', company, out.join('')), count: vouchers.length };
-}
-
-const safeName = (s: string) => s.replace(/[\\/:*?"<>|\x00-\x1f]/g, '-').replace(/[. ]+$/, '').trim().slice(0, 80);
-
-/** Writes one company's Masters.xml and DayBook.xml into <dir>\<Company name (id)>\. */
-export function exportCompanyFolder(books: Books, id: string, dir: string) {
-  const name = books.company().name || `Company ${id}`;
-  const folder = path.join(dir, `${safeName(name) || 'Company'} (${id})`);
-  fs.mkdirSync(folder, { recursive: true });
-  const masters = tallyMastersXml(books);
-  const day = tallyDayBookXml(books);
-  const write = (file: string, text: string) => { fs.writeFileSync(`${file}.part`, text); fs.renameSync(`${file}.part`, file); };
-  write(path.join(folder, 'Masters.xml'), masters);
-  write(path.join(folder, 'DayBook.xml'), day.xml);
-  return { folder, vouchers: day.count };
 }

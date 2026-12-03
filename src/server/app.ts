@@ -4,13 +4,14 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CompanyStore, companyContext, perCompany, type Company } from './companies';
+import { rawDatabase } from './db';
 import { Books, BooksError, VOUCHER_TYPES, isoDate } from './books';
 import * as R from './reports';
 import { gstr1, gstr3b, gstr2bMatch, ewayBillJson, ewayCandidates, periodRange } from './gstExport';
 import { billMessage, invoiceHtml, reminderMessage } from './invoice';
 import { fetchTallyCompanies, fetchTallyMasters, importTallyMasters, parseTallyMasters } from './tally';
 import { importJob, importTallyXml, startTallyImport } from './tallyImport';
-import { exportCompanyFolder } from './tallyExport';
+import { exportCompanyFolder } from './tallyFolder';
 import { installAuth, isLoopback, type Users } from './users';
 import { STATES, GST_RATES } from '../core/gst';
 import { financialYear, todayISO } from '../core/dates';
@@ -472,7 +473,7 @@ export async function backup(books: Books, dir: string) {
   const stamp = `${n.getFullYear()}-${p2(n.getMonth() + 1)}-${p2(n.getDate())}-${p2(n.getHours())}-${p2(n.getMinutes())}`;
   const file = path.join(dir, `stockwell-${stamp}.db`);
   const part = `${file}.part`;
-  await books.db.backup(part);
+  await rawDatabase(books.db).backup(part);
   // Open the copy and check it, so a bad pen drive is found today and not on the day the copy is needed.
   try {
     const copy = new Database(part, { readonly: true });
