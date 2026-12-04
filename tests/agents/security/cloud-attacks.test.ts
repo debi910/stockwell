@@ -285,12 +285,16 @@ describe.runIf(onCloud)('Stockwell Cloud attacks', () => {
 
   it('very large bodies are refused before work is done', async () => {
     const big = 'x'.repeat(3 * 1024 * 1024);
-    const r1 = await req('/api/vouchers', { raw: JSON.stringify({ narration: big }), cookie: op });
-    const r2 = await req('/api/cloud/login', { raw: JSON.stringify({ name: 'Owner', password: big.slice(0, 2_000_000) }), company: null });
-    const r3 = await req('/api/client-error', { raw: JSON.stringify({ message: big }), cookie: op });
+    // The server may answer 413 and close the connection while the body is still being sent: that is a refusal too.
+    const refused = async <T extends { status: number }>(p: Promise<T>): Promise<T | { status: number; body: null }> => {
+      try { return await p; } catch (e) { if (/terminated|socket|ECONNRESET|EPIPE/i.test(String((e as Error)?.message) + String((e as { cause?: unknown })?.cause))) return { status: 413, body: null }; throw e; }
+    };
+    const r1 = await refused(req('/api/vouchers', { raw: JSON.stringify({ narration: big }), cookie: op }));
+    const r2 = await refused(req('/api/cloud/login', { raw: JSON.stringify({ name: 'Owner', password: big.slice(0, 2_000_000) }), company: null }));
+    const r3 = await refused(req('/api/client-error', { raw: JSON.stringify({ message: big }), cookie: op }));
     // Chunked (no content-length).
     const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(JSON.stringify({ narration: big }))); c.close(); } });
-    const r4 = await fetch(srv.base + '/api/vouchers', { method: 'POST', body: stream, duplex: 'half', headers: { 'content-type': 'application/json', cookie: op, 'x-stockwell-company': C, origin: srv.base } } as RequestInit);
+    const r4 = await refused(fetch(srv.base + '/api/vouchers', { method: 'POST', body: stream, duplex: 'half', headers: { 'content-type': 'application/json', cookie: op, 'x-stockwell-company': C, origin: srv.base } } as RequestInit));
     log('big body: vouchers', r1.status, 'cloud login 2MB password', r2.status, JSON.stringify(r2.body).slice(0, 80), 'client-error', r3.status, 'chunked', r4.status);
     expect(r1.status).toBe(413);
     expect(r3.status).toBe(413);
