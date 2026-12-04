@@ -1,0 +1,200 @@
+// Stockwell Cloud's front door (a Cloudflare Worker). The screens are static files; every /api/ request is
+// passed to the company it names (one Durable Object per company). The company list and the first setup
+// are answered here.
+import crypto from 'node:crypto';
+import { securityHeaders } from '../server/http/router';
+import { companyOf, directoryOf, COMPANY_ID, type CloudEnv } from './env';
+import { MAIN_CUSTOMER, type Customer } from './directory';
+import { cookieName } from '../server/http/router';
+import type { CompanyInfo } from './company';
+
+export { CompanyBooks } from './company';
+export { Directory } from './directory';
+
+const json = (status: number, body: unknown) => {
+  const h = new Headers({ 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  securityHeaders(h);
+  return new Response(JSON.stringify(body), { status, headers: h });
+};
+
+const sameSecret = (a: string, b: string) => {
+  const x = crypto.createHash('sha256').update(a).digest();
+  const y = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(x, y);
+};
+
+/** The very first company and its Owner. Needs the setup key, and works only while no company exists. */
+async function setup(req: Request, env: CloudEnv): Promise<Response> {
+  if (!env.SETUP_KEY || env.SETUP_KEY.length < 16) return json(403, { error: 'Setup is switched off on this server.' });
+  let b: { key?: unknown; company?: { name?: unknown; books_from?: unknown }; owner?: { name?: unknown; password?: unknown } };
+  try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood. Please try again.' }); }
+  if (typeof b.key !== 'string' || !sameSecret(b.key, env.SETUP_KEY)) return json(403, { error: 'Wrong setup key.' });
+  const dir = directoryOf(env);
+  if ((await dir.list()).length) return json(409, { error: 'Stockwell is already set up. Make more companies from inside Stockwell (Alt+F3).' });
+  const name = typeof b.company?.name === 'string' ? b.company.name.trim() : '';
+  const owner = { name: typeof b.owner?.name === 'string' ? b.owner.name : '', password: typeof b.owner?.password === 'string' ? b.owner.password : '' };
+  if (!name) return json(400, { error: 'Give the company a name.' });
+  let id: string;
+  try { id = await dir.reserve(name); } catch (e) { return json(400, { error: (e as Error).message }); }
+  try {
+    const made = await companyOf(env, id).init({ id, name, books_from: typeof b.company?.books_from === 'string' ? b.company.books_from : undefined, owner });
+    await dir.ready(id, made.name);
+    return json(200, { ...made, token: null });
+  } catch (e) {
+    await dir.release(id);
+    return json(400, { error: (e as Error).message });
+  }
+}
+
+/** The login cookie the browser holds for a company, if any. */
+function loginToken(req: Request, companyId: string): string | null {
+  const want = cookieName(companyId);
+  for (const part of (req.headers.get('cookie') ?? '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === want) return part.slice(i + 1).trim() || null;
+  }
+  return null;
+}
+
+/**
+ * The companies of one customer: the one the asked company belongs to, else the own firm. Each company's
+ * details are shown only where this browser is logged in to it; otherwise just its number and name.
+ */
+/**
+ * The service's own controls, for whoever runs Stockwell Cloud (not for a firm's staff): customers, plans and
+ * limits. Needs the service key (the SETUP_KEY secret) as "Authorization: Bearer <key>".
+ */
+async function admin(req: Request, url: URL, env: CloudEnv): Promise<Response> {
+  if (!env.SETUP_KEY || env.SETUP_KEY.length < 16) return json(403, { error: 'The service controls are switched off on this server.' });
+  const auth = req.headers.get('authorization') ?? '';
+  if (!auth.startsWith('Bearer ') || !sameSecret(auth.slice(7), env.SETUP_KEY)) return json(403, { error: 'Wrong service key.' });
+  const dir = directoryOf(env);
+  const path = url.pathname.slice('/api/admin'.length);
+  const body = async () => { try { return (await req.json()) as Record<string, any>; } catch { throw new Error('The request was not understood.'); } };
+  try {
+    if (path === '/customers' && req.method === 'GET') return json(200, await dir.customers());
+    // A new customer with its first company and Owner.
+    if (path === '/customers' && req.method === 'POST') {
+      const b = await body();
+      const terms = { id: b.id, name: b.name, plan: b.plan, status: b.status, max_companies: b.max_companies, max_users: b.max_users, valid_until: b.valid_until } as Customer;
+      const companyName = typeof b.company?.name === 'string' ? b.company.name.trim() : '';
+      if (!companyName) return json(400, { error: 'Give the first company a name.' });
+      if (typeof b.owner?.name !== 'string' || typeof b.owner?.password !== 'string') return json(400, { error: 'Give the first Owner a name and password.' });
+      const customer = await dir.addCustomer(terms);
+      let id: string | null = null;
+      try {
+        id = await dir.reserve(companyName, customer.id);
+        const made = await companyOf(env, id).init({ id, name: companyName, books_from: typeof b.company?.books_from === 'string' ? b.company.books_from : undefined, owner: { name: b.owner.name, password: b.owner.password } });
+        await dir.ready(id, made.name);
+        return json(200, { customer, company: { ...made, token: null } });
+      } catch (e) {
+        if (id) await dir.release(id);
+        await dir.removeCustomer(customer.id);
+        throw e;
+      }
+    }
+    const m = /^\/customers\/([a-z0-9-]+)$/.exec(path);
+    if (m && req.method === 'PUT') {
+      const c = await dir.setTerms(m[1], (await body()) as Partial<Customer>);
+      // Its companies count the new terms at once, not after their minute of trust.
+      await Promise.all((await dir.list(c.id)).map((x) => companyOf(env, x.id).forgetLicence()));
+      return json(200, c);
+    }
+    if (m && req.method === 'DELETE') { await dir.removeCustomer(m[1]); return json(200, { ok: true }); }
+    // Backs up one company, or all, now (with a restore drill when asked): what the nightly timer does.
+    if (path === '/backup' && req.method === 'POST') {
+      const b = await body();
+      const ids = typeof b.company === 'string' ? [b.company] : (await dir.list()).map((c) => c.id);
+      const runs: Record<string, unknown> = {};
+      for (const id of ids) {
+        if (!COMPANY_ID.test(id) || !(await dir.has(id))) { runs[id] = { ok: false, error: 'No such company.' }; continue; }
+        runs[id] = await companyOf(env, id).backup(id, 'nightly', !!b.drill);
+      }
+      return json(200, runs);
+    }
+    // The live probe (tests/live/probe.ts): some CPU work inside a company object, to find the plan's real limit.
+    if (path === '/probe' && req.method === 'POST') {
+      const b = await body();
+      const id = typeof b.company === 'string' ? b.company : '';
+      if (!COMPANY_ID.test(id) || !(await dir.has(id))) return json(400, { error: 'No such company.' });
+      return json(200, await companyOf(env, id).burn(Math.min(5_000_000, Math.max(1, Number(b.n) || 1))));
+    }
+    return json(404, { error: 'Not found' });
+  } catch (e) {
+    return json(400, { error: (e as Error).message });
+  }
+}
+
+/**
+ * The office PC's hourly copy: with a PC copy key (made by an Owner), the list of the customer's companies and
+ * each one's books as a .swbk file. Read-only, and nothing else can be reached with the key.
+ */
+async function pcCopy(req: Request, url: URL, env: CloudEnv): Promise<Response> {
+  if (req.method !== 'GET') return json(405, { error: 'Only reading is allowed with a PC copy key.' });
+  const auth = req.headers.get('authorization') ?? '';
+  const dir = directoryOf(env);
+  const customer = auth.startsWith('Bearer ') ? await dir.copyKeyCustomer(auth.slice(7).trim()) : null;
+  if (!customer) return json(401, { error: 'This PC copy key is not valid (it may have been removed). Make a new one in Stockwell Cloud: Backup → Copies on office PCs.' });
+  const companies = await dir.list(customer);
+  if (url.pathname === '/api/copy/companies') return json(200, { companies: companies.map((c) => ({ id: c.id, name: c.name })) });
+  const m = /^\/api\/copy\/companies\/(\d{6})$/.exec(url.pathname);
+  if (!m || !companies.some((c) => c.id === m[1])) return json(404, { error: 'That company was not found.' });
+  const bytes = await companyOf(env, m[1]).packed(m[1]);
+  const h = new Headers({ 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${m[1]}.swbk"` });
+  securityHeaders(h);
+  return new Response(bytes as BodyInit, { status: 200, headers: h });
+}
+
+async function companyList(req: Request, env: CloudEnv, asked: string | null): Promise<Response> {
+  const dir = directoryOf(env);
+  const customer = (asked && COMPANY_ID.test(asked) ? await dir.customerOf(asked) : null) ?? MAIN_CUSTOMER;
+  const listed = await dir.list(customer);
+  const infos = await Promise.all(listed.map(async (c) => (await companyOf(env, c.id).info(c.id, loginToken(req, c.id))) as CompanyInfo | null));
+  const companies = infos.map((x, i) => x ?? { id: listed[i].id, name: listed[i].name, books_from: '', gstin: '', city: '', folder: '', vouchers: null, last_entry: null, error: 'Could not be opened.' });
+  const current = asked && companies.some((c) => c.id === asked) ? asked : companies[0]?.id ?? null;
+  return json(200, { multi: true, current, companies });
+}
+
+/** Every night: each company backs itself up, one after another, so one failure does not stop the rest. */
+async function nightly(env: CloudEnv) {
+  for (const c of await directoryOf(env).list()) {
+    try {
+      const run = await companyOf(env, c.id).nightly(c.id);
+      if (!run.ok) console.error(`[backup] ${c.id}: ${run.error ?? JSON.stringify(run.places)}`);
+    } catch (e) {
+      console.error(`[backup] ${c.id}:`, (e as Error)?.stack ?? e);
+    }
+  }
+}
+
+export default {
+  async scheduled(_event: ScheduledController, env: CloudEnv, ctx: ExecutionContext) {
+    ctx.waitUntil(nightly(env));
+  },
+  async fetch(request: Request, env: CloudEnv): Promise<Response> {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    try {
+      if (url.pathname === '/api/setup' && request.method === 'POST') return await setup(request, env);
+      // A customer's bill link names its company in the path.
+      const billLink = /^\/api\/bill\/(\d{6})\//.exec(url.pathname);
+      const asked = billLink ? billLink[1] : request.headers.get('x-stockwell-company') || url.searchParams.get('company');
+      if (url.pathname === '/api/companies/list' && request.method === 'GET') return await companyList(request, env, asked);
+      if (url.pathname.startsWith('/api/admin/')) return await admin(request, url, env);
+      if (url.pathname.startsWith('/api/copy/')) return await pcCopy(request, url, env);
+      let id = asked;
+      if (!id) {
+        // Not chosen yet (a first visit): the first company, as the PC opens its first company folder.
+        id = (await directoryOf(env).list())[0]?.id ?? null;
+        if (!id) return json(404, { error: 'No company is set up yet.', code: 'no-company' });
+      }
+      if (!COMPANY_ID.test(id)) return json(404, { error: 'That company was not found.', code: 'no-company' });
+      const forward = new Request(request);
+      forward.headers.set('x-stockwell-company', id);
+      return await companyOf(env, id).fetch(forward);
+    } catch (e) {
+      console.error('[worker]', (e as Error)?.stack ?? e);
+      return json(500, { error: `Something went wrong and nothing was saved. (${(e as Error)?.message || 'unknown error'})` });
+    }
+  },
+} satisfies ExportedHandler<CloudEnv>;

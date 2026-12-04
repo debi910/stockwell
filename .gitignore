@@ -6,3 +6,5 @@ release/
 *.db-shm
 .data/
 test-results/
+.wrangler/
+.dev.vars

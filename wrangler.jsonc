@@ -1,0 +1,24 @@
+// Stockwell Cloud on Cloudflare. `npm run cloud:dev` runs it on this computer; `npm run cloud:deploy` publishes it.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "stockwell",
+  "main": "src/cloud/worker.ts",
+  "compatibility_date": "2026-07-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "dist/ui",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "COMPANY", "class_name": "CompanyBooks" },
+      { "name": "DIRECTORY", "class_name": "Directory" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CompanyBooks", "Directory"] }],
+  // 20:30 UTC = 02:00 in India: each company's nightly backup (src/cloud/backup.ts).
+  "triggers": { "crons": ["30 20 * * *"] },
+  "observability": { "enabled": true }
+}

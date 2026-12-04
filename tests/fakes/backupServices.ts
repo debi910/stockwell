@@ -1,0 +1,162 @@
+// Stand-ins for GitHub's release API and Google Drive, on this computer, for testing Stockwell Cloud's backups
+// without real accounts. They follow the real APIs' shapes (only the parts Stockwell uses) and can be told to fail.
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+export interface FakeFile { id: string; name: string; bytes: Buffer; parent?: string; folder?: boolean }
+
+export interface FakeServices {
+  base: string;
+  /** The --var settings that point Stockwell Cloud here. */
+  vars: Record<string, string>;
+  github: { releases: { id: number; name: string; draft: boolean }[]; assets: Map<string, FakeFile & { release: number }> };
+  drive: { files: Map<string, FakeFile>; tokensIssued: number };
+  /** Every request seen, as "METHOD path". */
+  log: string[];
+  /** Make the next matching requests fail: e.g. fail('drive-token', 401), fail('github-upload', 500), fail('drive-corrupt'). */
+  fail(what: 'drive-token' | 'drive-upload' | 'github-upload' | 'github-corrupt' | 'drive-corrupt', status?: number, times?: number): void;
+  close(): Promise<void>;
+}
+
+const GH_TOKEN = 'ghp_fake_token_for_tests';
+const G_CLIENT = 'fake-client.apps.googleusercontent.com';
+const G_SECRET = 'fake-secret';
+const G_REFRESH = 'fake-refresh-token';
+const G_ACCESS = 'ya29.fake-access';
+
+const readBody = (req: http.IncomingMessage) => new Promise<Buffer>((resolve) => { const parts: Buffer[] = []; req.on('data', (d) => parts.push(d)); req.on('end', () => resolve(Buffer.concat(parts))); });
+
+export async function startFakeServices(): Promise<FakeServices> {
+  let nextId = 1000;
+  const github: FakeServices['github'] = { releases: [], assets: new Map() };
+  const drive: FakeServices['drive'] = { files: new Map(), tokensIssued: 0 };
+  const log: string[] = [];
+  const faults = new Map<string, { status: number; times: number }>();
+  const fault = (what: string) => {
+    const f = faults.get(what);
+    if (!f) return null;
+    if (--f.times <= 0) faults.delete(what);
+    return f.status;
+  };
+  const send = (res: http.ServerResponse, status: number, body?: unknown) => {
+    if (body instanceof Buffer) { res.writeHead(status, { 'content-type': 'application/octet-stream' }); res.end(body); return; }
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(body === undefined ? '' : JSON.stringify(body));
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url!, 'http://x');
+    const p = url.pathname;
+    log.push(`${req.method} ${p}`);
+    const body = await readBody(req);
+    try {
+      // ----- GitHub -----
+      if (p.startsWith('/gh/') || p.startsWith('/ghup/')) {
+        if (req.headers.authorization !== `Bearer ${GH_TOKEN}`) return send(res, 401, { message: 'Bad credentials' });
+        let m: RegExpExecArray | null;
+        if ((m = /^\/gh\/repos\/samal\/books-backup\/releases$/.exec(p))) {
+          if (req.method === 'GET') return send(res, 200, github.releases.slice(0, 100));
+          const b = JSON.parse(body.toString());
+          const r = { id: nextId++, name: b.name, draft: !!b.draft };
+          github.releases.push(r);
+          return send(res, 201, r);
+        }
+        if ((m = /^\/gh\/repos\/samal\/books-backup\/releases\/(\d+)\/assets$/.exec(p)) && req.method === 'GET') {
+          const all = [...github.assets.values()].filter((a) => a.release === Number(m![1])).map((a) => ({ id: Number(a.id), name: a.name, size: a.bytes.length }));
+          const page = Number(url.searchParams.get('page') ?? 1), per = Number(url.searchParams.get('per_page') ?? 30);
+          return send(res, 200, all.slice((page - 1) * per, page * per));
+        }
+        if ((m = /^\/ghup\/repos\/samal\/books-backup\/releases\/(\d+)\/assets$/.exec(p)) && req.method === 'POST') {
+          const st = fault('github-upload');
+          if (st) return send(res, st, { message: 'Server Error' });
+          const name = url.searchParams.get('name')!;
+          if ([...github.assets.values()].some((a) => a.release === Number(m![1]) && a.name === name)) return send(res, 422, { message: 'Validation Failed', errors: [{ code: 'already_exists' }] });
+          if (req.headers['content-type'] !== 'application/octet-stream') return send(res, 400, { message: 'content-type' });
+          const id = String(nextId++);
+          github.assets.set(id, { id, name, bytes: body, release: Number(m[1]) });
+          return send(res, 201, { id: Number(id), name, size: body.length });
+        }
+        if ((m = /^\/gh\/repos\/samal\/books-backup\/releases\/assets\/(\d+)$/.exec(p))) {
+          const a = github.assets.get(m[1]);
+          if (!a) return send(res, 404, { message: 'Not Found' });
+          if (req.method === 'DELETE') { github.assets.delete(m[1]); return send(res, 204); }
+          if (req.headers.accept !== 'application/octet-stream') return send(res, 200, { id: Number(a.id), name: a.name });
+          const bytes = Buffer.from(a.bytes);
+          if (fault('github-corrupt')) bytes[bytes.length - 1] ^= 1;
+          return send(res, 200, bytes);
+        }
+        return send(res, 404, { message: 'Not Found' });
+      }
+      // ----- Google -----
+      if (p === '/google/token' && req.method === 'POST') {
+        const st = fault('drive-token');
+        if (st) return send(res, st, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
+        const f = new URLSearchParams(body.toString());
+        if (f.get('client_id') !== G_CLIENT || f.get('client_secret') !== G_SECRET || f.get('refresh_token') !== G_REFRESH || f.get('grant_type') !== 'refresh_token') return send(res, 400, { error: 'invalid_grant' });
+        drive.tokensIssued++;
+        return send(res, 200, { access_token: G_ACCESS, expires_in: 3599, token_type: 'Bearer' });
+      }
+      if (p.startsWith('/google/')) {
+        if (req.headers.authorization !== `Bearer ${G_ACCESS}`) return send(res, 401, { error: { code: 401, message: 'Invalid Credentials' } });
+        let m: RegExpExecArray | null;
+        if (p === '/google/drive/v3/files' && req.method === 'GET') {
+          const q = url.searchParams.get('q') ?? '';
+          let list = [...drive.files.values()];
+          const name = /name='((?:[^'\\]|\\.)*)'/.exec(q);
+          if (name) list = list.filter((f) => f.name === name[1].replace(/\\(.)/g, '$1'));
+          if (q.includes("mimeType='application/vnd.google-apps.folder'")) list = list.filter((f) => f.folder);
+          const parent = /'((?:[^'\\]|\\.)*)' in parents/.exec(q);
+          if (parent) list = list.filter((f) => f.parent === parent[1]);
+          const contains = /name contains '((?:[^'\\]|\\.)*)'/.exec(q);
+          if (contains) list = list.filter((f) => f.name.includes(contains[1].replace(/\\(.)/g, '$1')));
+          return send(res, 200, { files: list.map((f) => ({ id: f.id, name: f.name, size: String(f.bytes.length) })) });
+        }
+        if (p === '/google/drive/v3/files' && req.method === 'POST') {
+          const b = JSON.parse(body.toString());
+          const id = `folder${nextId++}`;
+          drive.files.set(id, { id, name: b.name, bytes: Buffer.alloc(0), folder: b.mimeType === 'application/vnd.google-apps.folder' });
+          return send(res, 200, { id });
+        }
+        if (p === '/google/upload/drive/v3/files' && req.method === 'POST' && url.searchParams.get('uploadType') === 'multipart') {
+          const st = fault('drive-upload');
+          if (st) return send(res, st, { error: { code: st, message: 'Backend Error' } });
+          const boundary = /boundary=(\S+)/.exec(String(req.headers['content-type']))?.[1];
+          if (!boundary) return send(res, 400, { error: 'no boundary' });
+          const text = body.toString('latin1');
+          const parts = text.split(`--${boundary}`).slice(1, -1);
+          const meta = JSON.parse(parts[0].split('\r\n\r\n')[1].trim());
+          const raw = parts[1].slice(parts[1].indexOf('\r\n\r\n') + 4, -2);
+          const id = `file${nextId++}`;
+          drive.files.set(id, { id, name: meta.name, parent: meta.parents?.[0], bytes: Buffer.from(raw, 'latin1') });
+          return send(res, 200, { id, name: meta.name, size: String(raw.length) });
+        }
+        if ((m = /^\/google\/drive\/v3\/files\/([\w-]+)$/.exec(p))) {
+          const f = drive.files.get(m[1]);
+          if (!f) return send(res, 404, { error: { code: 404, message: 'File not found' } });
+          if (req.method === 'DELETE') { drive.files.delete(m[1]); return send(res, 204); }
+          if (url.searchParams.get('alt') === 'media') {
+            const bytes = Buffer.from(f.bytes);
+            if (fault('drive-corrupt')) bytes[10] ^= 1;
+            return send(res, 200, bytes);
+          }
+          return send(res, 200, { id: f.id, name: f.name });
+        }
+        return send(res, 404, { error: { code: 404 } });
+      }
+      return send(res, 404, {});
+    } catch (e) {
+      return send(res, 500, { message: String(e) });
+    }
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return {
+    base, github, drive, log,
+    vars: {
+      GITHUB_BACKUP_TOKEN: GH_TOKEN, GITHUB_BACKUP_REPO: 'samal/books-backup', GITHUB_API: `${base}/gh`, GITHUB_UPLOADS: `${base}/ghup`,
+      GDRIVE_CLIENT_ID: G_CLIENT, GDRIVE_CLIENT_SECRET: G_SECRET, GDRIVE_REFRESH_TOKEN: G_REFRESH, GOOGLE_TOKEN_URL: `${base}/google/token`, GDRIVE_API: `${base}/google`,
+    },
+    fail(what, status = 500, times = 1) { faults.set(what, { status, times }); },
+    close: () => new Promise((r) => server.close(() => r())),
+  };
+}
