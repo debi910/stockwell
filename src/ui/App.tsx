@@ -257,11 +257,11 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
       } catch { /* the server is busy or restarting; try again next time */ } finally { busy = false; }
     };
     poll(); // know where the books stand from the start, so the first change is not missed
-    // On the office network every 4 seconds; in the cloud every 20 (and at once when the window comes back).
+    // On the office network every 4 seconds; in the cloud every 20, and at once when the window is shown or clicked into.
     const t = setInterval(poll, cloud ? 20_000 : 4000);
     const back = () => { if (document.visibilityState === 'visible') poll(); };
-    if (cloud) document.addEventListener('visibilitychange', back);
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', back); };
+    if (cloud) { document.addEventListener('visibilitychange', back); window.addEventListener('focus', back); }
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', back); window.removeEventListener('focus', back); };
   }, [cloud]);
 
   const globalKeys: KeyAction[] = [

@@ -78,11 +78,11 @@ describe.runIf(onCloud)('Stockwell Cloud backups', () => {
     expect((await srv.call('/api/company')).last_cloud_backup).toBe(st.body.runs[0].at);
   });
 
-  it('runs a restore drill: the copy is fetched back and opened whole in a scratch company', async () => {
+  it('runs a restore drill: the copy is fetched back, checked row by row and its totals compared, writing nothing', async () => {
     const r = await asJson(await raw('/api/backup', { body: { drill: true }, cookie: owner }));
     expect(r.body.drill).toMatchObject({ ok: true, place: 'Google Drive' });
     expect(r.body.drill.checked).toMatchObject({ vouchers: 2, users: 2 });
-    // The scratch object is emptied afterwards, and is no company anyone can open.
+    // No scratch company is made.
     expect((await asJson(await raw('/api/companies/list'))).body.companies.map((c: any) => c.id)).toEqual(['100000']);
   });
 
@@ -198,6 +198,8 @@ describe.runIf(onCloud)('Stockwell Cloud backups', () => {
         const snap = await unpackSnapshot(new Uint8Array(fs.readFileSync(c.file)));
         expect(snap.company.id).toBe(c.id);
         expect(snap.tables.vouchers.rows.length).toBe(c.vouchers);
+        // The day's first copy of each company was also brought back whole in a test restore on the PC.
+        expect(c.restoreTested).toBe(true);
       }
       expect(run.companies.find((c: any) => c.id === '100000').file).toContain(path.join(dir, 'Cloud copies', '100000 Samal Distributors'));
       expect((await asJson(await raw('/api/cloud-copy-keys', { cookie: owner }))).body[0].last_used).not.toBe('');

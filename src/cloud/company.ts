@@ -9,8 +9,10 @@ import { Users, type Role } from '../server/users';
 import { Router, securityHeaders, type Host, type Site } from '../server/http/router';
 import { bookRoutes } from '../server/http/bookRoutes';
 import { financialYear, todayISO } from '../core/dates';
-import { companyOf, directoryOf, drillOf, type CloudEnv } from './env';
-import { bringIn, copyUsers, fileFromBody, fingerprint, freeName, packSnapshot, restoreSnapshot, takeSnapshot, unpackSnapshot, USER_COPY_COLUMNS, type UserCopy } from '../server/snapshot';
+import { companyOf, directoryOf, type CloudEnv } from './env';
+import { bringIn, copyUsers, fileFromBody, finishBringIn, fingerprint, freeName, packSnapshot, restoreBegin, restoreCheck, restorePiece, restorePlan, snapshotFingerprint, takeSnapshot, unpackSnapshot, USER_COPY_COLUMNS, type RestorePiece, type UserCopy } from '../server/snapshot';
+import { rebuildTotalsPart } from '../server/totals';
+import type { SqlDb } from '../server/sql/types';
 import { backupPlaces, sendEverywhere, type PlaceResult } from './backup';
 import type { Licence } from './directory';
 
@@ -43,6 +45,25 @@ const json = (status: number, body: unknown) => {
 const todayIST = todayISO;
 export interface BackupRun { at: string; kind: string; ok: boolean; bytes: number; places: PlaceResult[]; drill?: DrillResult; error?: string }
 export interface DrillResult { ok: boolean; place?: string; checked?: Record<string, number>; error?: string }
+
+/** Moving books up in parts (initFromBackup): up to this many rows go in at once; more go in parts. */
+const MOVE_INLINE_ROWS = 8_000;
+const MOVE_PIECE_ROWS = 500;
+/** Rows written for a move each day (UTC), leaving the rest of the free 100,000 for the day's work; and per alarm run. */
+const MOVE_DAY_WRITES = 60_000;
+const MOVE_STEP_WRITES = 6_000;
+interface MoveJob {
+  state: 'moving' | 'finishing' | 'totals' | 'ready' | 'failed';
+  setup: { id: string; name: string; usersFrom: UserCopy[]; importer: UserCopy | null; maxUsers: number | null };
+  next: number; parts: number; rows_done: number; rows_total: number; counts: Record<string, number>;
+  totals_at: string | null; day: string; day_written: number; written: number; started: string; made_at: string; error: string;
+  /** When the day's allowance ran out, the time the next run was booked for (a new allowance by then). */
+  resume_at?: number;
+}
+export interface MoveStatus {
+  id: string; name: string; state: MoveJob['state']; rows_done: number; rows_total: number; percent: number;
+  nights_left: number; started: string; made_at: string; error: string;
+}
 
 const PC_ONLY = 'This works in Stockwell on the office PC. In the cloud version it comes in the next update.';
 /** How long a company trusts the licence it last read from the directory. */
@@ -131,18 +152,41 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
    * The company's line in the company list. Its details (GSTIN, city, counts) are only for someone logged in
    * to it: the list is open before login, and in the cloud anyone on the internet could ask for it.
    */
-  /** Makes this object a new company holding a backup's books (moving books up from the PC, or a restore). */
-  async initFromBackup(id: string, bytes: Uint8Array, key: string | undefined, name: string, o: { usersFrom: UserCopy[]; importer: string | null; maxUsers: number | null }): Promise<CompanyInfo & { token: string | null; addedLogin: boolean; made_at: string }> {
+  /**
+   * Makes this object a new company holding a backup's books (moving books up from the PC, or a restore).
+   * Small books go in at once. Big ones (a year of bills is some 400,000 rows written, counting each index) would
+   * use up Cloudflare's free allowance of 100,000 rows written a day, so they are put in a few thousand rows at a
+   * time by the object's alarm, at most MOVE_DAY_WRITES a day, and the company is ready when the last part is in.
+   */
+  async initFromBackup(id: string, bytes: Uint8Array, key: string | undefined, name: string, o: { usersFrom: UserCopy[]; importer: string | null; maxUsers: number | null }): Promise<CompanyInfo & { token: string | null; addedLogin: boolean; made_at: string; moving?: MoveStatus }> {
     if (this.exists()) throw new Error(`Company ${id} already exists.`);
     const snap = await unpackSnapshot(bytes, key);
+    const setup = { id, name, usersFrom: o.usersFrom, importer: o.usersFrom.find((u) => u.name === o.importer) ?? null, maxUsers: o.maxUsers };
     let addedLogin = false;
+    let moving = false;
     try {
       this.ctx.storage.transactionSync(() => {
         const site = this.open(id);
-        addedLogin = bringIn(site.books.db, snap, { name, usersFrom: o.usersFrom, importer: o.usersFrom.find((u) => u.name === o.importer) ?? null }).addedLogin;
-        const active = (site.books.db.prepare(`SELECT COUNT(*) n FROM users WHERE active=1`).get() as { n: number }).n;
-        if (o.maxUsers !== null && active > o.maxUsers) throw new BooksError(`The backup has ${active} logins, and the plan allows ${o.maxUsers}. Disable some in the backup first, or ask to raise the limit.`);
-        setupBooks(site.books.db);
+        const plan = restorePlan(site.books.db, snap, Number(this.env.MOVE_PIECE_ROWS ?? MOVE_PIECE_ROWS));
+        if (plan.rows <= Number(this.env.MOVE_INLINE_ROWS ?? MOVE_INLINE_ROWS)) {
+          addedLogin = bringIn(site.books.db, snap, { name, usersFrom: setup.usersFrom, importer: setup.importer }).addedLogin;
+          this.checkUsers(site.books.db, o.maxUsers);
+          setupBooks(site.books.db);
+          return;
+        }
+        // In parts: the parts wait in tables of their own (never in a backup), and the books are emptied for them.
+        const db = site.books.db;
+        db.exec(`CREATE TABLE __move_parts (n INTEGER PRIMARY KEY, piece TEXT NOT NULL);
+          CREATE TABLE __move (id INTEGER PRIMARY KEY CHECK (id=1), job TEXT NOT NULL)`);
+        const ins = db.prepare(`INSERT INTO __move_parts (n, piece) VALUES (?, ?)`);
+        plan.pieces.forEach((p, i) => ins.run(i + 1, JSON.stringify(p)));
+        const job: MoveJob = {
+          state: 'moving', setup, next: 1, parts: plan.pieces.length, rows_done: 0, rows_total: plan.rows, counts: plan.counts,
+          totals_at: null, day: '', day_written: 0, written: 0, started: new Date().toISOString(), made_at: snap.made_at, error: '',
+        };
+        db.prepare(`INSERT INTO __move (id, job) VALUES (1, ?)`).run(JSON.stringify(job));
+        restoreBegin(db);
+        moving = true;
       });
     } catch (e) {
       // Nothing is left behind: the object is emptied so the number can be used again.
@@ -150,8 +194,110 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       await this.ctx.storage.deleteAll();
       throw e;
     }
+    if (moving) {
+      await this.ctx.storage.setAlarm(Date.now());
+      return { id, name, books_from: '', gstin: '', city: '', folder: '', vouchers: null, last_entry: null, token: null, addedLogin: false, made_at: snap.made_at, moving: this.moveStatus()! };
+    }
     const token = o.importer ? this.open(id).users.sessionFor(o.importer) : null;
     return { ...this.info(id)!, token, addedLogin, made_at: snap.made_at };
+  }
+
+  private checkUsers(db: SqlDb, maxUsers: number | null) {
+    const active = (db.prepare(`SELECT COUNT(*) n FROM users WHERE active=1`).get() as { n: number }).n;
+    if (maxUsers !== null && active > maxUsers) throw new BooksError(`The backup has ${active} logins, and the plan allows ${maxUsers}. Disable some in the backup first, or ask to raise the limit.`);
+  }
+
+  private moveJob(): MoveJob | null {
+    if (!this.ctx.storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='__move'`).toArray().length) return null;
+    const r = this.ctx.storage.sql.exec(`SELECT job FROM __move WHERE id=1`).toArray()[0] as { job: string } | undefined;
+    return r ? JSON.parse(r.job) : null;
+  }
+
+  /** How far a company moving up in parts has got (null when it is not moving). */
+  moveStatus(): MoveStatus | null {
+    const j = this.moveJob();
+    if (!j) return null;
+    const perDay = Number(this.env.MOVE_DAY_WRITES ?? MOVE_DAY_WRITES);
+    // Writes still to come: the rows left at the rate seen so far (about 3.5 a row), and the totals at the end.
+    const perRow = j.rows_done > 0 ? j.written / j.rows_done : 3.5;
+    const left = j.state === 'moving' ? (j.rows_total - j.rows_done) * perRow + j.rows_total * 0.4 : j.state === 'failed' ? 0 : j.rows_total * 0.2;
+    const todayLeft = j.day === new Date().toISOString().slice(0, 10) ? Math.max(0, perDay - j.day_written) : perDay;
+    return {
+      id: j.setup.id, name: j.setup.name, state: j.state, rows_done: j.rows_done, rows_total: j.rows_total,
+      percent: j.state === 'moving' ? Math.min(95, Math.floor((j.rows_done / Math.max(1, j.rows_total)) * 95)) : j.state === 'failed' ? 0 : 97,
+      nights_left: j.state === 'failed' ? 0 : Math.max(0, Math.ceil((left - todayLeft) / perDay)),
+      started: j.started, made_at: j.made_at, error: j.error,
+    };
+  }
+
+  /** Stops a move and empties the object (the Owner's "cancel", or after a failure). */
+  async cancelMove(): Promise<void> {
+    if (!this.moveJob()) throw new BooksError('This company is not moving up.');
+    this.site = null;
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  /** The alarm puts the next parts of a moving company in, within the day's allowance, and books the next run. */
+  async alarm(): Promise<void> {
+    const job = this.moveJob();
+    if (!job || job.state === 'failed') return;
+    const db = new DurableSqlDb(this.ctx.storage as unknown as DurableStorageLike); // its own count of rows written
+    const perDay = Number(this.env.MOVE_DAY_WRITES ?? MOVE_DAY_WRITES);
+    const today = new Date().toISOString().slice(0, 10); // Cloudflare's day runs on UTC
+    if (job.day !== today || (job.resume_at && Date.now() >= job.resume_at)) { job.day = today; job.day_written = 0; job.resume_at = undefined; }
+    const save = () => db.prepare(`UPDATE __move SET job=? WHERE id=1`).run(JSON.stringify(job));
+    try {
+      while (db.usage.rowsWritten < MOVE_STEP_WRITES && job.day_written + db.usage.rowsWritten < perDay) {
+        const before = db.usage.rowsWritten;
+        if (job.state === 'moving') {
+          const row = db.prepare(`SELECT piece FROM __move_parts WHERE n=?`).get(job.next) as { piece: string } | undefined;
+          if (!row) { job.state = 'finishing'; continue; }
+          const piece = JSON.parse(row.piece) as RestorePiece;
+          this.ctx.storage.transactionSync(() => {
+            restorePiece(db, piece);
+            job.next++; job.rows_done += piece.rows.length;
+            job.written += db.usage.rowsWritten - before;
+            save();
+          });
+        } else if (job.state === 'finishing') {
+          this.ctx.storage.transactionSync(() => {
+            restoreCheck(db, job.counts);
+            finishBringIn(db, job.setup);
+            this.checkUsers(db, job.setup.maxUsers);
+            setupBooks(db);
+            job.totals_at = rebuildTotalsPart(db, null);
+            job.state = job.totals_at === 'done' ? 'ready' : 'totals';
+            save();
+          });
+        } else if (job.state === 'totals') {
+          this.ctx.storage.transactionSync(() => {
+            job.totals_at = rebuildTotalsPart(db, job.totals_at);
+            if (job.totals_at === 'done') job.state = 'ready';
+            save();
+          });
+        } else {
+          // All in: the company joins the list, and the parts go (a dropped table costs no rows written).
+          await directoryOf(this.env).ready(job.setup.id, job.setup.name);
+          this.site = null;
+          this.ctx.storage.sql.exec(`DROP TABLE __move_parts`);
+          this.ctx.storage.sql.exec(`DROP TABLE __move`);
+          return;
+        }
+      }
+      job.day_written += db.usage.rowsWritten;
+      save();
+      // More today, a moment from now; else just after midnight UTC (5:40 in the morning in India), when the allowance is new.
+      const tomorrow = Date.parse(`${today}T00:00:00Z`) + 86_400_000 + 10 * 60_000;
+      const resume = this.env.MOVE_RESUME_MS ? Date.now() + Number(this.env.MOVE_RESUME_MS) : tomorrow;
+      if (job.day_written >= perDay) { job.resume_at = resume; save(); }
+      await this.ctx.storage.setAlarm(job.day_written < perDay ? Date.now() + 100 : resume);
+    } catch (e) {
+      job.state = 'failed';
+      job.error = (e as Error).message;
+      try { save(); } catch { /* the status shows the last saved state */ }
+      console.error(`[move ${job.setup.id}]`, (e as Error).stack ?? e);
+    }
   }
 
   info(id: string, token?: string | null): CompanyInfo | null {
@@ -173,8 +319,8 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
 
   /**
    * Backs these books up to every place set up (Google Drive, GitHub), checks each copy, prunes old ones, and
-   * notes the result in the books. On Sundays (or when asked) the copy is also brought back whole in a scratch
-   * object and its totals compared: a restore drill.
+   * notes the result in the books. On Sundays (or when asked) the copy is also fetched back, checked row by row
+   * and its totals compared: a restore drill (see drillFrom).
    */
   async backup(id: string, kind: 'nightly' | 'owner', drill = false): Promise<BackupRun> {
     if (!this.exists()) throw new Error(`Company ${id} does not exist.`);
@@ -212,32 +358,24 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     return run;
   }
 
-  /** Brings a backup back whole in the scratch object and compares its totals with these books now. */
+  /**
+   * The restore drill: the copy fetched back from where it is kept is opened, every row checked as a restore would
+   * check it (each row's parent is there, each table known), and its totals compared with these books now. Nothing
+   * is written, so it costs nothing of the free daily allowance. (The office PC's hourly copy also brings each copy
+   * back whole into a scratch database: the full proof, on the PC, for free.)
+   */
   private async drillFrom(id: string, place: string, bytes: Uint8Array, key: string): Promise<DrillResult> {
-    const want = fingerprint(this.open(id).books.db);
+    const db = this.open(id).books.db;
+    const want = fingerprint(db);
     try {
-      const got = await drillOf(this.env, id).restoreDrill(bytes, key);
+      const snap = await unpackSnapshot(bytes, key);
+      restorePlan(db, snap);
+      const got = snapshotFingerprint(snap);
       const diff = Object.keys(want).filter((k) => want[k] !== got[k]);
       // A save between the backup and the drill would differ; the backup is taken just before, so this means a fault.
       return diff.length ? { ok: false, place, checked: got, error: `The copy from ${place} came back different (${diff.join(', ')}).` } : { ok: true, place, checked: got };
     } catch (e) {
       return { ok: false, place, error: (e as Error).message };
-    }
-  }
-
-  /** Only on a scratch object: open a backup, bring it back whole, give its totals, and empty the object again. */
-  async restoreDrill(bytes: Uint8Array, key: string): Promise<Record<string, number>> {
-    if (this.exists() && !(await this.ctx.storage.get('drill'))) throw new Error('A restore drill only runs on a scratch object.');
-    await this.ctx.storage.put('drill', true);
-    try {
-      const db = new DurableSqlDb(this.ctx.storage as unknown as DurableStorageLike);
-      setupBooks(db);
-      restoreSnapshot(db, await unpackSnapshot(bytes, key));
-      setupBooks(db);
-      return fingerprint(db);
-    } finally {
-      this.site = null;
-      await this.ctx.storage.deleteAll();
     }
   }
 
@@ -331,6 +469,8 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
         const usersFrom = req.site.books.db.prepare(`SELECT ${USER_COPY} FROM users`).all() as UserRow[];
         const lic = await this.licenceNow(req.site.id);
         const made = await companyOf(env, id).initFromBackup(id, bytes, key, name, { usersFrom, importer: req.user?.name ?? null, maxUsers: lic?.max_users ?? null });
+        // A big company moves up in parts and joins the list by itself when the last part is in.
+        if (made.moving) return { ...made, token: null };
         await dir.ready(id, made.name);
         if (made.token) reply.loginCookie(made.token, id);
         return { ...made, token: null };
@@ -339,6 +479,22 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
         throw new BooksError((e as Error).message);
       }
     }, { bodyLimit: 300 * 1024 * 1024 });
+    // Companies of this customer still moving up in parts: how far each has got, and a way to stop one.
+    r.get('/api/companies/moving', async (req) => {
+      const dir = directoryOf(env);
+      this.customer ??= await dir.customerOf(req.site.id);
+      const list = await dir.creating(this.customer ?? 'main');
+      return (await Promise.all(list.map((c) => companyOf(env, c.id).moveStatus()))).filter(Boolean);
+    });
+    r.delete('/api/companies/moving/:id', async (req) => {
+      const id = String((req.params as { id: string }).id);
+      const dir = directoryOf(env);
+      this.customer ??= await dir.customerOf(req.site.id);
+      if (!(await dir.creating(this.customer ?? 'main')).some((c) => c.id === id)) throw new BooksError('That company is not moving up.');
+      await companyOf(env, id).cancelMove();
+      await dir.release(id);
+      return { ok: true };
+    });
     // Keys for the office PC's hourly copy of every company of this customer (Owner only; shown once).
     const customerOf = async (id: string) => (this.customer ??= await directoryOf(env).customerOf(id)) ?? (() => { throw new BooksError('This company is not in the directory.'); })();
     r.get('/api/cloud-copy-keys', async (req) => directoryOf(env).copyKeys(await customerOf(req.site.id)));

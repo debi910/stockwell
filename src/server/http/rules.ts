@@ -22,6 +22,7 @@ export function operatorBlocked(m: string, route: string, params: Record<string,
   if (route === '/api/dashboard' || route === '/api/usage') return 'Only an Owner can see this.';
   if (route.startsWith('/api/import/') || route.startsWith('/api/tally/') || route.startsWith('/api/export/')) return 'Only an Owner can import or export data.';
   if (m !== 'GET' && route.startsWith('/api/companies')) return 'Only an Owner can create a company.';
+  if (route === '/api/companies/moving') return 'Only an Owner can see this.';
   if (route.startsWith('/api/backup') || route.startsWith('/api/cloud-copy')) return 'Only an Owner can make or take a backup.';
   if (route === '/api/items/gst-rate' || route === '/api/items/:id/prices' || (m !== 'GET' && route.startsWith('/api/godowns'))) return 'Only an Owner can change rates and godowns.';
   if (route === '/api/vouchers/:id/bounce' || route === '/api/vouchers/:id/bank-date') return 'Only an Owner can mark cheques and bank dates.';

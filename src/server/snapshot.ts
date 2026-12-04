@@ -88,12 +88,15 @@ export function checkSnapshot(s: unknown): Snapshot {
   return x;
 }
 
+/** One part of a restore: some rows of one table, in the order they must go in. */
+export interface RestorePiece { t: string; columns: string[]; rows: unknown[][] }
+
 /**
- * Replaces everything in these books with the snapshot. All or nothing: on any problem the books stay as they
- * were. The books must already have this version's tables (setupBooks); a column the snapshot lacks takes its
- * default, and one the books lack means the backup is from a newer Stockwell.
+ * Checks a snapshot against these books and lays out its rows in the order a restore puts them in (parents first),
+ * in parts of at most `size` rows. The books must already have this version's tables (setupBooks); a column the
+ * snapshot lacks takes its default, and one the books lack means the backup is from a newer Stockwell.
  */
-export function restoreSnapshot(db: SqlDb, input: unknown): { tables: number; rows: number } {
+export function restorePlan(db: SqlDb, input: unknown, size = Infinity): { pieces: RestorePiece[]; counts: Record<string, number>; rows: number } {
   const snap = checkSnapshot(input);
   const here = new Set(bookTables(db));
   for (const t of Object.keys(snap.tables)) {
@@ -102,27 +105,100 @@ export function restoreSnapshot(db: SqlDb, input: unknown): { tables: number; ro
     const cols = new Set(columnsOf(db, t));
     for (const c of snap.tables[t].columns) if (!cols.has(c)) fail(`The backup has a column this Stockwell does not know (${t}.${c}). Update Stockwell first.`);
   }
-  const order = parentFirst(db, [...here]);
+  checkReferences(db, snap, here);
+  const pieces: RestorePiece[] = [];
+  const counts: Record<string, number> = {};
   let rows = 0;
-  db.transaction(() => {
-    // The totals are switched off while rows go out and in, and made again on first use.
-    pauseTotals(db);
-    // Logins in use point at users, so they go first; then children before parents.
-    for (const t of ['sessions', 'login_failures']) if (columnsOf(db, t).length) db.prepare(`DELETE FROM "${t}"`).run();
-    for (const t of [...order].reverse()) db.prepare(`DELETE FROM "${t}"`).run();
-    for (const t of order) {
+  for (const t of parentFirst(db, [...here])) {
+    const d = snap.tables[t];
+    counts[t] = d?.rows.length ?? 0;
+    if (!d?.rows.length) continue;
+    const ordered = selfParentsFirst(db, t, d);
+    for (let i = 0; i < ordered.length; i += size) pieces.push({ t, columns: d.columns, rows: ordered.slice(i, i + size) });
+    rows += ordered.length;
+  }
+  return { pieces, counts, rows };
+}
+
+/** Every row that points at another row (a voucher's party, a line's voucher) finds it in the backup itself, as the
+ *  database would insist on a restore. Checked in memory, so a backup can be proved sound without writing it. */
+function checkReferences(db: SqlDb, snap: Snapshot, here: Set<string>) {
+  const keysOf = new Map<string, Set<unknown>>();
+  const keys = (t: string, col: string) => {
+    const k = `${t}.${col}`;
+    let set = keysOf.get(k);
+    if (!set) {
       const d = snap.tables[t];
-      if (!d?.rows.length) continue;
-      const ins = db.prepare(`INSERT INTO "${t}" (${d.columns.map((c) => `"${c}"`).join(', ')}) VALUES (${d.columns.map(() => '?').join(', ')})`);
-      for (const r of selfParentsFirst(db, t, d)) { ins.run(...r); rows++; }
+      const i = d ? d.columns.indexOf(col) : -1;
+      set = new Set(d && i >= 0 ? d.rows.map((r) => r[i]) : []);
+      keysOf.set(k, set);
     }
-    for (const t of order) {
-      const want = snap.tables[t]?.rows.length ?? 0;
-      const got = (db.prepare(`SELECT COUNT(*) AS n FROM "${t}"`).get() as { n: number }).n;
-      if (got !== want) fail(`The backup did not come back whole (${t}: ${got} of ${want} rows).`);
+    return set;
+  };
+  for (const t of here) {
+    const d = snap.tables[t];
+    if (!d?.rows.length) continue;
+    for (const fk of parentsOf(db, t)) {
+      const i = d.columns.indexOf(fk.from);
+      if (i < 0 || !here.has(fk.table)) continue;
+      const parent = keys(fk.table, fk.to ?? 'id');
+      for (const r of d.rows) {
+        if (r[i] !== null && !parent.has(r[i])) fail(`The backup is damaged (${t}.${fk.from} = ${String(r[i]).slice(0, 20)} points at a ${fk.table} row that is not there).`);
+      }
     }
+  }
+}
+
+/** Empties the books for a restore: running totals off, logins in use out, then every table, children first. */
+export function restoreBegin(db: SqlDb) {
+  pauseTotals(db);
+  // Logins in use point at users, so they go first.
+  for (const t of ['sessions', 'login_failures']) if (columnsOf(db, t).length) db.prepare(`DELETE FROM "${t}"`).run();
+  for (const t of [...parentFirst(db, bookTables(db))].reverse()) db.prepare(`DELETE FROM "${t}"`).run();
+}
+
+/** Puts one part's rows in. */
+export function restorePiece(db: SqlDb, p: RestorePiece): number {
+  const ins = db.prepare(`INSERT INTO "${p.t}" (${p.columns.map((c) => `"${c}"`).join(', ')}) VALUES (${p.columns.map(() => '?').join(', ')})`);
+  for (const r of p.rows) ins.run(...r);
+  return p.rows.length;
+}
+
+/** After the last part: every table holds exactly the rows the backup had. */
+export function restoreCheck(db: SqlDb, counts: Record<string, number>) {
+  for (const t of bookTables(db)) {
+    const want = counts[t] ?? 0;
+    const got = (db.prepare(`SELECT COUNT(*) AS n FROM "${t}"`).get() as { n: number }).n;
+    if (got !== want) fail(`The backup did not come back whole (${t}: ${got} of ${want} rows).`);
+  }
+}
+
+/**
+ * Replaces everything in these books with the snapshot. All or nothing: on any problem the books stay as they
+ * were. (Stockwell Cloud moves a big company up in parts instead; see the company object.)
+ */
+export function restoreSnapshot(db: SqlDb, input: unknown): { tables: number; rows: number } {
+  const plan = restorePlan(db, input);
+  db.transaction(() => {
+    restoreBegin(db);
+    for (const p of plan.pieces) restorePiece(db, p);
+    restoreCheck(db, plan.counts);
   })();
-  return { tables: Object.keys(snap.tables).length, rows };
+  return { tables: Object.keys(checkSnapshot(input).tables).length, rows: plan.rows };
+}
+
+/** The numbers a restore must give back, worked out from the backup itself without writing anything. */
+export function snapshotFingerprint(input: unknown): Record<string, number> {
+  const snap = checkSnapshot(input);
+  const count = (t: string) => snap.tables[t]?.rows.length ?? 0;
+  const amounts = (() => {
+    const e = snap.tables.entries;
+    const i = e ? e.columns.indexOf('amount') : -1;
+    let dr = 0, cr = 0;
+    if (e && i >= 0) for (const r of e.rows) { const a = Number(r[i]); if (a > 0) dr += a; else cr += a; }
+    return { dr, cr };
+  })();
+  return { vouchers: count('vouchers'), entries: count('entries'), debits: amounts.dr, credits: amounts.cr, inventory: count('inventory'), ledgers: count('ledgers'), items: count('items'), users: count('users') };
 }
 
 /** Rows of a table that points at itself (a group inside a group), parents first, so every row's parent exists. */
@@ -251,17 +327,25 @@ export function copyUsers(db: SqlDb, users: UserCopy[]) {
  * at all (a PC that never turned them on) gets the logins of the company it was brought in from.
  */
 export function bringIn(db: SqlDb, snap: Snapshot, o: { name: string; importer?: UserCopy | null; usersFrom?: UserCopy[] }): { name: string; addedLogin: boolean } {
-  let added = false;
+  let r = { name: o.name, addedLogin: false };
   db.transaction(() => {
     restoreSnapshot(db, snap);
-    db.prepare(`UPDATE company SET name=?`).run(o.name);
-    const n = (db.prepare(`SELECT COUNT(*) AS n FROM users`).get() as { n: number }).n;
-    if (!n && o.usersFrom?.length) copyUsers(db, o.usersFrom);
-    else if (o.importer && !db.prepare(`SELECT 1 FROM users WHERE name=?`).get(o.importer.name)) {
-      copyUsers(db, [{ ...o.importer, role: 'owner', active: 1 }]);
-      added = true;
-    }
+    r = finishBringIn(db, o);
   })();
+  return r;
+}
+
+/** After the rows are in: the company's new name, and logins (the backup's own, else those of the company it was
+ *  brought in from, and the person bringing it in as an Owner if the backup has no login of that name). */
+export function finishBringIn(db: SqlDb, o: { name: string; importer?: UserCopy | null; usersFrom?: UserCopy[] }): { name: string; addedLogin: boolean } {
+  let added = false;
+  db.prepare(`UPDATE company SET name=?`).run(o.name);
+  const n = (db.prepare(`SELECT COUNT(*) AS n FROM users`).get() as { n: number }).n;
+  if (!n && o.usersFrom?.length) copyUsers(db, o.usersFrom);
+  else if (o.importer && !db.prepare(`SELECT 1 FROM users WHERE name=?`).get(o.importer.name)) {
+    copyUsers(db, [{ ...o.importer, role: 'owner', active: 1 }]);
+    added = true;
+  }
   return { name: o.name, addedLogin: added };
 }
 

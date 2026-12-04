@@ -5,7 +5,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BooksError } from './books';
-import { unpackSnapshot } from './snapshot';
+import { fingerprint, restoreSnapshot, snapshotFingerprint, unpackSnapshot } from './snapshot';
+import { openDb } from './db';
 
 export interface CloudCopySettings {
   on: boolean;
@@ -15,7 +16,7 @@ export interface CloudCopySettings {
   /** Where the copies go; empty = <data folder>\Cloud copies */
   dir: string;
 }
-export interface CloudCopyRun { at: string; ok: boolean; companies: { id: string; name: string; file?: string; bytes?: number; vouchers?: number; error?: string }[]; error?: string }
+export interface CloudCopyRun { at: string; ok: boolean; companies: { id: string; name: string; file?: string; bytes?: number; vouchers?: number; restoreTested?: boolean; error?: string }[]; error?: string }
 export interface CloudCopyState extends CloudCopySettings { last?: CloudCopyRun; lastGood?: string }
 
 const SETTINGS_FILE = 'cloud-copy.json';
@@ -140,6 +141,19 @@ export class CloudCopy {
           const dir = path.join(root, `${c.id} ${safe(c.name)}`);
           fs.mkdirSync(dir, { recursive: true });
           const name = `${stamp(now)}.swbk`;
+          // Once a day for each company (its first copy of the day), the copy is brought back whole into a scratch
+          // database here on the PC and its totals compared: a full restore test that costs the cloud nothing.
+          const firstToday = !fs.readdirSync(dir).some((n) => n.startsWith(name.slice(0, 10)) && n.endsWith('.swbk'));
+          if (firstToday) {
+            const scratch = openDb(':memory:');
+            try {
+              restoreSnapshot(scratch, snap);
+              const want = snapshotFingerprint(snap), got = fingerprint(scratch);
+              const diff = Object.keys(want).filter((k) => want[k] !== got[k]);
+              if (diff.length) fail(`The copy did not come back whole in a test restore (${diff.join(', ')}).`);
+            } finally { scratch.close(); }
+            row.restoreTested = true;
+          }
           const tmp = path.join(dir, `${name}.part`);
           fs.writeFileSync(tmp, bytes);
           fs.renameSync(tmp, path.join(dir, name));

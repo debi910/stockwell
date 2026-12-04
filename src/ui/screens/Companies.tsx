@@ -1,4 +1,5 @@
 // Companies (each in its own folder on the main PC), bringing books across from TallyPrime, and exporting them.
+import { confirmBox } from '../components/Dialog';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { api, desktop, getToken, setCompanyToken, downloadText, fileAsBase64 } from '../api';
@@ -109,6 +110,7 @@ export function CompaniesScreen() {
   const nav = useNav();
   const [list, setList] = useState<{ companies: CompanyRow[]; current: string; multi: boolean } | null>(null);
   useTitle('Select Company');
+  const [moveTick, setMoveTick] = useState(0);
   const load = () => api.get('/api/companies/list').then(setList).catch((e) => nav.toast(e.message, true));
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useKeyBar([], []);
@@ -120,13 +122,62 @@ export function CompaniesScreen() {
       <CompanyList companies={list.companies} current={list.current} canCreate={list.multi && isOwner(nav)}
         onOpen={(id) => (id === list.current ? nav.pop() : nav.openCompany(id))}
         onCreated={(c) => { nav.toast(`Company "${c.name}" made in folder ${c.id}`); load(); }} />
-      {list.multi && isOwner(nav) && <BringInBackup onDone={load} />}
+      {list.multi && isOwner(nav) && <BringInBackup onDone={() => { load(); setMoveTick((t) => t + 1); }} />}
+      {list.multi && isOwner(nav) && nav.meta?.host === 'cloud' && <MovingCompanies tick={moveTick} onDone={load} />}
     </div>
   );
 }
 
 /** A Stockwell backup (.swbk) brought in as a new company: the office PC's books moved up to the cloud, or a
  *  cloud backup opened on the office PC. */
+interface Moving { id: string; name: string; state: string; rows_done: number; rows_total: number; percent: number; nights_left: number; started: string; error: string }
+const nightsText = (m: Moving) => m.state === 'failed' ? '' : m.nights_left <= 0 ? 'It should be ready within the hour.'
+  : `About ${m.nights_left} more ${m.nights_left === 1 ? 'night' : 'nights'} to go.`;
+
+/** Companies on their way up in parts (cloud): how far each has got, and Stop. */
+function MovingCompanies({ tick, onDone }: { tick: number; onDone: () => void }) {
+  const nav = useNav();
+  const [list, setList] = useState<Moving[]>([]);
+  const done = useRef(onDone);
+  done.current = onDone;
+  useEffect(() => {
+    let alive = true;
+    let was = -1;
+    const get = () => api.get<Moving[]>('/api/companies/moving').then((l) => {
+      if (!alive) return;
+      setList(l);
+      if (was > l.length) done.current(); // one finished: it is in the company list now
+      was = l.length;
+    }).catch(() => { /* shown again next time */ });
+    get();
+    const t = setInterval(get, 60_000);
+    return () => { alive = false; clearInterval(t); };
+  }, [tick]);
+  if (!list.length) return null;
+  const stop = async (m: Moving) => {
+    if (!(await confirmBox(`Stop moving "${m.name}" up? What has come up so far is thrown away; the books on the office PC are not touched.`, { yes: 'Stop it', no: 'Keep going', danger: true }))) return;
+    try { await api.del(`/api/companies/moving/${m.id}`); setList((l) => l.filter((x) => x.id !== m.id)); nav.toast(`Stopped moving "${m.name}"`); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  return (
+    <div className="panel" style={{ padding: 14, marginTop: 16 }} data-moving>
+      <b>Moving up</b>
+      <table className="r" style={{ marginTop: 8 }}>
+        <thead><tr><th>Company</th><th>Done</th><th>Note</th><th /></tr></thead>
+        <tbody>
+          {list.map((m) => (
+            <tr key={m.id}>
+              <td>{m.name} ({m.id})</td>
+              <td>{m.state === 'failed' ? '—' : `${m.percent}%`}</td>
+              <td className={m.state === 'failed' ? 'bad' : ''}>{m.state === 'failed' ? `Stopped by a problem: ${m.error} Stop it, then bring the file in again.` : nightsText(m)}</td>
+              <td><button className="btn small" onClick={() => stop(m)}>Stop</button></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function BringInBackup({ onDone }: { onDone: () => void }) {
   const nav = useNav();
   const [file, setFile] = useState<File | null>(null);
@@ -134,7 +185,7 @@ function BringInBackup({ onDone }: { onDone: () => void }) {
   const [key, setKey] = useState('');
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
-  const [made, setMade] = useState<{ id: string; name: string; vouchers: number | null; addedLogin: boolean; made_at: string } | null>(null);
+  const [made, setMade] = useState<{ id: string; name: string; vouchers: number | null; addedLogin: boolean; made_at: string; moving?: Moving } | null>(null);
   const choose = async (f: File | null) => {
     setFile(f); setMade(null); setKey('');
     if (!f) return;
@@ -147,9 +198,10 @@ function BringInBackup({ onDone }: { onDone: () => void }) {
     setBusy(true);
     try {
       const r = await api.slow('/api/companies/from-backup', { data: await fileAsBase64(file), key: locked ? key : undefined, name: name.trim() || undefined }, 10);
-      setCompanyToken(r.id, r.token);
       setMade(r);
       onDone();
+      if (r.moving) { nav.toast(`"${r.name}" is moving up in parts`); return; }
+      setCompanyToken(r.id, r.token);
       nav.toast(`"${r.name}" brought in as company ${r.id}`);
     } catch (e: any) { nav.toast(e.message, true); } finally { setBusy(false); }
   };
@@ -166,7 +218,14 @@ function BringInBackup({ onDone }: { onDone: () => void }) {
         {file && <Row label="Name"><input className="f" aria-label="Name for the company" value={name} onChange={(e) => setName(e.target.value)} placeholder="As in the backup" /></Row>}
         <div className="actions"><button className="btn primary" disabled={!file || busy || (locked && !key.trim())} onClick={go}>{busy ? 'Bringing in…' : 'Bring in'}</button></div>
       </div>
-      {made && (
+      {made?.moving && (
+        <p role="status">
+          <b>{made.name}</b> is big, so it moves up in parts: a share each night, to stay within Cloudflare's free daily
+          allowance. {nightsText(made.moving)} It joins the company list by itself when the last part is in; the books on
+          the office PC carry on as they are meanwhile.
+        </p>
+      )}
+      {made && !made.moving && (
         <p role="status">
           <b>{made.name}</b> is company {made.id}{made.vouchers !== null ? ` with ${made.vouchers} vouchers` : ''}, from a backup made {new Date(made.made_at).toLocaleString('en-IN')}.
           {made.addedLogin ? ' Your login was added to it as an Owner, since the backup had no login of your name.' : ''}{' '}

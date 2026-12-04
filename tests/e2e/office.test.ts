@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { startServer, type TestServer } from './server';
+import { startServer, onCloud, type TestServer } from './server';
 import { todayISO } from '../../src/core/dates';
 
 let browser: Browser;
@@ -14,6 +14,9 @@ let srv: TestServer;
 let m: Record<string, any> = {};
 
 const field = (name: string) => page.locator(`[aria-label="${name}"]`).filter({ visible: true }).first();
+// Another PC's change shows within 4 seconds on the office network, within 20 in the cloud (it asks less often there,
+// to stay inside the free daily allowance of requests).
+const SEEN_WITHIN = onCloud ? 25_000 : 8000;
 const gateway = () => page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
 const call = (url: string, body?: unknown, method = 'POST') => srv.call(url, body, method);
 const today = todayISO();
@@ -49,7 +52,7 @@ describe('two PCs, one set of books', () => {
     await page.keyboard.press('k');
     await page.getByText('No vouchers on these dates').waitFor();
     await receipt(500);
-    await page.getByRole('cell', { name: 'Panda Tea Stall' }).waitFor({ timeout: 8000 });
+    await page.getByRole('cell', { name: 'Panda Tea Stall' }).waitFor({ timeout: SEEN_WITHIN });
     await page.keyboard.press('Enter');
     await page.locator('.vtype', { hasText: 'Receipt' }).waitFor();
     // Nothing changed, so Esc leaves without asking.
@@ -65,7 +68,7 @@ describe('two PCs, one set of books', () => {
     const no = field('Voucher number');
     await expect.poll(() => no.inputValue()).toMatch(/\/2$/);
     await receipt(100);
-    await expect.poll(() => no.inputValue(), { timeout: 8000 }).toMatch(/\/3$/);
+    await expect.poll(() => no.inputValue(), { timeout: SEEN_WITHIN }).toMatch(/\/3$/);
     await page.keyboard.press('Escape');
     await gateway();
   });

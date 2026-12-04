@@ -2,7 +2,7 @@
 // the vouchers say, whatever happens to the vouchers. (Every API test also checks this when it ends; see helpers.)
 import { beforeEach, describe, expect, it } from 'vitest';
 import { seedDistributor, setup } from './helpers';
-import { ensureTotals, ledgerSums, totalsDiffer } from '../../src/server/totals';
+import { ensureTotals, ledgerSums, rebuildTotalsPart, totalsDiffer } from '../../src/server/totals';
 import { restoreSnapshot, takeSnapshot } from '../../src/server/snapshot';
 import * as R from '../../src/server/reports';
 
@@ -67,6 +67,18 @@ describe('running totals', () => {
     ensureTotals(db());
     expect(totalsDiffer(db())).toEqual([]);
     expect(R.stockSummary(ctx.books, '2026-12-31').find((r) => r.id === m.ghee.id)!.closing_qty).toBe(45);
+  });
+
+  it('can be made again a month at a time, for big books', async () => {
+    await buy('2026-04-01', 100);
+    for (const d of ['2026-04-20', '2026-06-03', '2026-06-30', '2026-09-01', '2027-01-15']) await sale(d, 2);
+    const months: string[] = [];
+    let at = rebuildTotalsPart(db(), null);
+    expect((db().prepare(`SELECT live FROM totals_state`).get() as { live: number }).live).toBe(0);
+    while (at !== 'done') { months.push(at); at = rebuildTotalsPart(db(), at); }
+    expect(months).toEqual(['2026-04', '2026-06', '2026-09', '2027-01']);
+    expect((db().prepare(`SELECT live FROM totals_state`).get() as { live: number }).live).toBe(1);
+    expect(totalsDiffer(db())).toEqual([]);
   });
 
   it('keep the next number right when the last voucher is deleted, and across years', async () => {

@@ -75,6 +75,11 @@ export class Directory extends DurableObject<CloudEnv> {
     return rows.toArray() as unknown as DirectoryCompany[];
   }
 
+  /** Companies still being made (a big one moving up in parts), of one customer. */
+  creating(customer: string): DirectoryCompany[] {
+    return this.sql.exec(`SELECT id, name, customer, created_at FROM companies WHERE state='creating' AND customer=? ORDER BY id`, customer).toArray() as unknown as DirectoryCompany[];
+  }
+
   has(id: string): boolean {
     return this.sql.exec(`SELECT 1 FROM companies WHERE id=? AND state='ready'`, id).toArray().length > 0;
   }

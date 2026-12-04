@@ -197,6 +197,39 @@ export function rebuildTotals(db: SqlDb) {
   })();
 }
 
+/**
+ * The same as rebuildTotals, a month at a time, for books too big to do in one go within a day's allowance of
+ * rows written. Call with null first, then with what each call gives back, until it gives back 'done'.
+ */
+export function rebuildTotalsPart(db: SqlDb, month: string | null): string | 'done' {
+  return db.transaction(() => {
+    const nextAfter = (m: string) => (db.prepare(`SELECT substr(MIN(date),1,7) AS m FROM vouchers WHERE date>=?`).get(`${nextMonth(m)}-01`) as { m: string | null }).m;
+    if (month === null) {
+      db.exec(`UPDATE totals_state SET live=0 WHERE id=1`);
+      for (const t of TOTALS_TABLES) if (t !== 'totals_state') db.exec(`DELETE FROM ${t}`);
+      return (db.prepare(`SELECT substr(MIN(date),1,7) AS m FROM vouchers`).get() as { m: string | null }).m ?? finish();
+    }
+    const range = [`${month}-01`, lastDayOf(month)];
+    for (const L of LEVELS) {
+      db.prepare(`${LEDGER_INTO(L.ledger, L.col)} SELECT e.ledger_id${L.of('v.date')}, SUM(e.amount) FROM vouchers v JOIN entries e ON e.voucher_id=v.id
+        WHERE v.date BETWEEN ? AND ? AND ${COUNTED('v')} GROUP BY ${L.keys ? '1, 2' : '1'} ${LEDGER_UPSERT(L.col)}`).run(...range);
+      if (L.stock) db.prepare(`${STOCK_INTO(L.stock, L.col)} SELECT iv.item_id, COALESCE(iv.godown_id,1), COALESCE(iv.batch_id,0)${L.of('v.date')},
+        ${STOCK_COLS('iv', 'v.type', { sum: true })}
+        FROM vouchers v JOIN inventory iv ON iv.voucher_id=v.id WHERE v.date BETWEEN ? AND ? AND ${COUNTED('v')} GROUP BY ${L.keys ? '1, 2, 3, 4' : '1, 2, 3'}
+        ${STOCK_UPSERT(L.col)}`).run(...range);
+    }
+    db.prepare(`INSERT INTO voucher_day (day, type, n, amount) SELECT date, type, COUNT(*), SUM(total) FROM vouchers v
+      WHERE date BETWEEN ? AND ? AND ${COUNTED('v')} GROUP BY 1, 2`).run(...range);
+    return nextAfter(month) ?? finish();
+  })();
+  function finish(): 'done' {
+    db.exec(`INSERT INTO bill_open (ledger_id, ref, amount) SELECT ledger_id, ref, SUM(amount) FROM bills GROUP BY 1, 2 HAVING SUM(amount)<>0`);
+    db.exec(`INSERT INTO voucher_series (type, fy, last_seq) SELECT type, ${FY('date')}, MAX(seq) FROM vouchers GROUP BY 1, 2`);
+    db.exec(`UPDATE totals_state SET live=1 WHERE id=1`);
+    return 'done';
+  }
+}
+
 /** Makes sure the totals can be read (made again after a restore or import). */
 export function ensureTotals(db: SqlDb) {
   const s = db.prepare(`SELECT live FROM totals_state WHERE id=1`).get() as { live: number } | undefined;
