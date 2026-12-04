@@ -1,11 +1,10 @@
 // The Windows app. One PC (the "main PC") keeps the books and runs a small server;
 // the other PC opens the same books over the office network, like TallyPrime Gold's multi-user mode.
 import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
-import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { backupAll, backupDue, backupFolderName, buildApp, checkBackupFile, logError } from '../src/server/app';
+import { backupAll, backupDue, backupFolderName, buildApp, checkBackupFile, logError, type PcServer } from '../src/server/app';
 import type { CompanyStore } from '../src/server/companies';
 
 const PORT = 7400;
@@ -47,7 +46,7 @@ const withTimeout = <T>(p: Promise<T>, ms: number, what: string) =>
 let win: BrowserWindow | null = null;
 let config = readConfig();
 let appOrigin = ''; // where the books screens are served from; only that page may use the desktop functions
-let server: FastifyInstance | null = null;
+let server: PcServer | null = null;
 let store: CompanyStore | null = null;
 let closing = false;
 

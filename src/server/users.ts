@@ -1,8 +1,5 @@
 import crypto from 'node:crypto';
-import os from 'node:os';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { Books, BooksError, currentUser } from './books';
-import { todayISO } from '../core/dates';
+import { Books, BooksError } from './books';
 
 export type Role = 'owner' | 'operator';
 export interface User { id: number; name: string; role: Role; active: number }
@@ -14,17 +11,21 @@ const fail = (msg: string): never => { throw new BooksError(msg); };
 
 const MIN_PASSWORD = 6;
 const IDLE_MS = 12 * 60 * 60 * 1000; // a login lasts 12 hours without use
-const DUMMY_SALT = crypto.randomBytes(16).toString('hex');
+// Made on first use: Cloudflare does not allow random numbers while a module loads.
+let dummySalt = '';
+const DUMMY_SALT = () => (dummySalt ||= crypto.randomBytes(16).toString('hex'));
 
 /**
  * User logins, like TallyPrime's "Users and Passwords".
  * Until the first user is made, Stockwell opens without a login, but only on the main PC itself.
  * After that, every request needs a login token.
  */
+/** Logins are kept in the books (only a hash of each token), so they survive a restart of the server
+ *  or of a Cloudflare company object, and a stolen copy of the books holds no usable token. */
+const tokenKey = (t: string) => crypto.createHash('sha256').update(t).digest('hex');
+const TOUCH_MS = 60_000; // how often "last used" is written for a login in use
+
 export class Users {
-  private sessions = new Map<string, { uid: number; lastSeen: number }>();
-  private tickets = new Map<string, { uid: number; expires: number }>();
-  private failures = new Map<string, { count: number; until: number }>();
   constructor(private books: Books) {}
 
   private get db() { return this.books.db; }
@@ -87,43 +88,64 @@ export class Users {
   }
 
   private endSessions(uid: number) {
-    for (const [t, s] of this.sessions) if (s.uid === uid) this.sessions.delete(t);
+    this.db.prepare(`DELETE FROM sessions WHERE uid=?`).run(uid);
   }
 
   async login(name: unknown, password: unknown, from: string): Promise<{ token: string; user: User }> {
     const n = typeof name === 'string' ? name.trim() : '';
     const p = typeof password === 'string' ? password : '';
-    const key = `${n.toLowerCase()}|${from}`;
-    const f = this.failures.get(key);
-    if (f && f.until > Date.now()) fail(`Too many wrong tries. Wait ${Math.ceil((f.until - Date.now()) / 1000)} seconds and try again.`);
+    const key = `${n.toLowerCase().slice(0, 60)}|${from}`;
+    const now = Date.now();
+    const f = this.db.prepare(`SELECT count, until FROM login_failures WHERE key=?`).get(key) as { count: number; until: number } | undefined;
+    if (f && f.until > now) fail(`Too many wrong tries. Wait ${Math.ceil((f.until - now) / 1000)} seconds and try again.`);
     const row = this.db.prepare(`SELECT * FROM users WHERE name=? AND active=1`).get(n) as (User & { salt: string; hash: string }) | undefined;
     // Hash even for an unknown name, so the reply time does not reveal which names exist.
-    const hash = await hashAsync(p, row?.salt ?? DUMMY_SALT);
+    const hash = await hashAsync(p, row?.salt ?? DUMMY_SALT());
     const ok = !!row && crypto.timingSafeEqual(Buffer.from(row.hash, 'hex'), Buffer.from(hash, 'hex'));
     if (!ok) {
       const count = (f?.count ?? 0) + 1;
       // After 5 wrong tries, wait 1 minute; it doubles after each further miss (at most 30 minutes).
       const until = count >= 5 ? Date.now() + Math.min(30 * 60_000, 60_000 * 2 ** (count - 5)) : 0;
-      this.failures.set(key, { count, until });
-      this.books.audit('login', row?.id ?? null, 'failed', { name: n.slice(0, 60), from });
+      this.db.transaction(() => {
+        this.db.prepare(`INSERT INTO login_failures (key, count, until, at) VALUES (?, ?, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET count=excluded.count, until=excluded.until, at=excluded.at`).run(key, count, until, Date.now());
+        // Old misses are forgotten after a day, so the table stays small.
+        this.db.prepare(`DELETE FROM login_failures WHERE at<? AND until<?`).run(Date.now() - 86_400_000, Date.now());
+        this.books.audit('login', row?.id ?? null, 'failed', { name: n.slice(0, 60), from });
+      })();
       fail('Wrong user name or password.');
     }
-    this.failures.delete(key);
     const token = crypto.randomBytes(24).toString('hex');
-    this.sessions.set(token, { uid: row!.id, lastSeen: Date.now() });
-    this.books.audit('login', row!.id, 'login', { name: row!.name, from });
+    this.db.transaction(() => {
+      this.db.prepare(`DELETE FROM login_failures WHERE key=?`).run(key);
+      this.db.prepare(`DELETE FROM sessions WHERE (kind='login' AND last_seen<?) OR (kind='ticket' AND expires<?)`).run(Date.now() - IDLE_MS, Date.now());
+      this.db.prepare(`INSERT INTO sessions (key, uid, kind, last_seen, expires) VALUES (?, ?, 'login', ?, 0)`).run(tokenKey(token), row!.id, Date.now());
+      this.books.audit('login', row!.id, 'login', { name: row!.name, from });
+    })();
     return { token, user: this.get(row!.id) };
   }
 
+  /** A login for a user of the same name, for a company just made from this one (its logins were copied). */
+  sessionFor(name: string): string | null {
+    const row = this.db.prepare(`SELECT id FROM users WHERE name=? AND active=1`).get(name) as { id: number } | undefined;
+    if (!row) return null;
+    const token = crypto.randomBytes(24).toString('hex');
+    this.db.prepare(`INSERT INTO sessions (key, uid, kind, last_seen, expires) VALUES (?, ?, 'login', ?, 0)`).run(tokenKey(token), row.id, Date.now());
+    return token;
+  }
+
   logout(token: string) {
-    this.sessions.delete(token);
+    this.db.prepare(`DELETE FROM sessions WHERE key=? AND kind='login'`).run(tokenKey(token));
   }
 
   fromToken(token: string | undefined): User | null {
-    const s = token ? this.sessions.get(token) : undefined;
+    if (!token || token.length > 200) return null;
+    const key = tokenKey(token);
+    const s = this.db.prepare(`SELECT uid, last_seen FROM sessions WHERE key=? AND kind='login'`).get(key) as { uid: number; last_seen: number } | undefined;
     if (!s) return null;
-    if (Date.now() - s.lastSeen > IDLE_MS) { this.sessions.delete(token!); return null; }
-    s.lastSeen = Date.now();
+    const now = Date.now();
+    if (now - s.last_seen > IDLE_MS) { this.db.prepare(`DELETE FROM sessions WHERE key=?`).run(key); return null; }
+    if (now - s.last_seen > TOUCH_MS) this.db.prepare(`UPDATE sessions SET last_seen=? WHERE key=?`).run(now, key);
     const u = this.db.prepare(`SELECT id, name, role, active FROM users WHERE id=?`).get(s.uid) as User | undefined;
     return u && u.active ? u : null;
   }
@@ -131,121 +153,19 @@ export class Users {
   /** A one-use pass for opening a printed bill in a new window, so the login token never sits in a URL. */
   ticket(uid: number): string {
     const t = crypto.randomBytes(18).toString('hex');
-    this.tickets.set(t, { uid, expires: Date.now() + 60_000 });
+    this.db.prepare(`INSERT INTO sessions (key, uid, kind, last_seen, expires) VALUES (?, ?, 'ticket', ?, ?)`).run(tokenKey(t), uid, Date.now(), Date.now() + 60_000);
     return t;
   }
 
   useTicket(t: string | undefined): User | null {
-    if (!t) return null;
-    const x = this.tickets.get(t);
-    this.tickets.delete(t);
-    if (!x || x.expires < Date.now()) return null;
+    if (!t || t.length > 200) return null;
+    const key = tokenKey(t);
+    const x = this.db.prepare(`SELECT uid, expires FROM sessions WHERE key=? AND kind='ticket'`).get(key) as { uid: number; expires: number } | undefined;
+    if (!x) return null;
+    this.db.prepare(`DELETE FROM sessions WHERE key=?`).run(key);
+    if (x.expires < Date.now()) return null;
     const u = this.db.prepare(`SELECT id, name, role, active FROM users WHERE id=?`).get(x.uid) as User | undefined;
     return u && u.active ? u : null;
   }
 }
 
-/** Requests anyone may make without logging in. */
-const OPEN = ['/api/meta', '/api/session', '/api/login', '/api/companies/list'];
-
-/** What a Billing operator may not do. Checked on the server, so a changed screen cannot get around it.
- *  Matches the router's own route pattern (already decoded), never the raw URL, so %-encoding cannot slip past. */
-function operatorBlocked(req: FastifyRequest, route: string, books: Books): string | null {
-  const m = req.method;
-  const id = Number((req.params as Record<string, string>)?.id);
-  if (m === 'DELETE') return 'Only an Owner can delete.';
-  if (route.startsWith('/api/users')) return 'Only an Owner can manage users.';
-  if (m === 'PUT' && route === '/api/company') return 'Only an Owner can change company settings.';
-  if (m === 'PUT' && ['/api/ledgers/:id', '/api/items/:id', '/api/salesmen/:id', '/api/groups/:id', '/api/units/:id', '/api/stock-groups/:id'].includes(route)) return 'Only an Owner can alter masters. You can still create new ones.';
-  if (route === '/api/vouchers/:id/cancel') return 'Only an Owner can cancel a voucher.';
-  if (m === 'PUT' && (route === '/api/vouchers/:id' || route === '/api/vouchers/:id/ewb')) {
-    const v = books.db.prepare(`SELECT date FROM vouchers WHERE id=?`).get(id) as { date: string } | undefined;
-    if (v && v.date !== todayISO()) return "A Billing operator can only change today's vouchers.";
-  }
-  if (['/api/reports/profit-loss', '/api/reports/balance-sheet', '/api/reports/trial-balance'].includes(route)) return 'Only an Owner can see this report.';
-  if (route === '/api/audit') return 'Only an Owner can see the edit log.';
-  if (route.startsWith('/api/import/') || route.startsWith('/api/tally/') || route.startsWith('/api/export/')) return 'Only an Owner can import or export data.';
-  if (m !== 'GET' && route.startsWith('/api/companies')) return 'Only an Owner can create a company.';
-  if (route === '/api/backup') return 'Only an Owner can make a backup.';
-  if (route === '/api/items/gst-rate' || route === '/api/items/:id/prices' || (m !== 'GET' && route.startsWith('/api/godowns'))) return 'Only an Owner can change rates and godowns.';
-  if (route === '/api/vouchers/:id/bounce' || route === '/api/vouchers/:id/bank-date') return 'Only an Owner can mark cheques and bank dates.';
-  if (['/api/reports/tds', '/api/reports/brs/:ledgerId', '/api/gst/gstr2b'].includes(route)) return 'Only an Owner can see this report.';
-  return null;
-}
-
-const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
-export const isLoopback = (ip: string | undefined) => !!ip && LOOPBACK.has(ip);
-
-/** A web page on another site could try to reach Stockwell through a made-up name pointing at this PC
- *  (DNS rebinding). Only accept names that are plainly this PC: an IP address, localhost, or the PC's own name. */
-function hostAllowed(host: string | undefined): boolean {
-  if (!host) return true; // old HTTP/1.0 clients; the token still protects everything
-  const name = host.replace(/^\[(.*)\](:\d+)?$/, '$1').replace(/:\d+$/, '').toLowerCase();
-  if (name === 'localhost' || /^\d{1,3}(\.\d{1,3}){3}$/.test(name) || name.includes(':')) return true;
-  const me = os.hostname().toLowerCase();
-  return name === me || name === `${me}.local` || name === `${me}.lan`;
-}
-
-export function installAuth(app: FastifyInstance, books: Books, users: Users = new Users(books)): Users {
-  const tokenOf = (req: FastifyRequest) => {
-    const t = req.headers['x-stockwell-token'];
-    return typeof t === 'string' && t ? t : undefined;
-  };
-
-  app.addHook('onRequest', (req, reply, done) => {
-    if (!hostAllowed(req.headers.host)) { reply.status(421).send({ error: 'Open Stockwell using the main PC\'s address.' }); return; }
-    const route = req.routeOptions?.url; // the matched pattern, e.g. /api/vouchers/:id; undefined for a 404
-    if (!route || !route.startsWith('/api/') || OPEN.includes(route)) return currentUser.run(null, done);
-    if (!users.enabled()) {
-      // Before the Owner's login exists, the books open only on the main PC itself, never over the network.
-      if (!isLoopback(req.ip)) { reply.status(403).send({ error: "Set up the Owner's login on the main PC first (Settings > Users). Until then the books open only on the main PC." }); return; }
-      return currentUser.run(null, done);
-    }
-    let user = users.fromToken(tokenOf(req));
-    // A printed bill opens in its own window, so it carries a one-use pass instead of the login token.
-    if (!user && req.method === 'GET' && route === '/api/vouchers/:id/print') user = users.useTicket((req.query as Record<string, string>)?.ticket);
-    if (!user) { reply.status(401).send({ error: 'Please log in.' }); return; }
-    if (user.role === 'operator') {
-      const why = operatorBlocked(req, route, books);
-      if (why) { reply.status(403).send({ error: why }); return; }
-    }
-    currentUser.run({ id: user.id, name: user.name, role: user.role }, done);
-  });
-
-  // Checks that need the parsed body run after parsing.
-  app.addHook('preHandler', (req, reply, done) => {
-    const u = currentUser.getStore();
-    const route = req.routeOptions?.url;
-    if (u?.role === 'operator' && req.method === 'PUT' && route === '/api/vouchers/:id') {
-      const d = (req.body as { date?: string } | null)?.date;
-      if (d !== todayISO()) { reply.status(403).send({ error: "A Billing operator can only keep a voucher on today's date." }); return; }
-    }
-    if (u?.role === 'operator' && req.method === 'POST' && route === '/api/vouchers') {
-      const b = (req.body ?? {}) as { date?: string; type?: string };
-      // Back-dated entries and stock counts change closed days or stock value: the owner does those.
-      if (b.date !== todayISO()) { reply.status(403).send({ error: "A Billing operator can only make vouchers on today's date. Ask the owner for an older date." }); return; }
-      if (b.type === 'physical_stock') { reply.status(403).send({ error: 'Only an Owner can post a stock count (Physical Stock).' }); return; }
-    }
-    done();
-  });
-
-  app.get('/api/session', async (req) => ({
-    usersEnabled: users.enabled(),
-    user: users.fromToken(tokenOf(req)),
-    // Tells a second PC why it cannot open the books yet.
-    needsOwnerSetup: !users.enabled() && !isLoopback(req.ip),
-  }));
-  app.post('/api/login', async (req) => {
-    const b = (req.body ?? {}) as { name?: unknown; password?: unknown };
-    return users.login(b.name, b.password, req.ip);
-  });
-  app.post('/api/logout', async (req) => { const t = tokenOf(req); if (t) users.logout(t); return { ok: true }; });
-  app.post('/api/print-ticket', async () => {
-    const u = currentUser.getStore();
-    return { ticket: u ? users.ticket(u.id) : null };
-  });
-  app.get('/api/users', async () => users.list());
-  app.post('/api/users', async (req) => users.create(req.body as never));
-  app.put('/api/users/:id', async (req) => users.update(Number((req.params as Record<string, string>).id), req.body as never));
-  return users;
-}

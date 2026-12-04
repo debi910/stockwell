@@ -2,17 +2,14 @@
 // a bill that takes the party's salesman, salesman-wise analysis, opening stock date, backup settings.
 // Needs the built screens: `npm run build:ui` (npm run test:e2e does it).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { buildApp } from '../../src/server/app';
+import { startServer, onCloud, type TestServer } from './server';
 import { todayISO } from '../../src/core/dates';
 
 let browser: Browser;
 let page: Page;
 let base: string;
-let close: () => Promise<void>;
+let srv: TestServer;
 const m: Record<string, number> = {};
 
 const field = (name: string) => page.locator(`[aria-label="${name}"]`).filter({ visible: true }).first();
@@ -22,16 +19,12 @@ async function pick(name: string, text: string) {
   await page.locator('.picker .opt.sel').filter({ hasText: new RegExp(text, 'i') }).first().waitFor();
   await page.keyboard.press('Enter');
 }
-const call = (url: string, body?: unknown, method = 'POST') =>
-  fetch(base + url, { method: body === undefined ? 'GET' : method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }).then((r) => r.json());
+const call = (url: string, body?: unknown, method = 'POST') => srv.call(url, body, method);
 const today = todayISO();
 
 beforeAll(async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stockwell-staff-'));
-  const { app } = await buildApp({ dbPath: path.join(dir, 'staff.db'), uiDir: path.resolve('dist/ui'), defaultBackupDir: path.join(dir, 'Backups') });
-  await app.listen({ port: 0, host: '127.0.0.1' });
-  base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
-  close = () => app.close();
+  srv = await startServer({ name: 'staff', company: 'Samal Distributors', backups: true });
+  base = srv.base;
   await call('/api/company', { name: 'Samal Distributors' }, 'PUT');
   const groups = await call('/api/groups');
   const gid = (n: string) => groups.find((g: any) => g.name === n).id;
@@ -40,7 +33,7 @@ beforeAll(async () => {
   m.atta = (await call('/api/items', { name: 'Chakki Atta 5kg', unit_id: units.find((u: any) => u.symbol === 'Pcs').id, hsn: '1101', gst_rate: 5, sale_rate: 30000, purchase_rate: 25000 })).id;
   await call('/api/vouchers', { type: 'purchase', date: today, partyId: m.supplier, refNo: 'OA/1', lines: [{ itemId: m.atta, qty: 50, rate: 25000 }] });
   browser = await chromium.launch();
-  page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+  page = await srv.newPage(browser);
   page.setDefaultTimeout(4000);
   page.on('pageerror', (e) => { throw e; });
   await page.goto(base);
@@ -49,7 +42,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await browser?.close();
-  await close?.();
+  await srv?.close();
 });
 
 describe('what the accounts staff asked for', () => {
@@ -131,7 +124,8 @@ describe('what the accounts staff asked for', () => {
     await gateway();
   });
 
-  it('shows the backup settings and makes a backup', async () => {
+  // Backups to a folder are the PC's; the cloud keeps its own copies (a later step).
+  it.skipIf(onCloud)('shows the backup settings and makes a backup', async () => {
     await page.keyboard.press('F3');
     await field('Back up every').waitFor();
     expect(await field('Back up every').inputValue()).toBe('4');

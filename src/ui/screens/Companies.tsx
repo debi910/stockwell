@@ -1,7 +1,7 @@
 // Companies (each in its own folder on the main PC), bringing books across from TallyPrime, and exporting them.
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { api, desktop, getToken } from '../api';
+import { api, desktop, getToken, setCompanyToken } from '../api';
 import { Row, Text } from '../components/Field';
 import { isOwner, useKeyBar, useNav, useTitle } from '../nav';
 import { parseDate, shortDate, todayISO } from '../format';
@@ -70,7 +70,7 @@ function NewCompany({ onDone }: { onDone: (c: CompanyRow | null) => void }) {
     if (!name.trim()) { setErr('Type the company name.'); return; }
     if (!d) { setErr(`"${from}" is not a date. Type it like 1-4-26.`); return; }
     setBusy(true);
-    try { onDone(await api.post<CompanyRow>('/api/companies', { name: name.trim(), books_from: d })); } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+    try { const c = await api.post<CompanyRow & { token?: string | null }>('/api/companies', { name: name.trim(), books_from: d }); setCompanyToken(c.id, c.token); onDone(c); } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
   return (
     <div className="panel" style={{ marginTop: 12, padding: 12, maxWidth: 560 }}
@@ -232,7 +232,8 @@ export function ImportTally() {
         let target: string | undefined;
         if (fileInto === 'new') {
           row.status = 'Making the company…'; setFileLog([...log]);
-          const c = await api.post<CompanyRow>('/api/companies', { name: g.name || `From Tally ${i + 1}` });
+          const c = await api.post<CompanyRow & { token?: string | null }>('/api/companies', { name: g.name || `From Tally ${i + 1}` });
+          setCompanyToken(c.id, c.token);
           target = c.id; row.id = c.id; row.name = c.name;
         }
         // Masters first, so every voucher finds its ledgers and items.

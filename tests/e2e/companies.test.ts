@@ -3,21 +3,19 @@
 // Needs the built screens: `npm run build:ui` (npm run test:e2e does it).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { buildApp } from '../../src/server/app';
+import { startServer, onCloud, type TestServer } from './server';
 
 let browser: Browser;
 let page: Page;
 let base: string;
 let dir: string;
-let close: () => Promise<void>;
+let srv: TestServer;
 
 const field = (name: string) => page.locator(`[aria-label="${name}"]`).filter({ visible: true }).first();
 const gateway = () => page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
-const call = (url: string, body?: unknown, method = 'POST', company = '100000') =>
-  fetch(base + url, { method: body === undefined ? 'GET' : method, headers: { 'Content-Type': 'application/json', 'x-stockwell-company': company }, body: body === undefined ? undefined : JSON.stringify(body) }).then((r) => r.json());
+const call = (url: string, body?: unknown, method = 'POST', company = '100000') => srv.call(url, body, method, company);
 
 const MASTERS = `<ENVELOPE><BODY><IMPORTDATA><REQUESTDATA>
 <TALLYMESSAGE><LEDGER NAME="Bhoi Telecom"><PARENT>Sundry Debtors</PARENT><OPENINGBALANCE>-5000.00</OPENINGBALANCE></LEDGER></TALLYMESSAGE>
@@ -30,11 +28,9 @@ const DAYBOOK = `<ENVELOPE><BODY><IMPORTDATA><REQUESTDATA><TALLYMESSAGE>
 </VOUCHER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>`;
 
 beforeAll(async () => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stockwell-cos-'));
-  const { app } = await buildApp({ dataDir: path.join(dir, 'data'), uiDir: path.resolve('dist/ui'), defaultBackupDir: path.join(dir, 'Backups'), exportDir: path.join(dir, 'Exports') });
-  await app.listen({ port: 0, host: '127.0.0.1' });
-  base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
-  close = () => app.close();
+  srv = await startServer({ name: 'cos', company: 'Knopff Solutions', multi: true, backups: true, exports: true });
+  base = srv.base;
+  dir = srv.dir;
   await call('/api/company', { name: 'Knopff Solutions', books_from: '2026-04-01' }, 'PUT');
   await call('/api/companies', { name: 'Cemech Paints', books_from: '2026-04-01' });
   fs.writeFileSync(path.join(dir, 'Master.xml'), MASTERS);
@@ -43,7 +39,7 @@ beforeAll(async () => {
   fs.mkdirSync(path.join(dir, 'tally-data'));
   for (const f of ['Company.1800', 'TranMgr.1800', 'TSTATE.TSF']) fs.writeFileSync(path.join(dir, 'tally-data', f), 'binary');
   browser = await chromium.launch();
-  page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+  page = await srv.newPage(browser);
   page.setDefaultTimeout(4000);
   page.on('pageerror', (e) => { throw e; });
   await page.goto(base);
@@ -51,7 +47,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await browser?.close();
-  await close?.();
+  await srv?.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -85,7 +81,8 @@ describe('several companies on the screens', () => {
     await field('Company name').fill('Uniq Oils');
     await page.keyboard.press('Control+a');
     await page.getByRole('option', { name: /Uniq Oils/ }).waitFor();
-    expect(fs.existsSync(path.join(dir, 'data', 'Companies', '100002', 'stockwell.db'))).toBe(true);
+    if (onCloud) expect((await call('/api/companies/list')).companies.map((c: any) => c.name)).toContain('Uniq Oils');
+    else expect(fs.existsSync(path.join(dir, 'data', 'Companies', '100002', 'stockwell.db'))).toBe(true);
     await page.keyboard.press('Escape');
     await gateway();
   });
@@ -107,11 +104,13 @@ describe('several companies on the screens', () => {
     await gateway();
     expect(await page.locator('.topbar .company').innerText()).toBe('Bhoi Telecom Books');
     const id = (await call('/api/companies/list')).companies.find((c: any) => c.name === 'Bhoi Telecom Books').id;
-    const ledgers = await call('/api/ledgers', undefined, 'GET', id);
+    // Asked from the browser itself: in the cloud the login for the new company is the browser's own cookie.
+    const ledgers = await (await page.request.get(`${base}/api/ledgers`, { headers: { 'x-stockwell-company': id } })).json();
     expect(ledgers.find((l: any) => l.name === 'Cash').balance).toBe(200000);
   });
 
-  it('exports every company into its own folder', async () => {
+  // Export to folders is the PC's; the cloud downloads the files instead (a later step).
+  it.skipIf(onCloud)('exports every company into its own folder', async () => {
     await page.keyboard.press('x');
     await page.getByRole('heading', { name: 'Export to Tally XML' }).waitFor();
     await page.getByLabel('All companies').check();

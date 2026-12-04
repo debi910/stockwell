@@ -23,6 +23,8 @@ jobs:
       - run: npm run test:e2e
         env:
           SHOTS_DIR: screenshots
+      # The same screens against Stockwell Cloud, run on this machine by Wrangler (no Cloudflare account needed).
+      - run: npm run test:cloud
       - uses: actions/upload-artifact@v4
         if: always()
         with:

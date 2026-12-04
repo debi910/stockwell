@@ -300,6 +300,17 @@ function migrate(db: DB) {
       active INTEGER NOT NULL DEFAULT 1);
     INSERT OR IGNORE INTO salesmen (name) SELECT DISTINCT TRIM(salesman) FROM ledgers WHERE TRIM(COALESCE(salesman,''))<>'';
     CREATE INDEX IF NOT EXISTS vouchers_salesman ON vouchers(salesman) WHERE salesman<>'';
+    -- v0.5: a bill's own lines are read by voucher; without these each lookup read every line of the year.
+    CREATE INDEX IF NOT EXISTS inventory_voucher ON inventory(voucher_id);
+    CREATE INDEX IF NOT EXISTS inventory_batch ON inventory(batch_id) WHERE batch_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS bills_voucher ON bills(voucher_id);
+    CREATE INDEX IF NOT EXISTS vouchers_party ON vouchers(party_id, type);
+    -- v0.5: logins kept in the books (hash of the token only), so they survive a restart.
+    CREATE TABLE IF NOT EXISTS sessions (
+      key TEXT PRIMARY KEY, uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('login','ticket')), last_seen INTEGER NOT NULL, expires INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS sessions_uid ON sessions(uid);
+    CREATE TABLE IF NOT EXISTS login_failures (key TEXT PRIMARY KEY, count INTEGER NOT NULL, until INTEGER NOT NULL, at INTEGER NOT NULL);
   `);
   db.exec(`UPDATE vouchers SET party_gstin=COALESCE((SELECT gstin FROM ledgers WHERE id=vouchers.party_id),''),
     party_state=COALESCE(place_of_supply,'') WHERE party_gstin='' AND party_state='' AND party_id IS NOT NULL`);

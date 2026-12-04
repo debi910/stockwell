@@ -1,20 +1,25 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import fastifyStatic from '@fastify/static';
+// The Stockwell server on the main PC (the Windows app). The routes themselves are shared with Stockwell Cloud
+// (src/server/http); this file adds what only the PC has: company folders, backups to folders and pen drives,
+// exports to folders, TallyPrime on port 9000, and the screens served from disk.
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
+import { serve } from '@hono/node-server';
+import { Hono, type Context } from 'hono';
 import { CompanyStore, companyContext, perCompany, type Company } from './companies';
 import { rawDatabase } from './db';
-import { Books, BooksError, VOUCHER_TYPES, isoDate } from './books';
-import * as R from './reports';
-import { gstr1, gstr3b, gstr2bMatch, ewayBillJson, ewayCandidates, periodRange } from './gstExport';
-import { billMessage, invoiceHtml, reminderMessage } from './invoice';
-import { fetchTallyCompanies, fetchTallyMasters, importTallyMasters, parseTallyMasters } from './tally';
-import { importJob, importTallyXml, startTallyImport } from './tallyImport';
+import { Books, BooksError } from './books';
+import { fetchTallyCompanies } from './tally';
+import { importJob, startTallyImport } from './tallyImport';
 import { exportCompanyFolder } from './tallyFolder';
-import { installAuth, isLoopback, type Users } from './users';
-import { STATES, GST_RATES } from '../core/gst';
-import { financialYear, todayISO } from '../core/dates';
+import type { Users } from './users';
+import { Router, securityHeaders, type Host } from './http/router';
+import { bookRoutes } from './http/bookRoutes';
+
+export const VERSION = '0.5.0';
 
 export interface AppOptions {
   /** One books file (tests, or a single company). */
@@ -45,323 +50,155 @@ export function logError(file: string | undefined, where: string, err: unknown) 
 
 type Q = Record<string, string | undefined>;
 
-export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance; books: Books; users: Users; store: CompanyStore }> {
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+export const isLoopback = (ip: string | undefined) => !!ip && LOOPBACK.has(ip);
+
+/** A web page on another site could try to reach Stockwell through a made-up name pointing at this PC
+ *  (DNS rebinding). Only accept names that are plainly this PC: an IP address, localhost, or the PC's own name. */
+function hostAllowed(host: string | undefined): boolean {
+  if (!host) return true; // old HTTP/1.0 clients; the token still protects everything
+  const name = host.replace(/^\[(.*)\](:\d+)?$/, '$1').replace(/:\d+$/, '').toLowerCase();
+  if (name === 'localhost' || /^\d{1,3}(\.\d{1,3}){3}$/.test(name) || name.includes(':')) return true;
+  const me = os.hostname().toLowerCase();
+  return name === me || name === `${me}.local` || name === `${me}.lan`;
+}
+
+/** What the Node server hands each request: the connection, for the caller's address. */
+type NodeBindings = { incoming?: { socket?: { remoteAddress?: string } } };
+
+export interface InjectOptions { method?: string; url: string; payload?: unknown; headers?: Record<string, string>; remoteAddress?: string }
+export interface InjectResult { statusCode: number; body: string; headers: Record<string, string>; json(): any }
+
+/** The PC server: answers on the office network, or in-process for tests and the desktop app's own checks. */
+export class PcServer {
+  private http: http.Server | null = null;
+  /** The listening server (after listen). */
+  get server(): http.Server {
+    if (!this.http) throw new Error('The server is not listening.');
+    return this.http;
+  }
+  constructor(private hono: Hono<{ Bindings: NodeBindings }>, private onClose: () => void) {}
+
+  /** A request without the network, as Fastify's inject did (the caller is this PC unless remoteAddress says otherwise). */
+  async inject(o: InjectOptions): Promise<InjectResult> {
+    const headers = new Headers(o.headers ?? {});
+    let body: string | undefined;
+    if (o.payload !== undefined && o.payload !== null) {
+      if (typeof o.payload === 'string') body = o.payload;
+      else { body = JSON.stringify(o.payload); if (!headers.has('content-type')) headers.set('content-type', 'application/json'); }
+      headers.set('content-length', String(Buffer.byteLength(body)));
+    }
+    if (!headers.has('host')) headers.set('host', 'localhost:80');
+    const method = (o.method ?? 'GET').toUpperCase();
+    const res = await this.hono.fetch(new Request(new URL(o.url, 'http://localhost'), { method, headers, body: method === 'GET' || method === 'HEAD' ? undefined : body }),
+      { incoming: { socket: { remoteAddress: o.remoteAddress ?? '127.0.0.1' } } });
+    const text = await res.text();
+    const h: Record<string, string> = {};
+    res.headers.forEach((v, k) => { h[k] = v; });
+    return { statusCode: res.status, body: text, headers: h, json: () => JSON.parse(text) };
+  }
+
+  listen(o: { port: number; host: string }): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const s = serve({ fetch: this.hono.fetch, port: o.port, hostname: o.host }) as http.Server;
+      this.http = s;
+      const failed = (e: Error) => { this.http = null; reject(e); };
+      s.once('error', failed);
+      s.once('listening', () => { s.off('error', failed); const a = s.address() as AddressInfo; resolve(`http://${a.address}:${a.port}`); });
+    });
+  }
+
+  async close() {
+    const s = this.http;
+    this.http = null;
+    if (s) await new Promise<void>((resolve) => { s.close(() => resolve()); s.closeAllConnections?.(); });
+    this.onClose();
+  }
+}
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2',
+  '.woff': 'font/woff', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8', '.map': 'application/json',
+};
+
+/** The screens from disk; any other address gets index.html (the screens pick the page). */
+function staticFile(uiDir: string, pathname: string): Response {
+  let rel: string;
+  try { rel = decodeURIComponent(pathname); } catch { rel = '/'; }
+  const root = path.resolve(uiDir);
+  let file = path.resolve(root, `.${rel}`);
+  if (!file.startsWith(root + path.sep) && file !== root) file = path.join(root, 'index.html');
+  let stat: fs.Stats | null = null;
+  try { stat = fs.statSync(file); } catch { stat = null; }
+  if (!stat || stat.isDirectory()) file = path.join(root, 'index.html');
+  const h = new Headers({ 'content-type': MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream' });
+  securityHeaders(h);
+  return new Response(fs.readFileSync(file), { status: 200, headers: h });
+}
+
+export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books: Books; users: Users; store: CompanyStore }> {
   const store = new CompanyStore({ dataDir: opts.dataDir, dbPath: opts.dbPath });
   // Every route works on the company the request names; outside a request (or with no name) it is the default company.
   const current = (): Company => companyContext.getStore() ?? store.get(store.defaultId());
   const books = perCompany(() => current().books);
-  const usersOf = perCompany(() => current().users);
-  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 1024 * 1024 });
+  const users = perCompany(() => current().users);
+  const ipOf = (c: Context) => (c.env as NodeBindings | undefined)?.incoming?.socket?.remoteAddress ?? '127.0.0.1';
 
-  app.setErrorHandler((err, _req, reply) => {
-    const e = err as Error & { statusCode?: number; code?: string };
-    if (err instanceof BooksError) return reply.status(400).send({ error: err.message, ...(err.code ? { code: err.code } : {}) });
-    if (e.code === 'SQLITE_CONSTRAINT_UNIQUE') return reply.status(400).send({ error: 'That name is already used.' });
-    if (e.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') return reply.status(400).send({ error: 'This is used in other entries, so it cannot be removed or changed this way.' });
-    if (e.code === 'SQLITE_BUSY' || e.code === 'SQLITE_LOCKED') return reply.status(503).send({ error: 'The books are busy with another save. Please press Ctrl+A again.' });
-    if (e.code === 'SQLITE_FULL') { logError(opts.errorLog, 'disk', err); return reply.status(507).send({ error: 'The disk on the main PC is full. Nothing was saved. Free some space and try again.' }); }
-    if (e.code?.startsWith?.('FST_ERR_CTP') || (e as { statusCode?: number }).statusCode === 400) return reply.status(400).send({ error: 'The request was not understood. Please try again.' });
-    if (e.statusCode && e.statusCode < 500) return reply.status(e.statusCode).send({ error: e.message });
-    // A field of the wrong kind (a number where text belongs, a list that is not a list) is the sender's mistake, not a crash.
-    if (err instanceof TypeError || err instanceof RangeError || /datatype mismatch|parameter values|bind|SQLite3 can only bind/i.test(e.message ?? '')) {
-      logError(opts.errorLog, `bad input ${_req.method} ${_req.url.split('?')[0]}`, err);
-      return reply.status(400).send({ error: 'Some details were not in the right form (text, number or date). Check the entry and try again.' });
-    }
-    logError(opts.errorLog, `server ${_req.method} ${_req.url.split('?')[0]}`, err);
-    return reply.status(500).send({ error: `Something went wrong and nothing was saved. (${e.message || 'unknown error'})` });
+  const host: Host = {
+    ip: ipOf,
+    isLocal: isLoopback,
+    hostAllowed,
+    logError: (where, err) => logError(opts.errorLog, where, err),
+    inSite: (site, fn) => companyContext.run(site as Company, fn),
+    // Which company: the header from the screens, or ?company= on a link opened in its own window (a printed bill).
+    site(c, route) {
+      const h = c.req.header('x-stockwell-company');
+      const q = c.req.query('company');
+      const id = h ? h : q ? q : store.defaultId();
+      try { return store.get(id); } catch (e) {
+        if (route === '/api/companies/list' || route === '/api/meta') return store.get(store.defaultId());
+        const res = new Response(JSON.stringify({ error: (e as Error).message, code: 'no-company' }), { status: 404, headers: { 'content-type': 'application/json; charset=utf-8' } });
+        securityHeaders(res.headers);
+        return res;
+      }
+    },
+  };
+
+  const r = new Router(host);
+  bookRoutes(r, {
+    version: VERSION,
+    logError: host.logError,
+    tallyFromUrl: true,
+    companyExtras: (site) => ({ default_backup_dir: opts.defaultBackupDir ?? '', backup_subfolder: store.multi ? backupFolderName(site as Company) : '' }),
   });
 
-  app.addHook('onClose', async () => store.closeAll());
-  // Which company: the header from the screens, or ?company= on a link opened in its own window (a printed bill).
-  app.addHook('onRequest', (req, reply, done) => {
-    const h = req.headers['x-stockwell-company'];
-    const q = (req.query as Record<string, unknown> | undefined)?.company;
-    const id = typeof h === 'string' && h ? h : typeof q === 'string' && q ? q : store.defaultId();
-    let c: Company;
-    try { c = store.get(id); } catch (e) {
-      if (!req.url.startsWith('/api/') || req.url.startsWith('/api/companies/list') || req.url.startsWith('/api/meta')) return done();
-      reply.status(404).send({ error: (e as Error).message, code: 'no-company' });
-      return;
-    }
-    companyContext.run(c, done);
-  });
-  // Dates and months in report links must be real ones: a typo gives a clear message, never a crash or a blank report.
-  app.addHook('preValidation', async (req) => {
-    const q = (req.query ?? {}) as Record<string, unknown>;
-    for (const k of ['asOf', 'from', 'to', 'date']) if (q[k] !== undefined && q[k] !== '') isoDate(q[k], `The ${k === 'asOf' ? 'as-on' : k} date`);
-    for (const k of ['period', 'toPeriod']) {
-      if (q[k] !== undefined && q[k] !== '' && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(q[k]))) throw Object.assign(new BooksError(`The ${k === 'period' ? 'month' : 'last month'} must look like 2026-10.`));
-    }
-    const p = (req.params ?? {}) as Record<string, unknown>;
-    for (const [k, v] of Object.entries(p)) if (/id$/i.test(k) && !/^\d+$/.test(String(v))) throw new BooksError('That entry was not found.');
-    for (const k of ['ledgerId', 'partyId', 'itemId', 'stockGroupId']) if (q[k] !== undefined && q[k] !== '' && !/^\d+$/.test(String(q[k]))) throw new BooksError('That entry was not found.');
-  });
-  const users = installAuth(app, books, usersOf);
-
-  const num = (v: string | undefined) => (v === undefined || v === '' ? undefined : Number(v));
-  /** A text filter from the address: blank means no filter. */
-  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 100) : undefined);
-  const asOf = (q: Q) => q.to || q.asOf || todayISO();
-
-  // ----- reference data -----
-  // Basic browser protections for every page and answer.
-  app.addHook('onSend', async (_req, reply, payload) => {
-    reply.header('X-Content-Type-Options', 'nosniff');
-    reply.header('X-Frame-Options', 'DENY');
-    reply.header('Referrer-Policy', 'no-referrer');
-    return payload;
-  });
-  app.get('/api/meta', async () => ({
-    states: STATES, gstRates: GST_RATES, voucherTypes: VOUCHER_TYPES, today: todayISO(), version: '0.4.2', godowns: books.godowns(), priceLevels: books.priceLevels(),
-  }));
-  // Every change to the books writes an edit-log row, so its newest id tells open screens on any PC that something changed.
-  // Each open Stockwell asks every few seconds, which also tells the main PC how many PCs are working now.
-  const lastSeen = new Map<string, number>();
-  app.get('/api/changes', async (req) => {
-    const now = Date.now();
-    lastSeen.set(req.ip, now);
-    for (const [ip, t] of lastSeen) if (now - t > 20_000) lastSeen.delete(ip);
-    return { v: (books.db.prepare(`SELECT COALESCE(MAX(id),0) AS v FROM audit`).get() as { v: number }).v, pcs: lastSeen.size };
-  });
-  app.get('/api/company', async () => ({
-    ...books.company(), fy: financialYear(todayISO()), default_backup_dir: opts.defaultBackupDir ?? '',
-    id: current().id, backup_subfolder: store.multi ? backupFolderName(current()) : '',
-  }));
-  app.put('/api/company', async (req) => books.updateCompany(req.body as Record<string, never>));
   // ----- companies (each in its own folder) -----
   // The list is shown before logging in, as TallyPrime shows its company list first.
-  app.get('/api/companies/list', async (req) => ({
+  r.get('/api/companies/list', async (req) => ({
     multi: store.multi,
-    current: companyContext.getStore()?.id ?? store.defaultId(),
+    current: req.site.id,
     companies: store.list().map((c) => ({ ...c, folder: isLoopback(req.ip) ? c.folder : '' })),
   }));
-  app.post('/api/companies', async (req) => {
+  r.post('/api/companies', async (req) => {
     const c = store.create((req.body ?? {}) as Record<string, unknown>, current().books);
-    return store.list().find((x) => x.id === c.id);
+    // The same person is logged in to the new company too (its logins came from this one), so an import can fill it.
+    const token = req.user ? c.users.sessionFor(req.user.name) : null;
+    return { ...store.list().find((x) => x.id === c.id), token };
   });
 
-  // ----- accounting masters -----
-  app.get('/api/groups', async () => books.groups());
-  app.get('/api/salesmen', async () => books.salesmen());
-  // Areas (beats/routes) already used on parties, for the pick lists.
-  app.get('/api/areas', async () => (books.db.prepare(`SELECT DISTINCT beat AS name FROM ledgers WHERE TRIM(COALESCE(beat,''))<>'' ORDER BY beat COLLATE NOCASE`).all() as { name: string }[]).map((r) => r.name));
-  app.post('/api/salesmen', async (req) => books.createSalesman(req.body as Record<string, unknown>));
-  app.put('/api/salesmen/:id', async (req) => books.updateSalesman(Number((req.params as Q).id), req.body as Record<string, unknown>));
-  app.delete('/api/salesmen/:id', async (req) => books.deleteSalesman(Number((req.params as Q).id)));
-  app.post('/api/groups', async (req) => books.createGroup(req.body as never));
-  app.put('/api/groups/:id', async (req) => books.updateGroup(Number((req.params as Q).id), req.body as never));
-  app.delete('/api/groups/:id', async (req) => { books.deleteGroup(Number((req.params as Q).id)); return { ok: true }; });
-  app.get('/api/ledgers', async (req) => {
-    const balances = new Map(R.yearBalances(books, asOf(req.query as Q)).map((b) => [b.id, b.balance]));
-    return books.ledgers().map((l) => ({ ...l, balance: balances.get(l.id) ?? 0, bill_wise: books.isBillWise(l.id) }));
-  });
-  app.get('/api/ledgers/:id', async (req) => books.ledger(Number((req.params as Q).id)));
-  app.post('/api/ledgers', async (req) => books.createLedger(req.body as never));
-  app.put('/api/ledgers/:id', async (req) => books.updateLedger(Number((req.params as Q).id), req.body as never));
-  app.delete('/api/ledgers/:id', async (req) => { books.deleteLedger(Number((req.params as Q).id)); return { ok: true }; });
-
-  // ----- inventory masters -----
-  app.get('/api/units', async () => books.units());
-  app.post('/api/units', async (req) => books.createUnit(req.body as never));
-  app.put('/api/units/:id', async (req) => books.updateUnit(Number((req.params as Q).id), req.body as never));
-  app.delete('/api/units/:id', async (req) => { books.deleteUnit(Number((req.params as Q).id)); return { ok: true }; });
-  app.get('/api/stock-groups', async () => books.stockGroups());
-  app.put('/api/stock-groups/:id', async (req) => books.updateStockGroup(Number((req.params as Q).id), (req.body as { name?: string } | null)?.name ?? ''));
-  app.delete('/api/stock-groups/:id', async (req) => { books.deleteStockGroup(Number((req.params as Q).id)); return { ok: true }; });
-  app.post('/api/stock-groups', async (req) => books.createStockGroup((req.body as { name: string }).name));
-  app.get('/api/items', async () => {
-    const stock = new Map(R.stockSummary(books, todayISO()).map((s) => [s.id, s.closing_qty]));
-    return (books.items() as { id: number }[]).map((i) => ({ ...i, stock: stock.get(i.id) ?? 0 }));
-  });
-  app.get('/api/items/:id', async (req) => {
-    const id = Number((req.params as Q).id);
-    const item = books.item(id);
-    return {
-      ...item,
-      rates: books.db.prepare(`SELECT from_date, gst_rate FROM item_gst_rates WHERE item_id=? ORDER BY from_date`).all(id),
-      prices: Object.fromEntries((books.db.prepare(`SELECT level, rate FROM price_list WHERE item_id=?`).all(id) as { level: string; rate: number }[]).map((p) => [p.level, p.rate])),
-    };
-  });
-  app.post('/api/items', async (req) => books.createItem(req.body as never));
-  app.put('/api/items/:id', async (req) => books.updateItem(Number((req.params as Q).id), req.body as never));
-  app.delete('/api/items/:id', async (req) => { books.deleteItem(Number((req.params as Q).id)); return { ok: true }; });
-  app.get('/api/items/:id/batches', async (req) => {
-    const q = req.query as Q;
-    return books.batches(Number((req.params as Q).id), q.asOf, 0, q.godownId ? Number(q.godownId) : null);
-  });
-  app.post('/api/items/gst-rate', async (req) => books.changeGstRate(req.body as never));
-  app.delete('/api/items/:id/gst-rate', async (req) => books.removeGstRate(Number((req.params as Q).id), String((req.query as Q).from ?? '')));
-  app.put('/api/items/:id/prices', async (req) => books.setPrices(Number((req.params as Q).id), (req.body ?? {}) as Record<string, unknown>));
-  app.get('/api/godowns', async () => books.godowns());
-  app.post('/api/godowns', async (req) => books.createGodown((req.body as { name?: string } | null)?.name ?? ''));
-  app.put('/api/godowns/:id', async (req) => books.renameGodown(Number((req.params as Q).id), (req.body as { name?: string } | null)?.name ?? ''));
-  /** Alt+S stock query: stock by godown and batch, and the last rates, for one item. */
-  app.delete('/api/godowns/:id', async (req) => { books.deleteGodown(Number((req.params as Q).id)); return { ok: true }; });
-  app.get('/api/items/:id/query', async (req) => {
-    const id = Number((req.params as Q).id);
-    const item = books.item(id);
-    const on = (req.query as Q).asOf || todayISO();
-    const godowns = books.godowns().map((g) => ({ ...g, qty: books.stockOf(id, on, 0, g.id) })).filter((g) => g.qty !== 0 || g.id === 1);
-    const lastRate = (type: string) => books.db.prepare(`SELECT v.date, v.number, p.name AS party, iv.rate FROM inventory iv JOIN vouchers v ON v.id=iv.voucher_id
-      LEFT JOIN ledgers p ON p.id=v.party_id WHERE iv.item_id=? AND v.type=? AND v.cancelled=0 AND v.optional=0 ORDER BY v.date DESC, v.id DESC LIMIT 5`).all(id, type);
-    return { item, rate: books.rateOn(item, on), stock: books.stockOf(id, on), godowns, batches: books.batches(id, on).filter((b) => b.qty !== 0), purchases: lastRate('purchase'), sales: lastRate('sales') };
-  });
-
-  // ----- vouchers -----
-  app.get('/api/vouchers', async (req) => {
-    const q = req.query as Q;
-    return books.vouchers({ from: q.from, to: q.to, type: q.type, ledgerId: num(q.ledgerId) });
-  });
-  app.get('/api/vouchers/next-number', async (req) => {
-    const q = req.query as Q;
-    return books.nextNumber(q.type as never, q.date || todayISO());
-  });
-  app.get('/api/vouchers/:id', async (req) => books.voucher(Number((req.params as Q).id)));
-  app.post('/api/vouchers', async (req) => books.createVoucher(req.body as never));
-  app.put('/api/vouchers/:id', async (req) => books.updateVoucher(Number((req.params as Q).id), req.body as never));
-  app.delete('/api/vouchers/:id', async (req) => books.deleteVoucher(Number((req.params as Q).id)));
-  app.post('/api/vouchers/:id/cancel', async (req) => books.cancelVoucher(Number((req.params as Q).id)));
-  app.post('/api/vouchers/:id/bounce', async (req) => books.bounceCheque(Number((req.params as Q).id), (req.body ?? {}) as never));
-  app.put('/api/vouchers/:id/bank-date', async (req) => books.setBankDate(Number((req.params as Q).id), (req.body as { date?: string } | null)?.date ?? null));
-  /** Page Up / Page Down in a voucher: the previous or next voucher of the same type. */
-  app.get('/api/vouchers/:id/neighbour', async (req) => {
-    const id = Number((req.params as Q).id);
-    const q = req.query as Q;
-    const next = q.dir === 'next';
-    if (!id) {
-      const last = books.db.prepare(`SELECT id, type FROM vouchers WHERE type=? ORDER BY date DESC, id DESC LIMIT 1`).get(q.type ?? '');
-      return last ?? null;
-    }
-    const v = books.db.prepare(`SELECT id, type, date FROM vouchers WHERE id=?`).get(id) as { id: number; type: string; date: string } | undefined;
-    if (!v) throw new BooksError('Voucher not found.');
-    return books.db.prepare(`SELECT id, type FROM vouchers WHERE type=? AND ${next ? '(date>? OR (date=? AND id>?))' : '(date<? OR (date=? AND id<?))'}
-      ORDER BY date ${next ? 'ASC' : 'DESC'}, id ${next ? 'ASC' : 'DESC'} LIMIT 1`).get(v.type, v.date, v.date, v.id) ?? null;
-  });
-  /** Ctrl+R / Alt+R: the narration of the last voucher of this type (and party, with Alt+R). */
-  app.get('/api/vouchers/last-narration', async (req) => {
-    const q = req.query as Q;
-    const row = books.db.prepare(`SELECT narration FROM vouchers WHERE type=? AND narration<>'' ${q.partyId ? 'AND party_id=?' : ''} ORDER BY id DESC LIMIT 1`)
-      .get(...[q.type ?? '', ...(q.partyId ? [Number(q.partyId)] : [])]) as { narration: string } | undefined;
-    return { narration: row?.narration ?? '' };
-  });
-  app.put('/api/vouchers/:id/ewb', async (req) => {
-    const id = Number((req.params as Q).id);
-    const ewbNo = String((req.body as { ewbNo?: unknown } | null)?.ewbNo ?? '').trim();
-    if (ewbNo && !/^\d{12}$/.test(ewbNo)) throw new BooksError('An e-Way Bill number has 12 digits.');
-    const v = books.db.prepare(`SELECT ewb_no, cancelled FROM vouchers WHERE id=?`).get(id) as { ewb_no: string | null; cancelled: number } | undefined;
-    if (!v) throw new BooksError('Voucher not found.');
-    if (v.cancelled) throw new BooksError('This voucher is cancelled. Cancel its e-Way Bill on the portal too.');
-    books.db.transaction(() => {
-      books.db.prepare(`UPDATE vouchers SET ewb_no=? WHERE id=?`).run(ewbNo || null, id);
-      books.audit('voucher', id, 'ewb', { before: v.ewb_no ?? '', after: ewbNo });
-    })();
-    return books.voucher(id);
-  });
-  app.get('/api/vouchers/:id/print', async (req, reply) => {
-    reply.type('text/html; charset=utf-8');
-    // The bill page runs no scripts at all, whatever a name or address in it says.
-    reply.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
-    reply.header('X-Content-Type-Options', 'nosniff');
-    return invoiceHtml(books, Number((req.params as Q).id));
-  });
-  app.get('/api/vouchers/:id/whatsapp', async (req) => billMessage(books, Number((req.params as Q).id)));
-
-  // ----- reports -----
-  app.get('/api/reports/trial-balance', async (req) => R.trialBalance(books, asOf(req.query as Q)));
-  app.get('/api/reports/profit-loss', async (req) => {
-    const q = req.query as Q;
-    const to = asOf(q);
-    return R.profitAndLoss(books, q.from || maxDate(financialYear(to).start, books.company().books_from), to);
-  });
-  app.get('/api/reports/balance-sheet', async (req) => R.balanceSheet(books, asOf(req.query as Q)));
-  app.get('/api/reports/ledger/:id', async (req) => {
-    const q = req.query as Q;
-    const to = asOf(q);
-    return R.ledgerStatement(books, Number((req.params as Q).id), q.from || maxDate(financialYear(to).start, books.company().books_from), to);
-  });
-  app.get('/api/reports/day-book', async (req) => {
-    const q = req.query as Q;
-    const to = asOf(q);
-    return R.dayBook(books, q.from || to, to, text(q.salesman));
-  });
-  app.get('/api/reports/stock-summary', async (req) => {
-    const q = req.query as Q;
-    return R.stockSummary(books, asOf(q), q.from);
-  });
-  app.get('/api/reports/outstanding', async (req) => {
-    const q = req.query as Q;
-    const bills = books.pendingBills({ asOf: asOf(q), ledgerId: num(q.ledgerId) });
-    const kind = q.kind ?? 'receivable';
-    const sm = text(q.salesman)?.toLowerCase();
-    // By party, as in Tally: a customer's advance or on-account receipt stays with the customer (and reduces what he
-    // owes), so the receivables total always equals the debtors' ledger balances. The same for suppliers.
-    const side = new Map<number, 'receivable' | 'payable'>();
-    const sideOf = (ledgerId: number) => {
-      if (!side.has(ledgerId)) side.set(ledgerId, books.groupPath(books.ledger(ledgerId).group_id).includes('Sundry Creditors') ? 'payable' : 'receivable');
-      return side.get(ledgerId)!;
-    };
-    return bills.filter((b) => sideOf(b.ledger_id) === kind && (!sm || (b.salesman || '').toLowerCase() === sm));
-  });
-  app.get('/api/reports/pending-bills/:ledgerId', async (req) => books.pendingBills({ ledgerId: Number((req.params as Q).ledgerId), asOf: (req.query as Q).asOf || undefined }));
-  app.get('/api/reports/alerts', async (req) => R.alerts(books, asOf(req.query as Q)));
-  const range = (q: Q) => {
-    const to = asOf(q);
-    return { from: q.from || maxDate(financialYear(to).start, books.company().books_from), to };
-  };
-  app.get('/api/reports/register', async (req) => { const q = req.query as Q; const r = range(q); return R.register(books, q.type || 'sales', r.from, r.to, text(q.salesman)); });
-  app.get('/api/reports/sales-by', async (req) => { const q = req.query as Q; const r = range(q); return R.salesBy(books, q.by || 'party', r.from, r.to, {
-      salesman: text(q.salesman), beat: text(q.beat), partyId: num(q.partyId), itemId: num(q.itemId), stockGroupId: num(q.stockGroupId),
-    });
-  });
-  app.get('/api/reports/godown-stock', async (req) => R.godownStock(books, asOf(req.query as Q)));
-  app.get('/api/reports/scheme-claims', async (req) => { const r = range(req.query as Q); return R.schemeClaims(books, r.from, r.to); });
-  app.get('/api/reports/brs/:ledgerId', async (req) => R.bankReconciliation(books, Number((req.params as Q).ledgerId), asOf(req.query as Q)));
-  app.get('/api/reports/pdc', async (req) => R.pdcRegister(books, asOf(req.query as Q)));
-  app.get('/api/reports/pending-orders', async (req) => {
-    const kind = String((req.query as Q).kind ?? '');
-    return R.pendingOrders(books, kind === 'purchase' || kind === 'rejection_in' || kind === 'rejection_out' ? kind : 'sales');
-  });
-  app.get('/api/reports/tds', async (req) => { const r = range(req.query as Q); return R.tdsRegister(books, r.from, r.to); });
-  app.get('/api/reports/reminder/:ledgerId', async (req) => reminderMessage(books, Number((req.params as Q).ledgerId)));
-
-  // ----- GST -----
-  app.get('/api/gst/gstr1', async (req) => {
-    const q = req.query as Q;
-    return gstr1(books, q.period || todayISO().slice(0, 7), { toPeriod: q.toPeriod || undefined, iff: q.iff === '1' });
-  });
-  app.get('/api/gst/gstr3b', async (req) => { const q = req.query as Q; return gstr3b(books, q.period || todayISO().slice(0, 7), q.toPeriod || undefined); });
-  app.post('/api/gst/gstr2b', { bodyLimit: 20 * 1024 * 1024 }, async (req) => {
-    const b = (req.body ?? {}) as { json?: unknown; period?: string; toPeriod?: string };
-    let data = b.json;
-    if (typeof data === 'string') { try { data = JSON.parse(data); } catch { throw new BooksError('The GSTR-2B file is not valid JSON.'); } }
-    const { from, to } = periodRange(b.period || todayISO().slice(0, 7), b.toPeriod || undefined);
-    return gstr2bMatch(books, data, from, to);
-  });
-  app.get('/api/gst/eway-candidates', async (req) => {
-    const q = req.query as Q;
-    const to = asOf(q);
-    return ewayCandidates(books, q.from || to, to, q.all === '1');
-  });
-  app.post('/api/gst/eway-json', async (req) => ewayBillJson(books, Array.isArray((req.body as { ids?: unknown })?.ids) ? (req.body as { ids: number[] }).ids : (() => { throw new BooksError('Choose the bills for the e-Way Bill.'); })()));
-
-  // ----- utilities -----
-  // A Tally export file (masters, Day Book or both), or the masters straight from TallyPrime.
-  app.post('/api/import/tally', { bodyLimit: 400 * 1024 * 1024 }, async (req) => {
-    const body = (req.body ?? {}) as { xml?: string; url?: string };
-    if (body.xml !== undefined && typeof body.xml !== 'string') throw new BooksError('The Tally file could not be read.');
-    if (body.xml !== undefined) return importTallyXml(books, body.xml);
-    const m = parseTallyMasters(await fetchTallyMasters(text(body.url) || 'http://localhost:9000'));
-    return { ...importTallyMasters(books, m), vouchers: null };
-  });
+  // ----- TallyPrime, export folders and backups: the PC only -----
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 100) : undefined);
   // Straight from TallyPrime: the companies open there, then a whole company (masters and every voucher) as a job.
-  app.get('/api/tally/companies', async (req) => fetchTallyCompanies(text((req.query as Q).url) || 'http://localhost:9000'));
-  app.post('/api/tally/import', async (req) => {
+  r.get('/api/tally/companies', async (req) => fetchTallyCompanies(text((req.query as Q).url) || 'http://localhost:9000'));
+  r.post('/api/tally/import', async (req) => {
     const b = (req.body ?? {}) as { url?: unknown; companies?: unknown; into?: unknown };
     const into = b.into === 'current' ? 'current' : 'new';
     return startTallyImport(store, { url: text(b.url) || 'http://localhost:9000', companies: b.companies as string[], into, current: current() });
   });
+  r.get('/api/tally/jobs/:job', async (req) => importJob(Number((req.params as Q).job)) ?? (() => { throw new BooksError('That import was not found.'); })());
   // Each company's data as Tally XML, in a folder of its own: <folder>\<Company (100000)>\Masters.xml and DayBook.xml.
-  app.post('/api/export/companies', async (req) => {
+  r.post('/api/export/companies', async (req) => {
     const b = (req.body ?? {}) as { all?: unknown; dir?: unknown };
     const chosen = text(b.dir);
     if (chosen && !isLoopback(req.ip)) throw new BooksError('A folder can be chosen only on the main PC. From this PC the export goes to the main PC\'s Documents\\Stockwell\\Exports.');
@@ -377,34 +214,30 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
     }
     return { dir, companies: done };
   });
-  app.get('/api/tally/jobs/:job', async (req) => importJob(Number((req.params as Q).job)) ?? (() => { throw new BooksError('That import was not found.'); })());
-  app.post('/api/backup', async () => {
+  r.post('/api/backup', async () => {
     if (!books.company().backup_dir && !opts.defaultBackupDir) throw new BooksError('Choose a backup folder in Company settings first.');
-    const r = await backupAll(books, opts.defaultBackupDir ?? '', store.multi ? backupFolderName(current()) : '');
-    if (!r.local && !r.cloud) throw new BooksError(r.errors.join(' '));
-    return r;
+    const res = await backupAll(books, opts.defaultBackupDir ?? '', store.multi ? backupFolderName(current()) : '');
+    if (!res.local && !res.cloud) throw new BooksError(res.errors.join(' '));
+    return res;
   });
   // Folders on this (main) PC that a cloud drive keeps in step with the internet, e.g. Google Drive for desktop.
-  app.get('/api/backup/cloud-folders', async () => cloudFolders());
-  app.get('/api/audit', async (req) => books.auditLog(req.query as Q));
-  app.post('/api/client-error', { bodyLimit: 32 * 1024 }, async (req) => {
-    const b = (req.body ?? {}) as { message?: string; stack?: string };
-    logError(opts.errorLog, 'screen', Object.assign(new Error(String(b.message ?? '').slice(0, 500)), { stack: String(b.stack ?? '').slice(0, 8000) }));
-    return { ok: true };
+  r.get('/api/backup/cloud-folders', async () => cloudFolders());
+
+  const app = new Hono<{ Bindings: NodeBindings }>();
+  r.mount(app as unknown as Hono);
+  app.all('*', (c) => {
+    const p = new URL(c.req.url).pathname;
+    if (p.startsWith('/api/') || p === '/api' || !opts.uiDir || !fs.existsSync(opts.uiDir) || !['GET', 'HEAD'].includes(c.req.method)) {
+      const h = new Headers({ 'content-type': 'application/json; charset=utf-8' });
+      securityHeaders(h);
+      return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: h });
+    }
+    if (!hostAllowed(c.req.header('host'))) return new Response(JSON.stringify({ error: 'Open Stockwell using the main PC\'s address.' }), { status: 421, headers: { 'content-type': 'application/json' } });
+    return staticFile(opts.uiDir, p);
   });
 
-  if (opts.uiDir && fs.existsSync(opts.uiDir)) {
-    await app.register(fastifyStatic, { root: opts.uiDir });
-    app.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith('/api/')) return reply.status(404).send({ error: 'Not found' });
-      return reply.sendFile('index.html');
-    });
-  }
-
-  return { app, books, users, store };
+  return { app: new PcServer(app, () => store.closeAll()), books, users, store };
 }
-
-const maxDate = (a: string, b: string) => (a > b ? a : b);
 
 /** Folders a cloud drive app keeps in step with the internet on this PC (Google Drive first: it is free up to 15 GB). */
 export function cloudFolders(env: NodeJS.ProcessEnv = process.env, exists: (p: string) => boolean = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } }) {

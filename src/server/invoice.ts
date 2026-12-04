@@ -24,7 +24,9 @@ export async function invoiceHtml(books: Books, voucherId: number): Promise<stri
   const showMrp = lines.some((l) => l.mrp > 0);
   let qr = '';
   if (c.upi_id && v.type === 'sales' && v.total > 0) {
-    qr = await QRCode.toDataURL(upiLink(c.upi_id, c.name, v.total, `Bill ${v.number}`), { margin: 1, width: 220 });
+    // A vector image: sharp on paper, and made the same way on the PC and in the cloud (which has no canvas).
+    const svg = await QRCode.toString(upiLink(c.upi_id, c.name, v.total, `Bill ${v.number}`), { type: 'svg', margin: 1, width: 220 });
+    qr = `data:image/svg+xml;base64,${btoa(svg)}`;
   }
   const byRate = new Map<number, { taxable: number; cgst: number; sgst: number; igst: number }>();
   for (const l of [...lines, ...taxLines]) {

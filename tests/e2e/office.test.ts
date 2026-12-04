@@ -2,32 +2,27 @@
 // "Another PC" is a plain API call to the same server while this screen is open.
 // Needs the built screens: `npm run build:ui` (npm run test:e2e does it).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { buildApp } from '../../src/server/app';
+import { startServer, type TestServer } from './server';
 import { todayISO } from '../../src/core/dates';
 
 let browser: Browser;
 let page: Page;
 let base: string;
-let close: () => Promise<void>;
+let srv: TestServer;
 let m: Record<string, any> = {};
 
 const field = (name: string) => page.locator(`[aria-label="${name}"]`).filter({ visible: true }).first();
 const gateway = () => page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
-const call = (url: string, body?: unknown, method = 'POST') =>
-  fetch(base + url, { method: body === undefined ? 'GET' : method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }).then((r) => r.json());
+const call = (url: string, body?: unknown, method = 'POST') => srv.call(url, body, method);
 const today = todayISO();
 const receipt = (rupees: number) => call('/api/vouchers', { type: 'receipt', date: today, accountId: m.cash, entries: [{ ledgerId: m.panda, amount: rupees * 100 }] });
 
 beforeAll(async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stockwell-office-'));
-  const { app } = await buildApp({ dbPath: path.join(dir, 'office.db'), uiDir: path.resolve('dist/ui') });
-  await app.listen({ port: 0, host: '127.0.0.1' });
-  base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
-  close = () => app.close();
+  srv = await startServer({ name: 'office', company: 'Samal Distributors' });
+  base = srv.base;
+  const dir = srv.dir;
   await call('/api/company', { name: 'Samal Distributors', backup_dir: path.join(dir, 'backup') }, 'PUT');
   const groups = await call('/api/groups');
   const gid = (n: string) => groups.find((g: any) => g.name === n).id;
@@ -37,7 +32,7 @@ beforeAll(async () => {
   m.cash = (await call('/api/ledgers')).find((l: any) => l.name === 'Cash').id;
   m.atta = (await call('/api/items', { name: 'Chakki Atta 5kg', unit_id: units.find((u: any) => u.symbol === 'Pcs').id, gst_rate: 5, sale_rate: 30000, purchase_rate: 33333 })).id;
   browser = await chromium.launch();
-  page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+  page = await srv.newPage(browser);
   page.setDefaultTimeout(4000);
   page.on('pageerror', (e) => { throw e; });
   await page.goto(base);
@@ -46,7 +41,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await browser?.close();
-  await close?.();
+  await srv?.close();
 });
 
 describe('two PCs, one set of books', () => {

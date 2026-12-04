@@ -180,7 +180,7 @@ describe('alerts', () => {
     const s = await ctx.call('POST', '/api/vouchers', { type: 'sales', date: '2026-10-01', partyId: m.ramesh.id, lines: [{ itemId: m.ghee.id, qty: 5, rate: 60000 }] });
     const res = await ctx.app.inject({ method: 'GET', url: `/api/vouchers/${s.id}/print` });
     expect(res.body).toContain('TAX INVOICE');
-    expect(res.body).toContain('data:image/png;base64');
+    expect(res.body).toContain('data:image/svg+xml;base64');
     expect(res.body).toContain('Rupees');
   });
 });

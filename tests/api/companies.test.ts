@@ -55,6 +55,14 @@ describe('several companies, each in its own folder', () => {
     // A company made by a logged-in Owner of B takes B's logins along, so the other PCs can open it.
     const c = await built.app.inject({ method: 'POST', url: '/api/companies', payload: { name: 'Weighing Scale' }, headers: { 'x-stockwell-company': '100001', 'x-stockwell-token': token } });
     const cid = JSON.parse(c.body).id;
+    // …and the Owner who made it is logged in to it at once, so a Tally import can fill it (it used to be refused).
+    const handed = JSON.parse(c.body).token;
+    expect(handed).toMatch(/^[0-9a-f]{48}$/);
+    const fill = await built.app.inject({ method: 'POST', url: '/api/import/tally', payload: { xml: '<ENVELOPE><BODY><IMPORTDATA><REQUESTDATA><TALLYMESSAGE><LEDGER NAME="Bhoi Telecom"><PARENT>Sundry Debtors</PARENT></LEDGER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>' }, headers: { 'x-stockwell-company': cid, 'x-stockwell-token': handed } });
+    expect(fill.statusCode).toBe(200);
+    // That login is for the new company only.
+    const elsewhere = await built.app.inject({ method: 'GET', url: '/api/ledgers', headers: { 'x-stockwell-company': '100001', 'x-stockwell-token': handed } });
+    expect(elsewhere.statusCode).toBe(401);
     const login = await built.app.inject({ method: 'POST', url: '/api/login', payload: { name: 'Owner', password: 'secret123' }, headers: { 'x-stockwell-company': cid } });
     expect(login.statusCode).toBe(200);
     // Backups go in a folder per company.

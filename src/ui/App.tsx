@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import { isAmountText } from '../core/money';
 import { financialYear } from '../core/dates';
-import { api, downloadText, saveTextFile, desktop, getToken, setToken, whenLoggedOut, getCompany, setCompany, whenNoCompany } from './api';
+import { api, downloadText, saveTextFile, desktop, getToken, setToken, whenLoggedOut, getCompany, setCompany, whenNoCompany, companyToken } from './api';
 import { CompanyPicker, type CompanyRow } from './screens/Companies';
 import { DepthContext, KeyAction, Nav, NavContext, Screen, keyName, reportList } from './nav';
 import { VOUCHER_LABEL, parseDate, shortDate, todayISO } from './format';
@@ -42,7 +42,7 @@ export function App() {
   }, []);
   const openCompany = useCallback((id: string | null) => {
     // A login belongs to one company: opening another asks for its own.
-    if (id !== getCompany()) setToken(null);
+    if (id !== getCompany()) setToken(id ? companyToken(id) : null);
     setCompany(id);
     setSession(null);
     setRelogin(false);

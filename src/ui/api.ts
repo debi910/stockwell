@@ -13,6 +13,11 @@ export function setToken(t: string | null) {
 }
 export const getToken = () => token;
 
+// A company made from this window comes with a login for the same person (PC: a token here; cloud: a cookie).
+const companyTokens = new Map<string, string>();
+export const setCompanyToken = (id: string, t: string | null | undefined) => { if (t) companyTokens.set(id, t); };
+export const companyToken = (id: string) => companyTokens.get(id) ?? null;
+
 // Which company this PC works in (each company is its own folder on the main PC). Kept per PC, like Tally's last company.
 let company: string | null = null;
 try { company = localStorage.getItem('stockwell-company'); } catch { /* storage blocked */ }
@@ -46,7 +51,8 @@ export const whenLoggedOut = (f: () => void) => { onLoggedOut = f; };
 async function request<T>(method: string, url: string, body?: unknown, timeoutMs?: number, inCompany?: string): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (token) headers['x-stockwell-token'] = token;
+  const t = inCompany ? companyTokens.get(inCompany) ?? token : token;
+  if (t) headers['x-stockwell-token'] = t;
   if (inCompany || company) headers['x-stockwell-company'] = (inCompany || company)!;
   let res: Response;
   try {

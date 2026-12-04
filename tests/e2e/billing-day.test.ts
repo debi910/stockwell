@@ -2,17 +2,16 @@
 // Needs the built screens: `npm run build:ui` (npm run test:e2e does it).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { buildApp } from '../../src/server/app';
+import { startServer, onCloud, CLOUD_OWNER, type TestServer } from './server';
 import { todayISO } from '../../src/core/dates';
 
 const shots = process.env.SHOTS_DIR;
 let browser: Browser;
 let page: Page;
 let base: string;
-let close: () => Promise<void>;
+let srv: TestServer;
 
 const snap = async (name: string) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }); };
 const field = (name: string) => page.locator(`[aria-label="${name}"]`).filter({ visible: true }).first();
@@ -28,26 +27,22 @@ async function pick(name: string, text: string) {
 }
 
 beforeAll(async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stockwell-e2e-'));
-  const { app } = await buildApp({ dbPath: path.join(dir, 'e2e.db'), uiDir: path.resolve('dist/ui') });
-  await app.listen({ port: 0, host: '127.0.0.1' });
-  const addr = app.server.address() as { port: number };
-  base = `http://127.0.0.1:${addr.port}`;
-  close = () => app.close();
+  srv = await startServer({ name: 'e2e', company: 'Samal Distributors' });
+  base = srv.base;
+  const dir = srv.dir;
   if (shots) fs.mkdirSync(shots, { recursive: true });
   // Company and a supplier with stock come in through the API; the day's work is done on screen.
-  const put = (url: string, body: unknown, method = 'POST') =>
-    fetch(base + url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const put = (url: string, body: unknown, method = 'POST') => srv.call(url, body, method);
   await put('/api/company', { name: 'Samal Distributors', city: 'Bhubaneswar', upi_id: 'samal@sbi', backup_dir: path.join(dir, 'backup') }, 'PUT');
   browser = await chromium.launch();
-  page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+  page = await srv.newPage(browser);
   page.setDefaultTimeout(4000);
   page.on('pageerror', (e) => console.error('PAGE ERROR', e.message));
 }, 30_000);
 
 afterAll(async () => {
   await browser?.close();
-  await close?.();
+  await srv?.close();
 });
 
 describe('a billing day', () => {
@@ -106,11 +101,11 @@ describe('a billing day', () => {
     await snap('06-day-book');
     await page.keyboard.press('Escape');
 
-    const tb = await (await fetch(`${base}/api/reports/trial-balance?asOf=${todayISO()}`)).json();
+    const tb = await srv.call(`/api/reports/trial-balance?asOf=${todayISO()}`);
     // Opening stock was entered without a capital entry, so (as in Tally) the gap shows as a difference in opening balances.
     expect(tb.openingDiff).toBe(40 * 55000);
     expect(tb.totalDr).toBe(tb.totalCr + tb.openingDiff);
-    const stock = await (await fetch(`${base}/api/reports/stock-summary?asOf=${todayISO()}`)).json();
+    const stock = await srv.call(`/api/reports/stock-summary?asOf=${todayISO()}`);
     expect(stock.find((s: any) => s.name === 'Patanjali Cow Ghee 1L').closing_qty).toBe(35);
   });
 
@@ -144,7 +139,7 @@ describe('a billing day', () => {
     await page.keyboard.press('Control+a');
     await page.getByText(/Physical Stock PS\/.* saved/).first().waitFor();
     await page.keyboard.press('Escape');
-    const stock = await (await fetch(`${base}/api/reports/stock-summary?asOf=${todayISO()}`)).json();
+    const stock = await srv.call(`/api/reports/stock-summary?asOf=${todayISO()}`);
     expect(stock.find((s: any) => s.name === 'Patanjali Cow Ghee 1L').closing_qty).toBe(34);
   });
 
@@ -162,7 +157,7 @@ describe('a billing day', () => {
   });
 
   it('never saves a voucher that was thrown away', async () => {
-    const count = async () => (await (await fetch(`${base}/api/reports/day-book?from=${todayISO()}&to=${todayISO()}`)).json()).length;
+    const count = async () => (await srv.call(`/api/reports/day-book?from=${todayISO()}&to=${todayISO()}`)).length;
     const before = await count();
     await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
     await page.keyboard.press('F8');
@@ -191,7 +186,7 @@ describe('a billing day', () => {
   });
 
   it('sends goods on a Delivery Note (Alt+F8) and bills them against it without moving stock twice', async () => {
-    const closing = async () => (await (await fetch(`${base}/api/reports/stock-summary?asOf=${todayISO()}`)).json()).find((s: any) => s.name === 'Patanjali Cow Ghee 1L').closing_qty;
+    const closing = async () => (await srv.call(`/api/reports/stock-summary?asOf=${todayISO()}`)).find((s: any) => s.name === 'Patanjali Cow Ghee 1L').closing_qty;
     const before = await closing();
     await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
     await page.keyboard.press('Alt+F8');
@@ -219,10 +214,10 @@ describe('a billing day', () => {
   });
 
   it('adds freight below the items as an extra ledger', async () => {
-    const groups = await (await fetch(base + '/api/groups')).json();
+    const groups = await srv.call('/api/groups');
     const gid = groups.find((g: any) => g.name === 'Indirect Incomes').id;
-    const r = await fetch(base + '/api/ledgers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Freight Charges', group_id: gid }) });
-    expect(r.ok).toBe(true);
+    const r = await srv.call('/api/ledgers', { name: 'Freight Charges', group_id: gid });
+    expect(r.id).toBeGreaterThan(0);
     await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
     await page.keyboard.press('F8');
     await pick('Party', 'Ramesh');
@@ -234,9 +229,9 @@ describe('a billing day', () => {
     await page.keyboard.press('Control+a');
     await page.getByText(/Sales S\/.* saved · ₹758/).first().waitFor();
     await page.keyboard.press('Escape');
-    const book = await (await fetch(`${base}/api/reports/day-book?from=${todayISO()}&to=${todayISO()}`)).json();
+    const book = await srv.call(`/api/reports/day-book?from=${todayISO()}&to=${todayISO()}`);
     const last = book.filter((v: any) => v.type === 'sales').sort((a: any, b: any) => b.id - a.id)[0];
-    const v = await (await fetch(`${base}/api/vouchers/${last.id}`)).json();
+    const v = await srv.call(`/api/vouchers/${last.id}`);
     expect(v.charges.length).toBe(1);
     expect(v.charges[0].amount).toBe(5000);
   });
@@ -254,7 +249,29 @@ describe('a billing day', () => {
     await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
   });
 
-  it('turns on logins and keeps the operator out of profit reports', async () => {
+  // In the cloud every company has an Owner's login from the start: log out with Ctrl+Q and back in.
+  it.runIf(onCloud)('logs out with Ctrl+Q and back in with the Owner login', async () => {
+    await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
+    expect(await page.locator('.topbar .user').innerText()).toBe(CLOUD_OWNER.name);
+    await page.keyboard.press('Control+q');
+    await page.locator('.modal').getByRole('button', { name: /Log out/ }).click();
+    await page.getByLabel('Name of user').waitFor({ timeout: 5000 });
+    // The login cookie is gone: the books refuse a request until the next login.
+    expect((await page.request.get(`${base}/api/ledgers`)).status()).toBe(401);
+    await page.getByLabel('Name of user').fill(CLOUD_OWNER.name);
+    await page.getByLabel('Password').fill('wrong-password');
+    await page.keyboard.press('Enter');
+    await page.getByText('Wrong user name or password.').first().waitFor();
+    await page.getByLabel('Password').fill(CLOUD_OWNER.password);
+    await page.keyboard.press('Enter');
+    await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
+    expect(await page.locator('.topbar .user').innerText()).toBe(CLOUD_OWNER.name);
+    // The page's scripts never see the login: it lives in a cookie they cannot read.
+    expect(await page.evaluate(() => document.cookie)).toBe('');
+    expect(await page.evaluate(() => sessionStorage.getItem('stockwell-token'))).toBeNull();
+  });
+
+  it.skipIf(onCloud)('turns on logins and keeps the operator out of profit reports', async () => {
     await page.keyboard.press('F3');
     await page.getByRole('button', { name: 'Users and passwords' }).click();
     await type('User name', 'Papa');

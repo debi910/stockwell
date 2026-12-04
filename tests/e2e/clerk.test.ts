@@ -1,16 +1,14 @@
 // The counter clerk's keyboard flow: the fixes from the dairy/kirana test run, checked in a real browser.
 // Needs the built screens: `npm run build:ui` (npm run test:e2e does it).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { buildApp } from '../../src/server/app';
+import { startServer, type TestServer } from './server';
 
 let browser: Browser;
 let page: Page;
 let base: string;
-let close: () => Promise<void>;
+let srv: TestServer;
 
 const field = (name: string) => page.locator(`[aria-label="${name}"]`).filter({ visible: true }).first();
 const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.tagName);
@@ -20,22 +18,19 @@ async function pick(name: string, text: string) {
   await page.locator('.picker .opt.sel').filter({ hasText: new RegExp(text, 'i') }).first().waitFor();
   await page.keyboard.press('Enter');
 }
-const call = (url: string, body?: unknown, method = 'POST') =>
-  fetch(base + url, { method: body === undefined ? 'GET' : method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }).then((r) => r.json());
+const call = (url: string, body?: unknown, method = 'POST') => srv.call(url, body, method);
 
 beforeAll(async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stockwell-clerk-'));
-  const { app } = await buildApp({ dbPath: path.join(dir, 'clerk.db'), uiDir: path.resolve('dist/ui') });
-  await app.listen({ port: 0, host: '127.0.0.1' });
-  base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
-  close = () => app.close();
+  srv = await startServer({ name: 'clerk', company: 'Puri Dairy' });
+  base = srv.base;
+  const dir = srv.dir;
   await call('/api/company', { name: 'Puri Dairy', backup_dir: path.join(dir, 'backup') }, 'PUT');
   const groups = await call('/api/groups');
   const gid = (n: string) => groups.find((g: any) => g.name === n).id;
   await call('/api/ledgers', { name: 'Freight Paid', group_id: gid('Indirect Expenses') });
   await call('/api/ledgers', { name: 'Panda Tea Stall', group_id: gid('Sundry Debtors') });
   browser = await chromium.launch();
-  page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+  page = await srv.newPage(browser);
   page.setDefaultTimeout(4000);
   page.on('pageerror', (e) => { throw e; });
   await page.goto(base);
@@ -44,7 +39,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await browser?.close();
-  await close?.();
+  await srv?.close();
 });
 
 describe('the clerk at the counter', () => {
