@@ -3,6 +3,7 @@
 // Makes a party, a supplier and an item (names carry the run's time), buys, sells, takes a payment, then checks
 // stock, the Trial Balance, GSTR-1 and the outstanding list, and finally backs up and test-restores the company.
 // Exits 1 on the first thing that is wrong.
+export {};
 const base = (process.env.STOCKWELL_URL ?? '').replace(/\/+$/, '');
 const key = process.env.STOCKWELL_SETUP_KEY ?? '';
 const company = process.env.STOCKWELL_COMPANY ?? '';
