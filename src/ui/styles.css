@@ -242,3 +242,5 @@ ol.codes { columns: 2; max-width: 360px; font-size: 15px; letter-spacing: .04em;
 .ph-row b { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .phone .bad { color: var(--bad); }
 .ph-note { padding: 16px; text-align: center; }
+.dash-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px; }
+.login-title { text-align: center; margin: -4px 0 8px; color: var(--muted, #666); }

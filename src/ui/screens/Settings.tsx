@@ -287,7 +287,7 @@ function PasswordField({ value, onChange, name = 'Password' }: { value: string; 
 }
 
 // ---------------- Login ----------------
-export function LoginScreen({ onLogin, note }: { onLogin: (user: any) => void; note?: string }) {
+export function LoginScreen({ onLogin, note, endpoint = '/api/login', title }: { onLogin: (user: any, reply: any) => void; note?: string; endpoint?: string; title?: string }) {
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -296,9 +296,9 @@ export function LoginScreen({ onLogin, note }: { onLogin: (user: any) => void; n
   const [err, setErr] = useState('');
   const submit = async () => {
     try {
-      const r = await api.post('/api/login', { name, password, ...(needCode ? { code } : {}) });
-      setToken(r.token);
-      onLogin(r.user);
+      const r = await api.post(endpoint, { name, password, ...(needCode ? { code } : {}) });
+      setToken(r.token ?? null);
+      onLogin(r.user, r);
     } catch (e: any) {
       if (e.code === 'two-step') {
         // The first time this only means "now the code"; after that the code was wrong.
@@ -318,6 +318,7 @@ export function LoginScreen({ onLogin, note }: { onLogin: (user: any) => void; n
     <div className="login">
       <form className="login-card" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <div className="brand-big"><img src="./logo.svg" alt="" />Stockwell</div>
+        {title && <p className="login-title">{title}</p>}
         {note && <p className="hint" role="status">{note}</p>}
         <label>Name of user<input className="f" autoFocus value={name} onChange={(e) => { setName(e.target.value); setNeedCode(false); }} aria-label="Name of user" autoComplete="username" /></label>
         <label>Password<input className="f" type="password" value={password} onChange={(e) => { setPassword(e.target.value); setNeedCode(false); }} aria-label="Password" autoComplete="current-password" /></label>

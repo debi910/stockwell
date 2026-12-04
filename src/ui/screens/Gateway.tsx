@@ -88,6 +88,7 @@ export function Gateway({ active }: { active: boolean }) {
           ...ownerOnly([{ label: 'Import from Tally', hot: 'I', run: go('import-tally') }, { label: 'Export to Tally (XML)', hot: 'X', run: go('export-companies') }]),
           ...ownerOnly([{ label: 'Backup', hot: 'U', run: go('backup') }]),
           { section: 'Reports' },
+          ...ownerOnly([{ label: 'Sales Overview', hot: 'W', run: go('dashboard') }]),
           ...ownerOnly([{ label: 'Balance Sheet', hot: 'B', run: go('balance-sheet') }, { label: 'Profit & Loss A/c', hot: 'P', run: go('profit-loss') }]),
           { label: 'Stock Summary', hot: 'S', run: go('stock-summary') },
           { label: 'Outstandings', hot: 'O', run: go('outstanding', { kind: 'receivable' }) },

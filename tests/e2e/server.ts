@@ -20,7 +20,8 @@ export interface TestServer {
   dir: string;
   /** Calls the server as the Owner (cloud) or as the main PC (PC). Returns the parsed answer. */
   call(url: string, body?: unknown, method?: string, company?: string): Promise<any>;
-  newPage(browser: Browser): Promise<Page>;
+  /** A browser page logged in as the Owner (cloud). ownerStart: open as a fresh Owner does (on the Sales Overview). */
+  newPage(browser: Browser, opts?: { ownerStart?: boolean }): Promise<Page>;
   close(): Promise<void>;
   /** Cloud only. */
   restart?(): Promise<void>;
@@ -33,9 +34,9 @@ const freePort = () => new Promise<number>((resolve, reject) => {
   s.listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => resolve(p)); });
 });
 
-export async function startServer(o: { name: string; company: string; multi?: boolean; backups?: boolean; exports?: boolean; /** Cloud only: more settings (secrets) for the Worker. */ vars?: Record<string, string> }): Promise<TestServer> {
+export async function startServer(o: { name: string; company: string; multi?: boolean; backups?: boolean; exports?: boolean; /** Cloud only: more settings (secrets) for the Worker. */ vars?: Record<string, string>; /** Cloud only: no first company yet (the setup page). */ bare?: boolean }): Promise<TestServer> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `stockwell-${o.name}-`));
-  if (onCloud) return startCloud(dir, o.company, o.vars ?? {});
+  if (onCloud) return startCloud(dir, o.company, o.vars ?? {}, !!o.bare);
   const { app } = await buildApp({
     ...(o.multi ? { dataDir: path.join(dir, 'data') } : { dbPath: path.join(dir, `${o.name}.db`) }),
     uiDir: path.resolve('dist/ui'),
@@ -85,7 +86,7 @@ async function runWrangler(dir: string, port: number, vars: Record<string, strin
   return { stop, log };
 }
 
-async function startCloud(dir: string, company: string, vars: Record<string, string>): Promise<TestServer> {
+async function startCloud(dir: string, company: string, vars: Record<string, string>, bare = false): Promise<TestServer> {
   const port = await freePort();
   const base = `http://localhost:${port}`;
   let running = await runWrangler(dir, port, vars);
@@ -114,14 +115,18 @@ async function startCloud(dir: string, company: string, vars: Record<string, str
     const text = await res.text();
     return text ? JSON.parse(text) : null;
   };
-  const made = await call('/api/setup', { key: SETUP_KEY, company: { name: company }, owner: CLOUD_OWNER });
-  if (!made?.id) { await stop(); throw new Error(`Setup failed: ${JSON.stringify(made)}\n${log.join('')}`); }
-  const login = await call('/api/login', CLOUD_OWNER);
-  if (!login?.user) { await stop(); throw new Error(`Login failed: ${JSON.stringify(login)}`); }
+  if (!bare) {
+    const made = await call('/api/setup', { key: SETUP_KEY, company: { name: company }, owner: CLOUD_OWNER });
+    if (!made?.id) { await stop(); throw new Error(`Setup failed: ${JSON.stringify(made)}\n${log.join('')}`); }
+    const login = await call('/api/login', CLOUD_OWNER);
+    if (!login?.user) { await stop(); throw new Error(`Login failed: ${JSON.stringify(login)}`); }
+  }
   return {
     base, dir, call,
-    async newPage(browser) {
+    async newPage(browser, opts) {
       const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+      // These tests start from the Gateway; the Owner's Sales Overview on opening has its own test.
+      if (!opts?.ownerStart) await ctx.addInitScript(() => { try { localStorage.setItem('stockwell-owner-start', 'gateway'); } catch { /* */ } });
       await ctx.addCookies([...jar].map(([name, value]) => ({ name, value, url: base, httpOnly: true, secure: true, sameSite: 'Strict' as const })));
       return ctx.newPage();
     },

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import { isAmountText } from '../core/money';
 import { financialYear } from '../core/dates';
-import { api, downloadText, saveTextFile, desktop, getToken, setToken, whenLoggedOut, getCompany, setCompany, whenNoCompany, companyToken } from './api';
+import { api, downloadText, saveTextFile, desktop, getToken, setToken, whenLoggedOut, getCompany, setCompany, whenNoCompany, companyToken, isCloud, setCloud, unreachable } from './api';
 import { CompanyPicker, type CompanyRow } from './screens/Companies';
 import { DepthContext, KeyAction, Nav, NavContext, Screen, keyName, reportList } from './nav';
 import { VOUCHER_LABEL, parseDate, shortDate, todayISO } from './format';
@@ -12,9 +12,72 @@ import { LoginScreen } from './screens/Settings';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { DialogHost, confirmBox } from './components/Dialog';
 
-/** Picks the company (each is its own folder on the main PC), checks whether logins are on and, if so,
- *  asks for one before opening the books. */
+/** Office version: picks the company (each is its own folder on the main PC), checks whether logins are on and,
+ *  if so, asks for one before opening the books.
+ *  Stockwell Cloud: the login comes first, for the whole firm; then the last company used (of those this login
+ *  can open) opens straight away. Nobody sees a company list before logging in. */
 export function App() {
+  // undefined: still asking; then whether this is Stockwell Cloud, and whether its first company exists yet.
+  const [where, setWhere] = useState<{ cloud: boolean; ready: boolean } | undefined>(undefined);
+  useEffect(() => {
+    fetch('/api/cloud/hello', { signal: AbortSignal.timeout(15000) })
+      .then(async (r) => {
+        const d = r.ok ? await r.json().catch(() => null) : null;
+        const cloud = d?.cloud === true;
+        setCloud(cloud);
+        setWhere({ cloud, ready: cloud ? !!d.ready : true });
+      })
+      // The office PC version may be older and not know the question: it is the office version either way.
+      .catch(() => { setCloud(false); setWhere({ cloud: false, ready: true }); });
+  }, []);
+  if (!where) return <div className="empty-state">Opening Stockwell…</div>;
+  if (where.cloud && !where.ready) return <FirstSetup onDone={() => setWhere({ cloud: true, ready: true })} />;
+  return <Main />;
+}
+
+/** A new Stockwell Cloud, before its first company: the firm's name and its Owner's login, with the setup key that
+ *  was made when Stockwell was put on Cloudflare. Works only once; after that the address opens on the login. */
+function FirstSetup({ onDone }: { onDone: () => void }) {
+  const [f, setF] = useState({ key: '', firm: '', from: '', owner: '', password: '', again: '' });
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
+  const submit = async () => {
+    setErr('');
+    const from = f.from.trim() ? parseDate(f.from.trim()) : undefined;
+    if (!f.firm.trim()) return setErr('Type the name of the firm.');
+    if (f.from.trim() && !from) return setErr(`"${f.from}" is not a date. Type it like 1-4-26.`);
+    if (!f.owner.trim()) return setErr("Type the Owner's name for logging in.");
+    if (f.password.length < 8) return setErr('The password needs at least 8 characters.');
+    if (f.password !== f.again) return setErr('The two passwords are not the same.');
+    setBusy(true);
+    try {
+      await api.post('/api/setup', { key: f.key.trim(), company: { name: f.firm.trim(), ...(from ? { books_from: from } : {}) }, owner: { name: f.owner.trim(), password: f.password } });
+      toast.success('Stockwell is ready. Log in with the Owner name and password.');
+      onDone();
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="login">
+      <Toaster position="bottom-right" toastOptions={{ className: 'sw-toast' }} />
+      <form className="login-card" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <div className="brand-big"><img src="./logo.svg" alt="" />Stockwell</div>
+        <p className="login-title">Set up Stockwell for your firm</p>
+        <label>Setup key<input className="f" autoFocus value={f.key} onChange={set('key')} aria-label="Setup key" autoComplete="off" /></label>
+        <label>Name of the firm<input className="f" value={f.firm} onChange={set('firm')} aria-label="Name of the firm" /></label>
+        <label>Books begin from (optional)<input className="f" value={f.from} onChange={set('from')} aria-label="Books begin from" placeholder="1-4-26" /></label>
+        <label>Owner's name for logging in<input className="f" value={f.owner} onChange={set('owner')} aria-label="Owner name" autoComplete="username" /></label>
+        <label>Owner's password<input className="f" type="password" value={f.password} onChange={set('password')} aria-label="Owner password" autoComplete="new-password" /></label>
+        <label>Password again<input className="f" type="password" value={f.again} onChange={set('again')} aria-label="Password again" autoComplete="new-password" /></label>
+        <div className="err" role="alert">{err}</div>
+        <button className="btn primary" type="submit" disabled={busy}>{busy ? 'Setting up…' : 'Set up'}</button>
+        <p className="hint">The setup key was made when Stockwell was put on Cloudflare. This page shows only once, before the first company exists.</p>
+      </form>
+    </div>
+  );
+}
+
+function Main() {
   const [session, setSession] = useState<{ usersEnabled: boolean; user: any; needsOwnerSetup?: boolean } | null>(null);
   const [failed, setFailed] = useState('');
   // undefined: still asking the main PC; null: this PC must pick a company first.
@@ -29,10 +92,12 @@ export function App() {
   const loadCompanies = useCallback(async () => {
     try {
       const l = await api.get<{ companies: CompanyRow[] }>('/api/companies/list');
-      setCompanies(l.companies);
-      const ids = l.companies.filter((c) => !c.error).map((c) => c.id);
+      // In the cloud, only the companies this browser is logged in to (the list gives their details only then).
+      const usable = isCloud() ? l.companies.filter((c) => c.vouchers !== null && !c.error) : l.companies;
+      setCompanies(usable);
+      const ids = usable.filter((c) => !c.error).map((c) => c.id);
       const mine = getCompany();
-      const pick = mine && ids.includes(mine) ? mine : ids.length === 1 ? ids[0] : null;
+      const pick = mine && ids.includes(mine) ? mine : ids.length === 1 || (isCloud() && ids.length) ? ids[0] : null;
       setCompany(pick);
       setChosen(pick);
     } catch (e: any) {
@@ -72,31 +137,44 @@ export function App() {
   }, []);
   useEffect(() => {
     loadCompanies();
-    whenLoggedOut(() => { setToken(null); if (sessionRef.current?.user) setRelogin(true); else check(); });
+    whenLoggedOut(() => { setToken(null); if (sessionRef.current?.user) setRelogin(true); else if (!isCloud()) check(); });
     whenNoCompany(() => { setCompany(null); setSession(null); loadCompanies(); });
   }, [check, loadCompanies]);
   useEffect(() => {
     if (chosen === undefined || chosen === null) return;
     check();
     // A company made in this session must be on offer too ("Open another company").
-    api.get<{ companies: CompanyRow[] }>('/api/companies/list').then((l) => setCompanies(l.companies)).catch(() => {});
+    api.get<{ companies: CompanyRow[] }>('/api/companies/list').then((l) => setCompanies(isCloud() ? l.companies.filter((c) => c.vouchers !== null && !c.error) : l.companies)).catch(() => {});
   }, [chosen, check]);
   useEffect(() => {
     // A failed request that a screen forgot to handle still shows a message instead of failing silently.
     const onRejection = (e: PromiseRejectionEvent) => {
       const msg = e.reason?.message ?? String(e.reason);
-      toast.error(/fetch|network/i.test(msg) ? 'Cannot reach the Stockwell server. If this is the second PC, check the main PC is on.' : msg);
+      toast.error(/fetch|network/i.test(msg) ? unreachable() : msg);
     };
     window.addEventListener('unhandledrejection', onRejection);
     return () => window.removeEventListener('unhandledrejection', onRejection);
   }, []);
   const toaster = <><DialogHost /><Toaster position="bottom-right" duration={3000} visibleToasts={3} gap={8} offset={{ bottom: 40, right: 196 }} toastOptions={{ className: 'sw-toast' }} /></>;
   sessionRef.current = session;
-  if (failed) return <div className="empty-state">Cannot reach the Stockwell server: {failed}. If this is the second PC, check the main PC is on.</div>;
+  if (failed) return <div className="empty-state">{isCloud() ? `Stockwell could not open: ${failed}` : `Cannot reach the Stockwell server: ${failed}. If this is the second PC, check the main PC is on.`}</div>;
   if (chosen === undefined) return <div className="empty-state">Opening Stockwell…</div>;
+  // Stockwell Cloud, not logged in yet (or the login has ended everywhere): one login for the firm.
+  const firmLogin = (
+    <>{toaster}<LoginScreen endpoint="/api/cloud/login"
+      onLogin={(_user, r) => {
+        const ids: string[] = (r?.companies ?? []).map((c: any) => c.id);
+        const mine = getCompany();
+        setCompany(mine && ids.includes(mine) ? mine : ids[0] ?? null);
+        setSession(null);
+        setChosen(undefined);
+        loadCompanies();
+      }} /></>
+  );
+  if (chosen === null && isCloud()) return firmLogin;
   if (chosen === null) return <>{toaster}<CompanyPicker companies={companies} current={getCompany()} onOpen={(id) => openCompany(id)} /></>;
   if (!session) return <div className="empty-state">Opening Stockwell…</div>;
-  const others = companies.length > 1 ? <div style={{ textAlign: 'center', marginTop: 12 }}><button className="btn" onClick={() => openCompany(null)}>Open another company</button></div> : null;
+  const others = companies.length > 1 && !isCloud() ? <div style={{ textAlign: 'center', marginTop: 12 }}><button className="btn" onClick={() => openCompany(null)}>Open another company</button></div> : null;
   if (session.needsOwnerSetup) {
     return (
       <div className="empty-state">
@@ -107,10 +185,19 @@ export function App() {
       </div>
     );
   }
+  if (session.usersEnabled && !session.user && isCloud()) return firmLogin;
   if (session.usersEnabled && !session.user) {
     return <>{toaster}<LoginScreen onLogin={(user) => setSession({ usersEnabled: true, user })} />{others}</>;
   }
-  const logout = async () => { await api.post('/api/logout').catch(() => {}); setToken(null); setRelogin(false); check(); };
+  const logout = async () => {
+    if (isCloud()) {
+      // Out of every company of the firm, back to the login.
+      await api.post('/api/cloud/logout').catch(() => {});
+      setRelogin(false); setSession(null); setCompanies([]); setChosen(null);
+      return;
+    }
+    await api.post('/api/logout').catch(() => {}); setToken(null); setRelogin(false); check();
+  };
   const again = (user: any) => {
     setRelogin(false);
     // Someone else logged in: they start from the Gateway with their own rights.
@@ -125,11 +212,15 @@ export function App() {
   );
 }
 
+const ownerStart = () => { try { return localStorage.getItem('stockwell-owner-start'); } catch { return null; } };
+
 /** Each opened screen gets its own id, so a replaced screen always starts fresh. */
 let screenSeq = 0;
 
 function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: boolean; onLogout?: () => void; openCompany: (id: string | null) => void }) {
-  const [stack, setStack] = useState<Screen[]>([{ name: 'gateway' }]);
+  // In Stockwell Cloud an Owner starts on the Sales Overview (Esc: the Gateway); everyone else on the Gateway.
+  // (A computer can be set to open on the Gateway instead: localStorage "stockwell-owner-start" = "gateway".)
+  const [stack, setStack] = useState<Screen[]>(() => (isCloud() && user?.role === 'owner' && ownerStart() !== 'gateway' ? [{ name: 'gateway' }, { name: 'dashboard', uid: ++screenSeq }] : [{ name: 'gateway' }]));
   const stackRef = useRef(stack);
   stackRef.current = stack;
   const [company, setCompany] = useState<any>(null);

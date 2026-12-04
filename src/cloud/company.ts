@@ -308,6 +308,13 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     }
   }
 
+  /** Whether this company has an active login with this exact name (the cloud login asks before trying a password). */
+  hasLogin(id: string, name: string): boolean {
+    if (!this.exists() || typeof name !== 'string') return false;
+    const { books } = this.open(id);
+    return !!books.db.prepare(`SELECT 1 FROM users WHERE name=? AND active=1`).get(name.trim());
+  }
+
   info(id: string, token?: string | null): CompanyInfo | null {
     if (!this.exists()) return null;
     const { books, users } = this.open(id);

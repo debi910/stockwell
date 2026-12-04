@@ -1,8 +1,8 @@
-// Companies (each in its own folder on the main PC), bringing books across from TallyPrime, and exporting them.
+// Companies (each in its own folder on the main PC, or its own books in Stockwell Cloud), bringing books across from TallyPrime, and exporting them.
 import { confirmBox } from '../components/Dialog';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { api, desktop, getToken, setCompanyToken, downloadText, fileAsBase64 } from '../api';
+import { api, desktop, isCloud, getToken, setCompanyToken, downloadText, fileAsBase64 } from '../api';
 import { mergeVoucherResults, splitTallyXml } from '../../core/tallySplit';
 import { Row, Text } from '../components/Field';
 import { isOwner, useKeyBar, useNav, useTitle } from '../nav';
@@ -31,7 +31,7 @@ export function CompanyList({ companies, current, onOpen, onCreated, canCreate }
     <div>
       <div className="report" ref={listRef} tabIndex={0} role="listbox" aria-label="Companies" onKeyDown={onKey} style={{ outline: 'none' }}>
         <table className="r">
-          <thead><tr><th>Company</th><th>Folder</th><th>Books from</th><th className="num">Vouchers</th><th>Last entry</th></tr></thead>
+          <thead><tr><th>Company</th><th>{isCloud() ? 'Number' : 'Folder'}</th><th>Books from</th><th className="num">Vouchers</th><th>Last entry</th></tr></thead>
           <tbody>
             {companies.map((c, i) => (
               <tr key={c.id} role="option" aria-selected={i === sel} className={`click ${i === sel ? 'sel' : ''}`}
@@ -80,7 +80,7 @@ function NewCompany({ onDone }: { onDone: (c: CompanyRow | null) => void }) {
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.nativeEvent.stopImmediatePropagation(); onDone(null); }
         if (e.key === 'Enter' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a')) { e.preventDefault(); e.stopPropagation(); e.nativeEvent.stopImmediatePropagation(); save(); }
       }}>
-      <div className="section-title" style={{ marginTop: 0 }}>New company (gets a folder of its own)</div>
+      <div className="section-title" style={{ marginTop: 0 }}>{isCloud() ? 'New company (gets books of its own)' : 'New company (gets a folder of its own)'}</div>
       <Row label="Company name"><Text name="Company name" value={name} onChange={setName} autoFocus /></Row>
       <Row label="Books begin from"><Text name="Books begin from" value={from} onChange={setFrom} /></Row>
       {err && <div className="hint" style={{ color: 'var(--bad)' }}>{err}</div>}
@@ -115,13 +115,15 @@ export function CompaniesScreen() {
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useKeyBar([], []);
   if (!list) return <div className="empty-state">Loading companies…</div>;
+  // In the cloud only the companies this login can open are shown.
+  const shown = isCloud() ? list.companies.filter((c) => c.vouchers !== null || c.id === list.current) : list.companies;
   return (
     <div className="form" style={{ maxWidth: 960 }}>
-      <h2>Companies on the main PC</h2>
+      <h2>{isCloud() ? 'Your companies' : 'Companies on the main PC'}</h2>
       {!list.multi && <p className="hint">This Stockwell keeps a single company. More companies can be made in the desktop app on the main PC.</p>}
-      <CompanyList companies={list.companies} current={list.current} canCreate={list.multi && isOwner(nav)}
+      <CompanyList companies={shown} current={list.current} canCreate={list.multi && isOwner(nav)}
         onOpen={(id) => (id === list.current ? nav.pop() : nav.openCompany(id))}
-        onCreated={(c) => { nav.toast(`Company "${c.name}" made in folder ${c.id}`); load(); }} />
+        onCreated={(c) => { nav.toast(isCloud() ? `Company "${c.name}" made (number ${c.id})` : `Company "${c.name}" made in folder ${c.id}`); load(); }} />
       {list.multi && isOwner(nav) && <BringInBackup onDone={() => { load(); setMoveTick((t) => t + 1); }} />}
       {list.multi && isOwner(nav) && nav.meta?.host === 'cloud' && <MovingCompanies tick={moveTick} onDone={load} />}
     </div>

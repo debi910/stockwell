@@ -1,4 +1,13 @@
-// Talks to the Stockwell server (on this PC or on the main office PC).
+// Talks to the Stockwell server (on this PC, on the main office PC, or Stockwell Cloud).
+
+// Stockwell Cloud (a web address) or the office version (a PC on the office network). Set once at start-up.
+let cloud = false;
+export const setCloud = (on: boolean) => { cloud = on; };
+export const isCloud = () => cloud;
+/** What to say when the server cannot be reached, in the words that fit where Stockwell runs. */
+export const unreachable = () => (cloud
+  ? 'Cannot reach Stockwell. Check the internet connection and try again.'
+  : 'Cannot reach Stockwell on the main PC. Check that it is on and connected to the office network.');
 
 export class ApiError extends Error {
   constructor(message: string, public status = 0, public code?: string) { super(message); }
@@ -18,7 +27,7 @@ const companyTokens = new Map<string, string>();
 export const setCompanyToken = (id: string, t: string | null | undefined) => { if (t) companyTokens.set(id, t); };
 export const companyToken = (id: string) => companyTokens.get(id) ?? null;
 
-// Which company this PC works in (each company is its own folder on the main PC). Kept per PC, like Tally's last company.
+// Which company this window works in. Kept per computer, like Tally's last company.
 let company: string | null = null;
 try { company = localStorage.getItem('stockwell-company'); } catch { /* storage blocked */ }
 export function setCompany(id: string | null) {
@@ -60,8 +69,8 @@ async function request<T>(method: string, url: string, body?: unknown, timeoutMs
   } catch (e: any) {
     const timedOut = e?.name === 'TimeoutError';
     throw new ApiError(timedOut
-      ? 'The main PC took too long to answer. Check the network, then look in the Day Book before saving again.'
-      : 'Cannot reach Stockwell on the main PC. Check that it is on and connected to the office network.', 0);
+      ? `${cloud ? 'Stockwell' : 'The main PC'} took too long to answer. Check the ${cloud ? 'internet connection' : 'network'}, then look in the Day Book before saving again.`
+      : unreachable(), 0);
   }
   const text = await res.text();
   let data: any = null;

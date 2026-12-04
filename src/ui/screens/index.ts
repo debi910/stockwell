@@ -6,6 +6,7 @@ import { STOCK_TYPES, VoucherForm } from './Voucher';
 import { StockVoucherForm } from './StockVoucher';
 import { GoTo, VoucherTypesMenu } from './GoTo';
 import { createElement } from 'react';
+import { Dashboard } from './Dashboard';
 
 /** Stock Journal and Physical Stock have their own layout; every other type uses the invoice or accounting layout. */
 const VoucherScreen = (p: any) => createElement(STOCK_TYPES.includes(p.type) ? StockVoucherForm : VoucherForm, p);
@@ -17,6 +18,7 @@ import { BankReco, Features, GodownStock, Godowns, GstRateChange, Gstr2b, PdcReg
 
 export const SCREENS: Record<string, ComponentType<any>> = {
   gateway: Gateway,
+  dashboard: Dashboard,
   companies: CompaniesScreen,
   'export-companies': ExportCompanies,
   'create-menu': CreateMenu,
@@ -64,7 +66,7 @@ export const SCREENS: Record<string, ComponentType<any>> = {
 };
 
 const TITLES: Record<string, string> = {
-  gateway: 'Gateway of Stockwell', 'create-menu': 'Create', 'alter-menu': 'Alter', 'reports-menu': 'Display More Reports',
+  gateway: 'Gateway of Stockwell', dashboard: 'Sales Overview', 'create-menu': 'Create', 'alter-menu': 'Alter', 'reports-menu': 'Display More Reports',
   'ledger-form': 'Ledger', 'item-form': 'Stock Item', 'group-form': 'Group', 'stock-group-form': 'Stock Group', 'unit-form': 'Unit', 'salesman-form': 'Salesman', salesmen: 'Salesmen',
   'master-list': 'List of Masters', 'simple-masters': 'List of Masters', 'day-book': 'Day Book', 'trial-balance': 'Trial Balance', 'group-summary': 'Group Summary',
   'profit-loss': 'Profit & Loss A/c', 'balance-sheet': 'Balance Sheet', 'ledger-report': 'Ledger Vouchers', 'stock-summary': 'Stock Summary',

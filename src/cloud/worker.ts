@@ -155,6 +155,53 @@ async function companyList(req: Request, env: CloudEnv, asked: string | null): P
   return json(200, { multi: true, current, companies });
 }
 
+/**
+ * One login for the whole firm: the name and password are tried in every company of the firm that has a login with
+ * that name, and each one that accepts them gets its own login cookie. The screens then open the last company used
+ * (or the first), and only these companies are offered. No company list is shown before logging in.
+ */
+async function cloudLogin(req: Request, env: CloudEnv): Promise<Response> {
+  let b: { name?: unknown; password?: unknown; code?: unknown };
+  try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood. Please try again.' }); }
+  const name = typeof b.name === 'string' ? b.name.trim() : '';
+  if (!name || typeof b.password !== 'string' || !b.password) return json(400, { error: 'Type your name and password.' });
+  const listed = await directoryOf(env).list(MAIN_CUSTOMER);
+  if (!listed.length) return json(404, { error: 'Stockwell is not set up yet. Ask whoever runs it to make the first company.', code: 'no-company' });
+  const has = await Promise.all(listed.map((c) => companyOf(env, c.id).hasLogin(c.id, name).catch(() => false)));
+  // An unknown name is still tried in one company, so the answer takes as long and wrong tries are still counted.
+  const tryIn = listed.filter((_, i) => has[i]);
+  if (!tryIn.length) tryIn.push(listed[0]);
+  const body = JSON.stringify({ name, password: b.password, code: b.code });
+  const tries = await Promise.all(tryIn.map(async (c) => {
+    const fwd = new Request(new URL('/api/login', req.url), { method: 'POST', headers: req.headers, body });
+    fwd.headers.set('x-stockwell-company', c.id);
+    const r = await companyOf(env, c.id).fetch(fwd);
+    return { c, r, data: (await r.json().catch(() => null)) as any };
+  }));
+  const ok = tries.filter((t) => t.r.ok && t.data?.user);
+  if (!ok.length) {
+    // The clearest refusal: a two-step code asked for, then a lock-out, then a plain wrong password.
+    const pick = tries.find((t) => t.data?.code === 'two-step') ?? tries.find((t) => /Wait/.test(t.data?.error ?? '')) ?? tries[0];
+    return json(pick.r.status === 200 ? 401 : pick.r.status, pick.data ?? { error: 'Wrong name or password.' });
+  }
+  const res = json(200, { user: ok[0].data.user, companies: ok.map((t) => ({ id: t.c.id, name: t.c.name, role: t.data.user.role })) });
+  for (const t of ok) for (const ck of t.r.headers.getSetCookie()) res.headers.append('set-cookie', ck);
+  return res;
+}
+
+/** Logs out of every company of the firm this browser is logged in to. */
+async function cloudLogout(req: Request, env: CloudEnv): Promise<Response> {
+  const res = json(200, { ok: true });
+  for (const c of await directoryOf(env).list(MAIN_CUSTOMER)) {
+    if (!loginToken(req, c.id)) continue;
+    const fwd = new Request(new URL('/api/logout', req.url), { method: 'POST', headers: req.headers, body: '{}' });
+    fwd.headers.set('x-stockwell-company', c.id);
+    const r = await companyOf(env, c.id).fetch(fwd).catch(() => null);
+    for (const ck of r?.headers.getSetCookie() ?? []) res.headers.append('set-cookie', ck);
+  }
+  return res;
+}
+
 /** Every night: each company backs itself up, one after another, so one failure does not stop the rest. */
 async function nightly(env: CloudEnv) {
   for (const c of await directoryOf(env).list()) {
@@ -176,6 +223,14 @@ export default {
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     try {
       if (url.pathname === '/api/setup' && request.method === 'POST') return await setup(request, env);
+      // The screens ask this first: an answer means "this is Stockwell Cloud", so they show the login straight away.
+      if (url.pathname === '/api/cloud/hello' && request.method === 'GET') return json(200, { cloud: true, ready: (await directoryOf(env).list(MAIN_CUSTOMER)).length > 0 });
+      if (url.pathname.startsWith('/api/cloud/') && request.method === 'POST') {
+        const origin = request.headers.get('origin');
+        if (origin && origin !== url.origin) return json(403, { error: 'This request did not come from Stockwell\'s own page.' });
+      }
+      if (url.pathname === '/api/cloud/login' && request.method === 'POST') return await cloudLogin(request, env);
+      if (url.pathname === '/api/cloud/logout' && request.method === 'POST') return await cloudLogout(request, env);
       // A customer's bill link names its company in the path.
       const billLink = /^\/api\/bill\/(\d{6})\//.exec(url.pathname);
       const asked = billLink ? billLink[1] : request.headers.get('x-stockwell-company') || url.searchParams.get('company');
