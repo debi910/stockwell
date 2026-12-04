@@ -30,7 +30,8 @@ async function setup(req: Request, env: CloudEnv): Promise<Response> {
   try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood. Please try again.' }); }
   if (typeof b.key !== 'string' || !sameSecret(b.key, env.SETUP_KEY)) return json(403, { error: 'Wrong setup key.' });
   const dir = directoryOf(env);
-  if ((await dir.list()).length) return json(409, { error: 'Stockwell is already set up. Make more companies from inside Stockwell (Alt+F3).' });
+  // Only the firm's own companies count: a company kept for the service's self-test does not.
+  if ((await dir.list(MAIN_CUSTOMER)).length) return json(409, { error: 'Stockwell is already set up. Make more companies from inside Stockwell (Alt+F3).' });
   const name = typeof b.company?.name === 'string' ? b.company.name.trim() : '';
   const owner = { name: typeof b.owner?.name === 'string' ? b.owner.name : '', password: typeof b.owner?.password === 'string' ? b.owner.password : '' };
   if (!name) return json(400, { error: 'Give the company a name.' });
@@ -240,7 +241,7 @@ export default {
       let id = asked;
       if (!id) {
         // Not chosen yet (a first visit): the first company, as the PC opens its first company folder.
-        id = (await directoryOf(env).list())[0]?.id ?? null;
+        id = (await directoryOf(env).list(MAIN_CUSTOMER))[0]?.id ?? null;
         if (!id) return json(404, { error: 'No company is set up yet.', code: 'no-company' });
       }
       if (!COMPANY_ID.test(id)) return json(404, { error: 'That company was not found.', code: 'no-company' });

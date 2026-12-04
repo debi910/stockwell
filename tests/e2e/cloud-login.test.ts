@@ -140,7 +140,14 @@ describe.runIf(onCloud)('Stockwell Cloud login', () => {
 describe.runIf(onCloud)('a new Stockwell Cloud', () => {
   let fresh: TestServer;
   let b: Browser;
-  beforeAll(async () => { fresh = await startServer({ name: 'cloud-setup', company: '', bare: true }); b = await chromium.launch(); }, 90_000);
+  beforeAll(async () => {
+    fresh = await startServer({ name: 'cloud-setup', company: '', bare: true });
+    // A company kept by the service for its own live checks must not count as the firm being set up.
+    const made = await fetch(fresh.base + '/api/admin/customers', { method: 'POST', headers: { ...JSON_HEADERS, authorization: `Bearer ${fresh.setupKey}` },
+      body: JSON.stringify({ id: 'selftest', name: 'Self-test', plan: 'test', status: 'active', company: { name: 'Live Test Company' }, owner: { name: 'Tester', password: 'tester-pass-1' } }) });
+    expect(made.status).toBe(200);
+    b = await chromium.launch();
+  }, 90_000);
   afterAll(async () => { await b?.close(); await fresh?.close(); });
 
   it('asks for the setup key, the firm and its Owner once, then opens on the login', async () => {
