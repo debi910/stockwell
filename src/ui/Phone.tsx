@@ -29,7 +29,7 @@ export function Phone() {
       const s = await api.get('/api/session');
       setSession(s);
       if (s.usersEnabled && !s.user) return;
-      if (s.user && s.user.role !== 'owner') { setD(null); return; }
+      if (s.user && s.user.role === 'operator') { setD(null); return; }
       setD(await api.get('/api/dashboard'));
       setAt(new Date());
     } catch (e: any) { setErr(e.message); }
@@ -54,7 +54,7 @@ export function Phone() {
     return <div className="phone">{picker}<LoginScreen onLogin={() => load()} /></div>;
   }
   if (session?.needsOwnerSetup) return <div className="phone"><p className="ph-note">Set up the Owner's login on the main PC first.</p></div>;
-  if (session?.user && session.user.role !== 'owner') return <div className="phone">{picker}<p className="ph-note">This page is for an Owner's login.</p></div>;
+  if (session?.user && session.user.role === 'operator') return <div className="phone">{picker}<p className="ph-note">This page is for an Owner's or Manager's login.</p></div>;
 
   return (
     <div className="phone">

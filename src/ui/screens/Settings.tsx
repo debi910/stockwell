@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, desktop, downloadFile, openExternal, saveTextFile, setToken, getToken, getCompany } from '../api';
 import { Row, Select, Text } from '../components/Field';
 import { confirmBox, promptBox } from '../components/Dialog';
-import { useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle } from '../nav';
+import { isRealOwner, ROLE_LABEL, useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle } from '../nav';
 import { formatINR, rupeesText, shortDate, paiseOf } from '../format';
 
 function useSave(save: () => void | Promise<void>) {
@@ -182,13 +182,22 @@ export function UsersScreen({ active }: { active: boolean }) {
             {users.map((u) => (
               <tr key={u.id}>
                 <td>{u.name}</td>
-                <td>{u.role === 'owner' ? 'Owner' : 'Billing operator'}</td>
+                <td>{ROLE_LABEL[u.role] ?? u.role}</td>
                 <td>{u.active ? <span className="tag good">Active</span> : <span className="tag bad">Disabled</span>}</td>
                 <td>{u.two_step ? <span className="tag good">On</span> : <span className="subtle">Off</span>}</td>
                 <td className="num">
+                  {/* A Manager looks after Billing operators (and their own password); Owners' and other Managers' logins are the Owner's. */}
+                  {(isRealOwner(nav) || u.role === 'operator' || u.id === nav.user?.id) && <>
                   <button className="btn small" onClick={() => resetPassword(u)}>Change password</button>{' '}
                   {!!u.two_step && <><button className="btn small" onClick={() => switchOffTwoStep(u)}>Switch off two-step</button>{' '}</>}
-                  <button className="btn small" onClick={() => update(u.id, { active: !u.active })}>{u.active ? 'Disable' : 'Enable'}</button>
+                  {u.id !== nav.user?.id && <button className="btn small" onClick={() => update(u.id, { active: !u.active })}>{u.active ? 'Disable' : 'Enable'}</button>}
+                  {isRealOwner(nav) && u.id !== nav.user?.id && (
+                    <select className="f small" aria-label={`Role of ${u.name}`} value={u.role} style={{ marginLeft: 6, width: 'auto' }}
+                      onChange={async (e) => { if (await confirmBox(`Make ${u.name} ${ROLE_LABEL[e.target.value]}? They are logged out and log in again with the new role.`)) update(u.id, { role: e.target.value }); }}>
+                      {Object.entries(ROLE_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                    </select>
+                  )}
+                  </>}
                 </td>
               </tr>
             ))}
@@ -201,13 +210,14 @@ export function UsersScreen({ active }: { active: boolean }) {
         {!first && (
           <Row label="Role">
             <Select name="Role" value={n.role} onChange={(v) => setN({ ...n, role: v })}
-              options={[{ value: 'operator', label: 'Billing operator' }, { value: 'owner', label: 'Owner' }]} />
+              options={isRealOwner(nav) ? [{ value: 'operator', label: 'Billing operator' }, { value: 'manager', label: 'Manager' }, { value: 'owner', label: 'Owner' }] : [{ value: 'operator', label: 'Billing operator' }]} />
           </Row>
         )}
         <Row label="Password"><PasswordField value={n.password} onChange={(v) => setN({ ...n, password: v })} /></Row>
         <ul className="steps">
-          <li><b>Owner</b> can do everything: alter or cancel any voucher, see profit, balance sheet and the edit log, change settings.</li>
-          <li><b>Billing operator</b> can make bills, receipts and payments, and create parties and items, but cannot delete, cancel, change entries from earlier days, or see profit reports.</li>
+          <li><b>Owner</b> can do everything, including making Owners and Managers.</li>
+          <li><b>Manager</b> sees and manages everything in the books (every voucher, report, setting, import and backup) and adds Billing operators, but cannot change an Owner's or another Manager's login.</li>
+          <li><b>Billing operator</b> does the day's work: sales, purchases, receipts, payments, notes and orders (today and the 3 days before), creates and alters parties and items, sets rates, marks cheques, and sees stock, outstandings, GST and sales reports. Cannot delete or cancel, enter older dates, change opening balances, or see profit, balance sheet, trial balance and the edit log.</li>
         </ul>
         <div className="actions"><button className="btn primary go" onClick={create}>Accept (Ctrl+A)</button></div>
       </div>
@@ -752,7 +762,7 @@ function CloudBackup() {
           </tbody>
         </table>
       )}
-      <PcCopyKeys />
+      {isRealOwner(nav) && <PcCopyKeys />}
       <CloudUsage />
       {last?.drill && <p className="hint">Last restore drill: {last.drill.ok ? `the copy from ${last.drill.place} came back whole (${last.drill.checked?.vouchers} vouchers, ${last.drill.checked?.ledgers} ledgers).` : last.drill.error}</p>}
     </div>

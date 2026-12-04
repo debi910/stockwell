@@ -1,46 +1,72 @@
 // What a Billing operator may not do. Checked on the server, so a changed screen cannot get around it.
 // Matched on the router's own route pattern (already decoded), never the raw address, so %-encoding cannot slip past.
 import type { Books } from '../books';
-import { todayISO } from '../../core/dates';
+import { addDays, todayISO } from '../../core/dates';
 
 /** Requests anyone may make without logging in. */
 export const OPEN_ROUTES = ['/api/meta', '/api/session', '/api/login', '/api/companies/list', '/api/bill/:company/:token'];
 
+/** How far back a Billing operator may enter or change vouchers: today and the 3 days before (late bills). */
+export const OPERATOR_BACK_DAYS = 3;
+const earliestForOperator = () => addDays(todayISO(), -OPERATOR_BACK_DAYS);
+const OPERATOR_DATES = `A Billing operator can enter and change vouchers from the last ${OPERATOR_BACK_DAYS} days only. Ask an Owner or Manager for an older date.`;
+
+/**
+ * A Billing operator does all the day's work (bills, receipts, payments, notes, orders, masters, rates, cheques,
+ * GST files, every report about parties and stock) but cannot delete, cancel, reach back more than a few days,
+ * see profit and the balance sheet, or change the company, users, imports and backups.
+ */
 export function operatorBlocked(m: string, route: string, params: Record<string, string>, books: Books): string | null {
   const id = Number(params?.id);
-  if (m === 'DELETE') return 'Only an Owner can delete.';
-  if (route.startsWith('/api/users')) return 'Only an Owner can manage users.';
-  if (m === 'PUT' && route === '/api/company') return 'Only an Owner can change company settings.';
-  if (m === 'PUT' && ['/api/ledgers/:id', '/api/items/:id', '/api/salesmen/:id', '/api/groups/:id', '/api/units/:id', '/api/stock-groups/:id'].includes(route)) return 'Only an Owner can alter masters. You can still create new ones.';
-  if (route === '/api/vouchers/:id/cancel') return 'Only an Owner can cancel a voucher.';
+  if (m === 'DELETE') return 'Only an Owner or Manager can delete.';
+  if (route.startsWith('/api/users')) return 'Only an Owner or Manager can manage users.';
+  if (m === 'PUT' && route === '/api/company') return 'Only an Owner or Manager can change company settings.';
+  if (route === '/api/vouchers/:id/cancel') return 'Only an Owner or Manager can cancel a voucher.';
   if (m === 'PUT' && (route === '/api/vouchers/:id' || route === '/api/vouchers/:id/ewb')) {
     const v = books.db.prepare(`SELECT date FROM vouchers WHERE id=?`).get(id) as { date: string } | undefined;
-    if (v && v.date !== todayISO()) return "A Billing operator can only change today's vouchers.";
+    if (v && v.date < earliestForOperator()) return OPERATOR_DATES;
   }
-  if (['/api/reports/profit-loss', '/api/reports/balance-sheet', '/api/reports/trial-balance'].includes(route)) return 'Only an Owner can see this report.';
-  if (route === '/api/audit') return 'Only an Owner can see the edit log.';
-  if (route === '/api/dashboard' || route === '/api/usage') return 'Only an Owner can see this.';
-  if (route.startsWith('/api/import/') || route.startsWith('/api/tally/') || route.startsWith('/api/export/')) return 'Only an Owner can import or export data.';
-  if (m !== 'GET' && route.startsWith('/api/companies')) return 'Only an Owner can create a company.';
-  if (route === '/api/companies/moving') return 'Only an Owner can see this.';
-  if (route.startsWith('/api/backup') || route.startsWith('/api/cloud-copy')) return 'Only an Owner can make or take a backup.';
-  if (route === '/api/items/gst-rate' || route === '/api/items/:id/prices' || (m !== 'GET' && route.startsWith('/api/godowns'))) return 'Only an Owner can change rates and godowns.';
-  if (route === '/api/vouchers/:id/bounce' || route === '/api/vouchers/:id/bank-date') return 'Only an Owner can mark cheques and bank dates.';
-  if (['/api/reports/tds', '/api/reports/brs/:ledgerId', '/api/gst/gstr2b'].includes(route)) return 'Only an Owner can see this report.';
+  if (['/api/reports/profit-loss', '/api/reports/balance-sheet', '/api/reports/trial-balance'].includes(route)) return 'Only an Owner or Manager can see this report.';
+  if (route === '/api/audit') return 'Only an Owner or Manager can see the edit log.';
+  if (route === '/api/dashboard' || route === '/api/usage') return 'Only an Owner or Manager can see this.';
+  if (route.startsWith('/api/import/') || route.startsWith('/api/tally/') || route.startsWith('/api/export/')) return 'Only an Owner or Manager can import or export data.';
+  if (m !== 'GET' && route.startsWith('/api/companies')) return 'Only an Owner or Manager can create a company.';
+  if (route === '/api/companies/moving') return 'Only an Owner or Manager can see this.';
+  if (route.startsWith('/api/backup') || route.startsWith('/api/cloud-copy')) return 'Only an Owner or Manager can make or take a backup.';
+  // A GST rate change applies to every bill from its date: the books' tax, so not a day's work.
+  if (route === '/api/items/gst-rate') return 'Only an Owner or Manager can change GST rates.';
+  return null;
+}
+
+/** What a Manager may not do: Owners' and Managers' logins, and the keys that copy every company's books. */
+export function managerBlocked(m: string, route: string, params: Record<string, string>, books: Books, self?: number): string | null {
+  if (route.startsWith('/api/cloud-copy-keys')) return 'Only an Owner can make or remove copy keys.';
+  if (m !== 'GET' && route === '/api/users/:id') {
+    const target = books.db.prepare(`SELECT role, manager FROM users WHERE id=?`).get(Number(params?.id)) as { role: string; manager: number } | undefined;
+    if (target && (target.role === 'owner' || (target.manager === 1 && Number(params?.id) !== self))) return "Only an Owner can change an Owner's or another Manager's login.";
+  }
   return null;
 }
 
 /** Checks that need the request's body. */
-export function operatorBodyBlocked(m: string, route: string, body: unknown): string | null {
+export function operatorBodyBlocked(m: string, route: string, body: unknown, params?: Record<string, string>, books?: Books): string | null {
+  // Masters may be altered, but not their opening balances or opening stock: those change every year's books.
+  if (m === 'PUT' && books && (route === '/api/ledgers/:id' || route === '/api/items/:id')) {
+    const table = route === '/api/ledgers/:id' ? 'ledgers' : 'items';
+    const fields = table === 'ledgers' ? ['opening'] : ['opening_qty', 'opening_value', 'opening_date'];
+    const before = books.db.prepare(`SELECT ${fields.join(', ')} FROM ${table} WHERE id=?`).get(Number(params?.id)) as Record<string, unknown> | undefined;
+    const b = (body ?? {}) as Record<string, unknown>;
+    if (before && fields.some((f) => f in b && String(b[f] ?? '') !== String(before[f] ?? ''))) return 'Only an Owner or Manager can change opening balances or opening stock.';
+  }
   if (m === 'PUT' && route === '/api/vouchers/:id') {
     const d = (body as { date?: string } | null)?.date;
-    if (d !== todayISO()) return "A Billing operator can only keep a voucher on today's date.";
+    if (typeof d !== 'string' || d < earliestForOperator() || d > todayISO()) return OPERATOR_DATES;
   }
   if (m === 'POST' && route === '/api/vouchers') {
     const b = (body ?? {}) as { date?: string; type?: string };
-    // Back-dated entries and stock counts change closed days or stock value: the owner does those.
-    if (b.date !== todayISO()) return "A Billing operator can only make vouchers on today's date. Ask the owner for an older date.";
-    if (b.type === 'physical_stock') return 'Only an Owner can post a stock count (Physical Stock).';
+    // Older entries change closed days, and stock counts change stock value: an Owner or Manager does those.
+    if (typeof b.date !== 'string' || b.date < earliestForOperator() || b.date > todayISO()) return OPERATOR_DATES;
+    if (b.type === 'physical_stock') return 'Only an Owner or Manager can post a stock count (Physical Stock).';
   }
   return null;
 }

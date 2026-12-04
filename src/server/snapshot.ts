@@ -313,12 +313,12 @@ export function fingerprint(db: SqlDb): Record<string, number> {
 }
 
 /** A login row as copied between companies (same name, password and two-step). */
-export interface UserCopy { name: string; role: string; salt: string; hash: string; active: number; totp_secret?: string; totp_step?: number; recovery?: string }
-export const USER_COPY_COLUMNS = 'name, role, salt, hash, active, totp_secret, totp_step, recovery';
+export interface UserCopy { name: string; role: string; salt: string; hash: string; active: number; totp_secret?: string; totp_step?: number; recovery?: string; manager?: number }
+export const USER_COPY_COLUMNS = 'name, role, salt, hash, active, totp_secret, totp_step, recovery, manager';
 
 export function copyUsers(db: SqlDb, users: UserCopy[]) {
-  const ins = db.prepare(`INSERT INTO users (${USER_COPY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const u of users) ins.run(u.name, u.role, u.salt, u.hash, u.active, u.totp_secret ?? '', u.totp_step ?? 0, u.recovery ?? '[]');
+  const ins = db.prepare(`INSERT INTO users (${USER_COPY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  for (const u of users) ins.run(u.name, u.role, u.salt, u.hash, u.active, u.totp_secret ?? '', u.totp_step ?? 0, u.recovery ?? '[]', u.manager ?? 0);
 }
 
 /**
@@ -343,7 +343,7 @@ export function finishBringIn(db: SqlDb, o: { name: string; importer?: UserCopy 
   const n = (db.prepare(`SELECT COUNT(*) AS n FROM users`).get() as { n: number }).n;
   if (!n && o.usersFrom?.length) copyUsers(db, o.usersFrom);
   else if (o.importer && !db.prepare(`SELECT 1 FROM users WHERE name=?`).get(o.importer.name)) {
-    copyUsers(db, [{ ...o.importer, role: 'owner', active: 1 }]);
+    copyUsers(db, [{ ...o.importer, role: 'owner', active: 1, manager: 0 }]);
     added = true;
   }
   return { name: o.name, addedLogin: added };

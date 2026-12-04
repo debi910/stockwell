@@ -46,7 +46,7 @@ describe('users and passwords', () => {
     expect(old.status).toBe(200);
 
     expect((await as(op, 'POST', `/api/vouchers/${sale.body.id}/cancel`)).status).toBe(403);
-    expect((await as(op, 'PUT', `/api/vouchers/${old.body.id}`, { type: 'receipt', date: '2026-10-01', lines: [] })).body.error).toMatch(/today/);
+    expect((await as(op, 'PUT', `/api/vouchers/${old.body.id}`, { type: 'receipt', date: '2026-10-01', lines: [] })).body.error).toMatch(/last 3 days/);
     expect((await as(op, 'GET', '/api/reports/profit-loss')).status).toBe(403);
     expect((await as(op, 'GET', '/api/reports/balance-sheet')).status).toBe(403);
     expect((await as(op, 'DELETE', `/api/ledgers/${m.ramesh.id}`)).status).toBe(403);

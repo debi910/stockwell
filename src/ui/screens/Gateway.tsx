@@ -10,7 +10,7 @@ function useOwnerOnly() {
   const nav = useNav();
   const owner = isOwner(nav);
   return (entries: MenuEntry[]): MenuEntry[] => owner ? entries
-    : entries.flatMap((e) => ('label' in e && e.hot ? [{ ...e, hidden: true, run: () => nav.toast(`${e.label} is for the Owner only.`, true) }] : []));
+    : entries.flatMap((e) => ('label' in e && e.hot ? [{ ...e, hidden: true, run: () => nav.toast(`${e.label} is for the Owner or Manager only.`, true) }] : []));
 }
 
 export function Gateway({ active }: { active: boolean }) {
@@ -78,7 +78,7 @@ export function Gateway({ active }: { active: boolean }) {
         entries={[
           { section: 'Masters' },
           { label: 'Create', run: go('create-menu') },
-          ...ownerOnly([{ label: 'Alter', hot: 'A', run: go('alter-menu') }]),
+          { label: 'Alter', hot: 'A', run: go('alter-menu') },
           { label: 'Chart of Accounts', hot: 'H', run: go('master-list', { kind: 'ledger', mode: 'view' }) },
           { section: 'Transactions' },
           { label: 'Vouchers', hot: 'V', run: go('voucher', { type: 'sales' }) },
@@ -164,7 +164,7 @@ export function ReportsMenu() {
         { label: 'Purchase Register', hot: 'U', run: go('register', { type: 'purchase' }) },
         { label: 'Sales Analysis (Salesman / Area / Item / Month)', hot: 'Y', run: go('sales-analysis') },
         { label: 'Post-dated Cheques', hot: 'Q', run: go('pdc') },
-        ...ownerOnly([{ label: 'Bank Reconciliation', hot: 'K', run: go('bank-reco') }]),
+        { label: 'Bank Reconciliation', hot: 'K', run: go('bank-reco') },
         { section: 'Inventory' },
         { label: 'Stock Summary', hot: 'S', run: go('stock-summary') },
         { label: 'Godown Summary', hot: 'W', run: go('godown-stock') },
@@ -173,7 +173,7 @@ export function ReportsMenu() {
         { label: 'Orders and Notes Pending', hot: 'O', run: go('pending-orders', { kind: 'sales' }) },
         { section: 'Statutory' },
         { label: 'GST Returns & e-Way Bills', hot: 'G', run: go('gst') },
-        ...ownerOnly([{ label: 'GSTR-2B Reconciliation', hot: '2', run: go('gstr2b') }, { label: 'Tax Deducted (TDS) Register', hot: 'X', run: go('tds') }]),
+        { label: 'GSTR-2B Reconciliation', hot: '2', run: go('gstr2b') }, { label: 'Tax Deducted (TDS) Register', hot: 'X', run: go('tds') },
         ...ownerOnly([{ label: 'Edit Log (Audit trail)', hot: 'A', run: go('audit') }]),
       ]} />
     </div>

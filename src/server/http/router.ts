@@ -7,7 +7,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Hono, type Context } from 'hono';
 import { Books, BooksError, currentUser, isoDate } from '../books';
 import type { User, Users } from '../users';
-import { operatorBlocked, operatorBodyBlocked, OPEN_ROUTES } from './rules';
+import { managerBlocked, operatorBlocked, operatorBodyBlocked, OPEN_ROUTES } from './rules';
 
 /** The company a request works in. */
 export interface Site {
@@ -19,7 +19,7 @@ export interface Site {
 /** The company of the request being answered. */
 export const siteContext = new AsyncLocalStorage<Site>();
 
-export type CurrentUser = { id: number; name: string; role: 'owner' | 'operator' } | null;
+export type CurrentUser = { id: number; name: string; role: 'owner' | 'manager' | 'operator' } | null;
 
 /** What differs between the main PC and Cloudflare. */
 export interface Host {
@@ -221,12 +221,21 @@ export class Router {
             const why = operatorBlocked(c.req.method, d.path, params, site.books);
             if (why) return json(403, { error: why });
           }
+          if (user.role === 'manager') {
+            const why = managerBlocked(c.req.method, d.path, params, site.books, user.id);
+            if (why) return json(403, { error: why });
+          }
         }
       }
       const body = await readBody(c, d.opts.bodyLimit ?? DEFAULT_BODY_LIMIT);
       checkAddress(query, params);
+      if (user?.role === 'manager' && (d.path === '/api/users' || d.path === '/api/users/:id') && c.req.method !== 'GET') {
+        // A Manager looks after Billing operators' logins only: never makes or promotes an Owner or a Manager.
+        const r = (body as { role?: unknown } | null)?.role;
+        if (r !== undefined && r !== 'operator') return json(403, { error: 'Only an Owner can make an Owner or a Manager.' });
+      }
       if (user?.role === 'operator') {
-        const why = operatorBodyBlocked(c.req.method, d.path, body);
+        const why = operatorBodyBlocked(c.req.method, d.path, body, params, site?.books);
         if (why) return json(403, { error: why });
       }
 

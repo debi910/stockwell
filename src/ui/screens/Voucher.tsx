@@ -676,7 +676,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
       else setAcc((ls) => cut(ls, () => blankAcc(journal ? 'Dr' : 'Cr')));
       return true;
     }
-    if ((k === 'Alt+X' || k === 'Alt+D') && id && !owner) { nav.toast('Only an Owner can cancel or delete a voucher.', true); return true; }
+    if ((k === 'Alt+X' || k === 'Alt+D') && id && !owner) { nav.toast('Only an Owner or Manager can cancel or delete a voucher.', true); return true; }
     if (k === 'Alt+X' && id) { cancelVoucher(); return true; }
     if (k === 'Alt+D' && id) { deleteVoucher(); return true; }
     if (k === 'Alt+2' && (id ?? last?.id)) { nav.push({ name: 'voucher', props: { type, copyFrom: id ?? last.id } }); return true; }
@@ -700,7 +700,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
     { key: 'Ctrl+R', label: 'Last narration', run: () => retrieveNarration(false) },
     { key: 'F12', label: 'Configure', run: () => setShowConfig(true) },
     ...(id && owner ? [{ key: 'Alt+X', label: 'Cancel voucher', run: cancelVoucher }, { key: 'Alt+D', label: 'Delete', run: deleteVoucher }] : []),
-    ...(id && type === 'receipt' && owner && !loadedVoucher?.bounced_by ? [{ key: 'Alt+B', label: 'Cheque bounced', run: bounce }] : []),
+    ...(id && type === 'receipt' && !loadedVoucher?.bounced_by ? [{ key: 'Alt+B', label: 'Cheque bounced', run: bounce }] : []),
     { key: 'PageUp', label: 'Previous voucher', run: () => neighbour('prev'), hidden: true },
     { key: 'PageDown', label: 'Next voucher', run: () => neighbour('next'), hidden: true },
     { key: 'Alt+I', label: 'Insert line', hidden: true },
@@ -724,8 +724,8 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
     name: 'ledger-form',
     props: { name: typed, groupHint: SELL.includes(type) ? 'Sundry Debtors' : 'Sundry Creditors', onSaved: (l: any) => { reloadMasters(); setPartyId(l.id); } },
   });
-  const alterLedger = (lid: number) => (!owner ? nav.toast('Only an Owner can alter masters.', true) : nav.push({ name: 'ledger-form', props: { id: lid, onSaved: () => reloadMasters() } }));
-  const alterItem = (iid: number) => (!owner ? nav.toast('Only an Owner can alter masters.', true) : nav.push({ name: 'item-form', props: { id: iid, onSaved: () => reloadMasters() } }));
+  const alterLedger = (lid: number) => (nav.push({ name: 'ledger-form', props: { id: lid, onSaved: () => reloadMasters() } }));
+  const alterItem = (iid: number) => (nav.push({ name: 'item-form', props: { id: iid, onSaved: () => reloadMasters() } }));
   const createItem = (key: number) => (typed: string) => nav.push({ name: 'item-form', props: { name: typed, onSaved: async (it: any) => { await reloadMasters(); setLine(key, { itemId: it.id, rate: rupeesText(defaultRate(it)) }); } } });
   const showEway = type === 'sales' && totals.total > company.ewb_threshold;
   const partyLabel = SELL.includes(type) ? 'Party A/c name' : 'Supplier A/c name';

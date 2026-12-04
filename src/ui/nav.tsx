@@ -23,7 +23,7 @@ export interface Nav {
   home(): void;
   toast(message: string, error?: boolean): void;
   /** Logged-in user, or null when logins are off (then everyone acts as Owner). */
-  user: { id: number; name: string; role: 'owner' | 'operator' } | null;
+  user: { id: number; name: string; role: 'owner' | 'manager' | 'operator' } | null;
   company: any;
   meta: any;
   refreshCompany(): Promise<void>;
@@ -89,7 +89,11 @@ export function keyName(e: KeyboardEvent): string {
 }
 
 /** True when the person may see owner-only things (profit, edit log, settings). */
-export const isOwner = (nav: Nav) => !nav.user || nav.user.role === 'owner';
+/** An Owner or a Manager: everything in the books (a Manager just cannot manage Owners' and Managers' logins). */
+export const isOwner = (nav: Nav) => !nav.user || nav.user.role !== 'operator';
+/** Only an Owner. */
+export const isRealOwner = (nav: Nav) => !nav.user || nav.user.role === 'owner';
+export const ROLE_LABEL: Record<string, string> = { owner: 'Owner', manager: 'Manager', operator: 'Billing operator' };
 
 /** Goes up whenever anyone, on any PC, changes the books. Put it in a report's fetch deps so an open
  *  report refreshes by itself instead of showing figures from when it was opened. */

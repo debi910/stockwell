@@ -7,7 +7,7 @@ import { formatINR } from '../core/money';
 import type { Nature } from '../core/groups';
 
 /** Who is making the current request, so the edit log can name them. */
-export const currentUser = new AsyncLocalStorage<{ id: number; name: string; role: 'owner' | 'operator' } | null>();
+export const currentUser = new AsyncLocalStorage<{ id: number; name: string; role: 'owner' | 'manager' | 'operator' } | null>();
 
 export class BooksError extends Error {
   status = 400;
@@ -1554,7 +1554,7 @@ export class Books {
       // Credit control: a sale that takes the party past its credit limit, or to a party with overdue bills, needs the owner.
       if (type === 'sales' && !optional && (party.credit_limit > 0 || party.block_overdue)) {
         const user = currentUser.getStore();
-        const mayOverride = !user || user.role === 'owner';
+        const mayOverride = !user || user.role !== 'operator';
         if (!(input.overrideCredit && mayOverride)) {
           const bal = (this.db.prepare(`SELECT COALESCE(SUM(e.amount),0) s FROM entries e JOIN vouchers v ON v.id=e.voucher_id
             WHERE e.ledger_id=? AND v.cancelled=0 AND v.optional=0 AND v.id<>?`).get(party.id, excludeId) as { s: number }).s + party.opening;

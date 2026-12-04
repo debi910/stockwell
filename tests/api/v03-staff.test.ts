@@ -190,14 +190,14 @@ describe('salesmen', () => {
     await expect(q('by=salesman&itemId=abc')).rejects.toThrow(/not found/);
   });
 
-  it('lets an operator add a salesman but not alter one', async () => {
+  it('lets an operator add and alter a salesman, but not delete one', async () => {
     await ctx.call('POST', '/api/users', { name: 'Papa', role: 'owner', password: 'secret1' });
     const owner = (await ctx.call('POST', '/api/login', { name: 'Papa', password: 'secret1' })).token;
     const as = (t: string, method: string, url: string, payload?: unknown) => ctx.app.inject({ method: method as never, url, payload: payload as never, headers: { 'x-stockwell-token': t } });
     await as(owner, 'POST', '/api/users', { name: 'Mitu', role: 'operator', password: 'bill1234' });
     const op = JSON.parse((await as(owner, 'POST', '/api/login', { name: 'Mitu', password: 'bill1234' })).body).token;
     expect((await as(op, 'POST', '/api/salesmen', { name: 'Biju' })).statusCode).toBe(200);
-    expect((await as(op, 'PUT', `/api/salesmen/${rinku.id}`, { name: 'X' })).statusCode).toBe(403);
+    expect((await as(op, 'PUT', `/api/salesmen/${rinku.id}`, { name: 'Rinku Das' })).statusCode).toBe(200);
     expect((await as(op, 'DELETE', `/api/salesmen/${rinku.id}`)).statusCode).toBe(403);
   });
 });

@@ -220,7 +220,7 @@ let screenSeq = 0;
 function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: boolean; onLogout?: () => void; openCompany: (id: string | null) => void }) {
   // In Stockwell Cloud an Owner starts on the Sales Overview (Esc: the Gateway); everyone else on the Gateway.
   // (A computer can be set to open on the Gateway instead: localStorage "stockwell-owner-start" = "gateway".)
-  const [stack, setStack] = useState<Screen[]>(() => (isCloud() && user?.role === 'owner' && ownerStart() !== 'gateway' ? [{ name: 'gateway' }, { name: 'dashboard', uid: ++screenSeq }] : [{ name: 'gateway' }]));
+  const [stack, setStack] = useState<Screen[]>(() => (isCloud() && (user?.role === 'owner' || user?.role === 'manager') && ownerStart() !== 'gateway' ? [{ name: 'gateway' }, { name: 'dashboard', uid: ++screenSeq }] : [{ name: 'gateway' }]));
   const stackRef = useRef(stack);
   stackRef.current = stack;
   const [company, setCompany] = useState<any>(null);
@@ -357,7 +357,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
 
   const globalKeys: KeyAction[] = [
     { key: 'F2', label: 'Date', run: () => setAskDate(true) },
-    { key: 'F3', label: 'Company', hidden: !!user && user.role !== 'owner', run: () => (user && user.role !== 'owner' ? toast.error('Only an Owner can change company settings.', { id: 'owner-only-f3' }) : navRef.current.push({ name: 'company' })) },
+    { key: 'F3', label: 'Company', hidden: !!user && user.role === 'operator', run: () => (user && user.role === 'operator' ? toast.error('Only an Owner or Manager can change company settings.', { id: 'owner-only-f3' }) : navRef.current.push({ name: 'company' })) },
     { key: 'F4', label: 'Contra', run: () => openVoucher('contra') },
     { key: 'F5', label: 'Payment', run: () => openVoucher('payment') },
     { key: 'F6', label: 'Receipt', run: () => openVoucher('receipt') },
@@ -367,7 +367,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
     { key: 'F10', label: 'Other Vouchers', run: () => navRef.current.push({ name: 'voucher-types' }) },
     // TallyPrime's other voucher keys work everywhere but are not listed, as in Tally's button bar.
     ...Object.entries(TYPE_KEYS).filter(([k]) => !/^F\d$/.test(k)).map(([key, type]) => ({ key, label: VOUCHER_LABEL[type], run: () => openVoucher(type), hidden: true })),
-    { key: 'F11', label: 'Features', hidden: !!user && user.role !== 'owner', run: () => (user && user.role !== 'owner' ? toast.error('Only an Owner can change company features.', { id: 'owner-only-f11' }) : navRef.current.push({ name: 'features' })) },
+    { key: 'F11', label: 'Features', hidden: !!user && user.role === 'operator', run: () => (user && user.role === 'operator' ? toast.error('Only an Owner or Manager can change company features.', { id: 'owner-only-f11' }) : navRef.current.push({ name: 'features' })) },
     { key: 'Ctrl+E', label: 'Export', hidden: true, run: () => exportVisibleTable(titles[stack.length - 1] ?? screenTitle(stack[stack.length - 1])) },
     { key: 'Ctrl+N', label: 'Calculator', hidden: true, run: () => setCalc(true) },
     { key: 'Alt+F3', label: 'Select Company', hidden: true, run: () => navRef.current.push({ name: 'companies' }) },
@@ -422,7 +422,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
           <div className="brand"><img src="./logo.svg" alt="" />Stockwell</div>
           <button className="company linkish" title="Select another company (Alt+F3)" onClick={() => navRef.current.push({ name: 'companies' })}>{company.name || 'Company'}</button>
           <div className="date">Date: {shortDate(workDate)} · FY {financialYear(workDate).label}</div>
-          {user && <div className="user" title={user.role === 'owner' ? 'Owner' : 'Billing operator'}>{user.name}</div>}
+          {user && <div className="user" title={user.role === 'owner' ? 'Owner' : user.role === 'manager' ? 'Manager' : 'Billing operator'}>{user.name}</div>}
         </header>
         <div className="print-head" aria-hidden="true" data-text={`${company.name} · ${titles[top] ?? screenTitle(stack[top])} · printed ${shortDate(todayISO())}`} />
         <div className="titlebar">
