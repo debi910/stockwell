@@ -313,6 +313,24 @@ describe.runIf(onCloud)('Stockwell Cloud', () => {
     expect((await as('/api/ledgers')).body.map((l: any) => l.name)).toEqual(expect.arrayContaining(['Before End', 'After Renewal']));
   });
 
+  it('counts each company\'s requests and storage for the Owner', async () => {
+    const owner = await loginCookie(CLOUD_OWNER.name, CLOUD_OWNER.password);
+    for (let i = 0; i < 5; i++) await raw('/api/ledgers', { cookie: owner });
+    const u = await raw('/api/usage', { cookie: owner });
+    expect(u.status).toBe(200);
+    const mainIds = (await raw('/api/companies/list')).body.companies.map((c: any) => c.id);
+    expect(u.body.companies.map((c: any) => c.id)).toEqual(mainIds);
+    const here = u.body.companies.find((c: any) => c.id === '100000');
+    expect(here.today).toBeGreaterThanOrEqual(5);
+    expect(here.bytes).toBeGreaterThan(100_000);
+    expect(here.days).toEqual([{ day: todayISO(), requests: here.today }]);
+    expect(u.body.free).toEqual({ requestsPerDay: 100000, bytes: 5 * 1024 ** 3 });
+    // Acme's companies are not in the own firm's meter.
+    expect(u.body.companies.some((c: any) => c.name.startsWith('Acme'))).toBe(false);
+    const op = await loginCookie('Billing', 'bill-pass-1');
+    expect((await raw('/api/usage', { cookie: op })).status).toBe(403);
+  });
+
   it('keeps logins and lockouts when Cloudflare puts the company to sleep and wakes it', async () => {
     const owner = await loginCookie(CLOUD_OWNER.name, CLOUD_OWNER.password);
     for (let i = 0; i < 5; i++) await raw('/api/login', { body: { name: 'Billing', password: 'wrong-one' } });

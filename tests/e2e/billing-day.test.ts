@@ -336,4 +336,21 @@ describe('a billing day', () => {
     await page.keyboard.press('Escape');
     await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
   });
+
+  it('shows the Owner the day on a phone at /m', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${base}/m`);
+    const today = page.getByRole('region', { name: 'Today' });
+    await today.waitFor();
+    const d = await page.evaluate(async () => (await fetch('/api/dashboard', { headers: { ...(sessionStorage.getItem('stockwell-token') ? { 'x-stockwell-token': sessionStorage.getItem('stockwell-token')! } : {}), 'x-stockwell-company': localStorage.getItem('stockwell-company') ?? '' } })).json());
+    expect(d.today.sales.n).toBeGreaterThan(0);
+    expect(await today.innerText()).toContain(`${d.today.sales.n} bill`);
+    for (const name of ['This month', 'Cash and bank', 'Customers owe', 'Stock', 'Backup']) await page.getByRole('region', { name }).waitFor();
+    // It fits the phone: nothing sticks out sideways.
+    expect(await page.evaluate(() => document.querySelector('.phone')!.scrollWidth <= window.innerWidth)).toBe(true);
+    await snap('11-phone');
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.goto(base);
+    await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
+  });
 });

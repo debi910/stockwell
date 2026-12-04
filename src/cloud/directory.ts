@@ -36,6 +36,7 @@ const CUSTOMER_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
 const realDate = (d: string) => { const t = new Date(`${d}T00:00:00Z`); return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === d; };
 const fail = (msg: string): never => { throw new Error(msg); };
+const sha256 = async (t: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 const todayIST = todayISO;
 
 export function licenceOf(c: Customer, today = todayIST()): Licence {
@@ -59,6 +60,10 @@ export class Directory extends DurableObject<CloudEnv> {
     add('max_companies', 'INTEGER DEFAULT NULL');
     add('max_users', 'INTEGER DEFAULT NULL');
     add('valid_until', "TEXT NOT NULL DEFAULT ''");
+    // Keys that let an office PC fetch copies of a customer's books (hash only; the key is shown once).
+    sql.exec(`CREATE TABLE IF NOT EXISTS copy_keys (
+        id INTEGER PRIMARY KEY, customer TEXT NOT NULL REFERENCES customers(id), label TEXT NOT NULL,
+        hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used TEXT NOT NULL DEFAULT '')`);
   }
 
   private get sql() { return this.ctx.storage.sql; }
@@ -130,6 +135,36 @@ export class Directory extends DurableObject<CloudEnv> {
 
   rename(id: string, name: string) {
     this.sql.exec(`UPDATE companies SET name=? WHERE id=?`, name, id);
+  }
+
+  // ----- keys for the office PC's copies -----
+
+  async addCopyKey(customer: string, label: string): Promise<{ id: number; key: string }> {
+    const name = (typeof label === 'string' ? label.trim() : '').slice(0, 60) || 'Office PC';
+    if ((this.sql.exec(`SELECT COUNT(*) AS n FROM copy_keys WHERE customer=?`, customer).one() as { n: number }).n >= 10) fail('There are already 10 PC copy keys. Remove one first.');
+    const key = `swc_${[...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+    this.sql.exec(`INSERT INTO copy_keys (customer, label, hash, created_at) VALUES (?, ?, ?, ?)`, customer, name, await sha256(key), new Date().toISOString());
+    const id = (this.sql.exec(`SELECT last_insert_rowid() AS id`).one() as { id: number }).id;
+    return { id, key };
+  }
+
+  copyKeys(customer: string): { id: number; label: string; created_at: string; last_used: string }[] {
+    return this.sql.exec(`SELECT id, label, created_at, last_used FROM copy_keys WHERE customer=? ORDER BY id`, customer).toArray() as never;
+  }
+
+  removeCopyKey(customer: string, id: number) {
+    this.sql.exec(`DELETE FROM copy_keys WHERE customer=? AND id=?`, customer, id);
+  }
+
+  /** The customer a PC copy key belongs to (and notes its use), or null. A paused customer gets nothing. */
+  async copyKeyCustomer(key: string): Promise<string | null> {
+    if (typeof key !== 'string' || !/^swc_[0-9a-f]{48}$/.test(key)) return null;
+    const r = this.sql.exec(`SELECT id, customer FROM copy_keys WHERE hash=?`, await sha256(key)).toArray()[0];
+    if (!r) return null;
+    const c = this.customerRow(String(r.customer));
+    if (!c || licenceOf(c).state === 'paused') return null;
+    this.sql.exec(`UPDATE copy_keys SET last_used=? WHERE id=?`, new Date().toISOString(), r.id);
+    return String(r.customer);
   }
 
   // ----- the service's own controls (behind the service key; see worker.ts) -----

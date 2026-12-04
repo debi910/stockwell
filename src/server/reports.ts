@@ -219,7 +219,7 @@ export function dayBook(books: Books, from: string, to: string, salesman?: strin
 }
 
 // ---------- alerts ----------
-export function alerts(books: Books, asOf = todayISO()) {
+export function alerts(books: Books, asOf = todayISO(), host: 'pc' | 'cloud' = 'pc') {
   const company = books.company();
   const pending = books.pendingBills({ asOf });
   const overdue = pending.filter((b) => b.pending > 0 && b.overdue_days > 0)
@@ -282,10 +282,13 @@ export function alerts(books: Books, asOf = todayISO()) {
 
   // Backup health, so a pen drive left out or a stopped Google Drive is noticed on the Gateway, not on the day the copy is needed.
   const hoursSince = (iso: string) => (iso ? (Date.now() - new Date(iso).getTime()) / 3600_000 : Infinity);
-  const backup = {
-    last: company.last_backup, lastCloud: company.last_cloud_backup, cloudSet: !!company.cloud_backup_dir, error: company.backup_error,
-    stale: hoursSince(company.last_backup) > 48 || (!!company.cloud_backup_dir && hoursSince(company.last_cloud_backup) > 48),
-  };
+  // In the cloud there is no local copy: only the nightly backup counts.
+  const backup = host === 'cloud'
+    ? { last: company.last_cloud_backup, lastCloud: company.last_cloud_backup, cloudSet: true, error: company.backup_error, stale: hoursSince(company.last_cloud_backup) > 48 }
+    : {
+      last: company.last_backup, lastCloud: company.last_cloud_backup, cloudSet: !!company.cloud_backup_dir, error: company.backup_error,
+      stale: hoursSince(company.last_backup) > 48 || (!!company.cloud_backup_dir && hoursSince(company.last_cloud_backup) > 48),
+    };
   return {
     asOf,
     backup,
@@ -518,4 +521,49 @@ export function tdsRegister(books: Books, from: string, to: string) {
     });
   }
   return ledgers.map((l) => ({ ...l, tds: tds.get(l.id) ?? 0 }));
+}
+
+/** Every group under (and including) the named builtin groups. */
+function groupsUnder(books: Books, names: string[]): Set<number> {
+  const all = books.db.prepare(`SELECT id, name, parent_id FROM groups`).all() as { id: number; name: string; parent_id: number | null }[];
+  const out = new Set(all.filter((g) => names.includes(g.name)).map((g) => g.id));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const g of all) if (g.parent_id !== null && out.has(g.parent_id) && !out.has(g.id)) { out.add(g.id); grew = true; }
+  }
+  return out;
+}
+
+/**
+ * The Owner's day at a glance (the phone page): today's and this month's business, money in hand and in the bank,
+ * what customers owe and how much is late, stock to reorder, and whether the books are backed up.
+ */
+export function dashboard(books: Books, asOf = todayISO(), host: 'pc' | 'cloud' = 'pc') {
+  const month = asOf.slice(0, 8) + '01';
+  const sum = (types: string[], from: string) => books.db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amount FROM vouchers
+      WHERE type IN (${types.map(() => '?').join(',')}) AND cancelled=0 AND optional=0 AND date>=? AND date<=?`).get(...types, from, asOf) as { n: number; amount: number };
+  // Money received or paid today: the cash and bank side of receipts and payments.
+  const cashBank = groupsUnder(books, ['Cash-in-Hand', 'Bank Accounts', 'Bank OD A/c']);
+  const debtors = groupsUnder(books, ['Sundry Debtors']);
+  const all = ledgerBalances(books, asOf);
+  const balances = all.filter((b) => cashBank.has(b.group_id));
+  // What customers owe: the debtors' balances (a payment not yet set against a bill still lowers it).
+  const owed = all.filter((b) => debtors.has(b.group_id)).reduce((t, b) => t + b.balance, 0);
+  const a = alerts(books, asOf, host);
+  const byParty = new Map<string, { name: string; phone: string; overdue: number; days: number }>();
+  for (const b of a.overdue) {
+    const x = byParty.get(b.ledger_name) ?? { name: b.ledger_name, phone: (b as { phone?: string }).phone ?? '', overdue: 0, days: 0 };
+    x.overdue += b.pending; x.days = Math.max(x.days, b.overdue_days);
+    byParty.set(b.ledger_name, x);
+  }
+  return {
+    asOf,
+    company: books.company().name,
+    today: { sales: sum(['sales'], asOf), receipts: sum(['receipt'], asOf), payments: sum(['payment'], asOf), purchases: sum(['purchase'], asOf) },
+    month: { sales: sum(['sales'], month), receipts: sum(['receipt'], month), purchases: sum(['purchase'], month) },
+    money: { total: balances.reduce((t, b) => t + b.balance, 0), accounts: balances.filter((b) => b.balance !== 0).map((b) => ({ name: b.name, balance: b.balance })) },
+    receivable: { total: owed, overdue: a.overdueTotal, parties: [...byParty.values()].sort((x, y) => y.overdue - x.overdue).slice(0, 8) },
+    stock: { low: a.lowStock.length, lowItems: a.lowStock.slice(0, 8).map((x) => ({ name: x.name, qty: x.closing_qty, reorder: x.reorder_level })), expiring: a.expiringBatches.length },
+    backup: a.backup,
+  };
 }

@@ -324,7 +324,8 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
     return bills.filter((b) => sideOf(b.ledger_id) === kind && (!sm || (b.salesman || '').toLowerCase() === sm));
   });
   r.get('/api/reports/pending-bills/:ledgerId', async (req) => books.pendingBills({ ledgerId: Number((req.params as Q).ledgerId), asOf: (req.query as Q).asOf || undefined }));
-  r.get('/api/reports/alerts', async (req) => R.alerts(books, asOf(req.query as Q)));
+  r.get('/api/reports/alerts', async (req) => R.alerts(books, asOf(req.query as Q), opts.host));
+  r.get('/api/dashboard', async (req) => R.dashboard(books, asOf(req.query as Q), opts.host));
   const range = (q: Q) => {
     const to = asOf(q);
     return { from: q.from || maxDate(financialYear(to).start, books.company().books_from), to };

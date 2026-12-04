@@ -599,6 +599,113 @@ function EwbInput({ value, onSave }: { value: string | null; onSave: (v: string)
 // ---------------- Backup ----------------
 const sizeText = (b: number) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
 
+/** Stockwell Cloud: how much of Cloudflare's allowance the firm's companies use. */
+function CloudUsage() {
+  const [u, setU] = useState<any>(null);
+  useEffect(() => { api.get('/api/usage').then(setU).catch(() => setU(null)); }, []);
+  if (!u) return null;
+  const pct = (a: number, b: number) => `${Math.min(100, (a / b) * 100).toFixed(a / b < 0.01 ? 2 : 0)}%`;
+  return (
+    <div style={{ marginTop: 18 }} data-usage>
+      <div className="section-title" style={{ gridColumn: 'auto' }}>Usage</div>
+      <p className="hint">Today: <b>{u.today.toLocaleString('en-IN')}</b> requests ({pct(u.today, u.free.requestsPerDay)} of Cloudflare's free 1,00,000 a day). Books: <b>{sizeText(u.bytes)}</b> ({pct(u.bytes, u.free.bytes)} of the free 5 GB).</p>
+      <table className="r" aria-label="Usage by company">
+        <thead><tr><th>Company</th><th className="num">Books</th><th className="num">Requests today</th><th className="num">Last 30 days</th></tr></thead>
+        <tbody>{u.companies.map((c: any) => (
+          <tr key={c.id}><td>{c.name}</td><td className="num">{sizeText(c.bytes)}</td><td className="num">{c.today.toLocaleString('en-IN')}</td>
+            <td className="num">{c.days.reduce((t: number, d: any) => t + d.requests, 0).toLocaleString('en-IN')}</td></tr>
+        ))}</tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Stockwell Cloud: keys that let the office PC keep an hourly copy of every company. */
+function PcCopyKeys() {
+  const nav = useNav();
+  const [keys, setKeys] = useState<any[]>([]);
+  const [shown, setShown] = useState<string | null>(null);
+  const load = useCallback(() => api.get('/api/cloud-copy-keys').then(setKeys).catch(() => setKeys([])), []);
+  useEffect(() => { load(); }, [load]);
+  const make = async () => {
+    const label = await promptBox('Which PC is this key for? (for example: Office main PC)', { value: 'Office main PC' });
+    if (label === null) return;
+    try { const r = await api.post('/api/cloud-copy-keys', { label }); setShown(r.key); load(); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  const remove = async (k: any) => {
+    if (!(await confirmBox(`Remove the key "${k.label}"? That PC stops getting copies until it is given a new key.`, { yes: 'Remove', danger: true }))) return;
+    try { await api.del(`/api/cloud-copy-keys/${k.id}`); load(); nav.toast('Key removed'); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  return (
+    <div style={{ marginTop: 18 }} data-pc-copy>
+      <div className="section-title" style={{ gridColumn: 'auto' }}>Copies on office PCs</div>
+      <p className="hint">Stockwell on the office PC can keep a copy of every company, fetched every hour, so the books are there even without the internet. Make a key here and type it in the office PC's Stockwell: Backup → Copy from Stockwell Cloud. A key can only read copies, and can be removed at any time.</p>
+      {shown && (
+        <div className="panel" style={{ padding: 10, marginBottom: 8 }} role="status">
+          <b>The new key, shown only now:</b> <code aria-label="PC copy key" style={{ userSelect: 'all', wordBreak: 'break-all' }}>{shown}</code>{' '}
+          <button className="btn small" onClick={() => navigator.clipboard?.writeText(shown).then(() => nav.toast('Copied'))}>Copy</button>{' '}
+          <button className="btn small" onClick={() => setShown(null)}>Done</button>
+        </div>
+      )}
+      {keys.length > 0 && (
+        <table className="r" aria-label="PC copy keys" style={{ marginBottom: 8 }}>
+          <thead><tr><th>For</th><th>Made</th><th>Last copy</th><th /></tr></thead>
+          <tbody>{keys.map((k) => (
+            <tr key={k.id}><td>{k.label}</td><td>{shortDate(k.created_at.slice(0, 10))}</td><td>{k.last_used ? new Date(k.last_used).toLocaleString('en-IN') : <span className="subtle">Not yet</span>}</td>
+              <td className="num"><button className="btn small" onClick={() => remove(k)}>Remove</button></td></tr>
+          ))}</tbody>
+        </table>
+      )}
+      <button className="btn" onClick={make}>Make a key for an office PC</button>
+    </div>
+  );
+}
+
+/** The office PC: an hourly copy of every company from Stockwell Cloud. */
+function CopyFromCloud() {
+  const nav = useNav();
+  const [v, setV] = useState<any>(null);
+  const [f, setF] = useState({ url: '', key: '', dir: '', on: true });
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => api.get('/api/cloud-copy').then((x) => { setV(x); setF({ url: x.url, key: '', dir: x.dir, on: x.on || !x.url }); }).catch(() => setV(null)), []);
+  useEffect(() => { load(); }, [load]);
+  if (!v) return null; // a second PC: the copy is kept by the main PC
+  const save = async () => {
+    try { await api.put('/api/cloud-copy', f); nav.toast(f.on ? 'Saved. The first copy comes within a minute, then every hour.' : 'Saved. Copies are off.'); load(); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  const now = async () => {
+    setBusy(true);
+    try {
+      const r = await api.slow('/api/cloud-copy/now', {}, 15);
+      if (r.ok) nav.toast(`Copied ${r.companies.length} ${r.companies.length === 1 ? 'company' : 'companies'} from Stockwell Cloud`); else nav.toast(r.error ?? r.companies.find((c: any) => c.error)?.error ?? 'The copy did not finish.', true);
+    } catch (e: any) { nav.toast(e.message, true); } finally { setBusy(false); load(); }
+  };
+  const last = v.last;
+  return (
+    <div data-copy-from-cloud>
+      <div className="section-title" style={{ gridColumn: 'auto', marginTop: 16 }}>Copy from Stockwell Cloud</div>
+      <p className="hint">If the books are kept in Stockwell Cloud, this PC can fetch a copy of every company each hour and keep the last 48, plus one a day for 60 days. If the internet is down, open one with Select Company → Bring in a Stockwell backup.</p>
+      <div className="form" data-form style={{ margin: 0 }}>
+        <Row label="Copy every hour"><Select name="Copy every hour" value={f.on ? 'yes' : 'no'} onChange={(x) => setF({ ...f, on: x === 'yes' })} options={[{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]} /></Row>
+        <Row label="Cloud address"><Text name="Cloud address" value={f.url} onChange={(x) => setF({ ...f, url: x })} /></Row>
+        <Row label="PC copy key"><input className="f" type="password" aria-label="PC copy key" value={f.key} placeholder={v.hasKey ? 'Saved (type a new one to change it)' : 'swc_…'} autoComplete="off" onChange={(e) => setF({ ...f, key: e.target.value })} /></Row>
+        <Row label="Folder"><span>{f.dir || v.folder}</span>{desktop && <> <button className="btn small" onClick={async () => { const d = await desktop?.chooseFolder(); if (d) setF({ ...f, dir: d }); }}>Choose…</button></>}</Row>
+        <div className="actions" style={{ justifyContent: 'flex-start' }}>
+          <button className="btn primary" onClick={save}>Save</button>
+          <button className="btn" disabled={busy || !v.hasKey} onClick={now}>{busy ? 'Copying…' : 'Copy now'}</button>
+        </div>
+      </div>
+      {last && (
+        <p className={last.ok ? 'hint' : 'tag bad'} style={last.ok ? {} : { display: 'block', padding: 8 }} role="status">
+          {last.ok ? `Last copy ${new Date(last.at).toLocaleString('en-IN')}: ${last.companies.map((c: any) => `${c.name} (${c.vouchers} vouchers)`).join(', ')}.`
+            : `Last try ${new Date(last.at).toLocaleString('en-IN')} did not finish: ${last.error ?? last.companies.filter((c: any) => c.error).map((c: any) => `${c.name}: ${c.error}`).join(' ')}`}
+          {!last.ok && v.lastGood ? ` The last good copy is from ${new Date(v.lastGood).toLocaleString('en-IN')}.` : ''}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** Stockwell Cloud: nightly locked copies to Google Drive and GitHub, back up now, a restore drill, and a download. */
 function CloudBackup() {
   const nav = useNav();
@@ -644,6 +751,8 @@ function CloudBackup() {
           </tbody>
         </table>
       )}
+      <PcCopyKeys />
+      <CloudUsage />
       {last?.drill && <p className="hint">Last restore drill: {last.drill.ok ? `the copy from ${last.drill.place} came back whole (${last.drill.checked?.vouchers} vouchers, ${last.drill.checked?.ledgers} ledgers).` : last.drill.error}</p>}
     </div>
   );
@@ -694,6 +803,7 @@ export function BackupScreen() {
         {!dir && <button className="btn" onClick={() => nav.push({ name: 'company' })}>Open Company settings</button>}
       </div>
       {last && <p className="hint">Saved as <b>{last}</b></p>}
+      <CopyFromCloud />
       <div className="section-title" style={{ gridColumn: 'auto', marginTop: 16 }}>To move to Stockwell Cloud</div>
       <p className="hint">Saves this company's whole books as one file (.swbk). In Stockwell Cloud, an Owner brings it in from Select Company → Bring in a Stockwell backup. The file is not locked: keep it safe.</p>
       <div className="actions" style={{ justifyContent: 'flex-start' }}>

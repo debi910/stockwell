@@ -59,6 +59,33 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
   private licence: { value: Licence | null; at: number } | null = null;
   private customer: string | null = null;
 
+  // The usage meter: requests are counted here and written at most once a minute (a count lost when Cloudflare
+  // stops the object is at most a minute's worth).
+  private hits = { day: '', n: 0, at: 0 };
+  private countRequest() {
+    const day = todayISO();
+    if (this.hits.day && this.hits.day !== day) this.flushHits();
+    this.hits.day = day;
+    this.hits.n++;
+    if (Date.now() - this.hits.at > 60_000) this.flushHits();
+  }
+  private flushHits() {
+    if (!this.hits.n || !this.site) { this.hits.at = Date.now(); return; }
+    this.site.books.db.prepare(`INSERT INTO usage (day, requests) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET requests=requests+excluded.requests`).run(this.hits.day, this.hits.n);
+    this.site.books.db.prepare(`DELETE FROM usage WHERE day < ?`).run(new Date(Date.now() - 400 * 86_400_000).toISOString().slice(0, 10));
+    this.hits.n = 0;
+    this.hits.at = Date.now();
+  }
+
+  /** This company's share of the account's use: storage, and requests per day for the last 30 days. */
+  usage(id: string): { id: string; bytes: number; today: number; days: { day: string; requests: number }[] } | null {
+    if (!this.exists()) return null;
+    this.open(id);
+    this.flushHits();
+    const days = this.site!.books.db.prepare(`SELECT day, requests FROM usage WHERE day >= ? ORDER BY day`).all(new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10)) as { day: string; requests: number }[];
+    return { id, bytes: this.ctx.storage.sql.databaseSize, today: days.find((d) => d.day === todayISO())?.requests ?? 0, days };
+  }
+
   /** Called when the service changes the customer's plan, so it counts at once. */
   forgetLicence() { this.licence = null; }
 
@@ -312,6 +339,24 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
         throw new BooksError((e as Error).message);
       }
     }, { bodyLimit: 300 * 1024 * 1024 });
+    // Keys for the office PC's hourly copy of every company of this customer (Owner only; shown once).
+    const customerOf = async (id: string) => (this.customer ??= await directoryOf(env).customerOf(id)) ?? (() => { throw new BooksError('This company is not in the directory.'); })();
+    r.get('/api/cloud-copy-keys', async (req) => directoryOf(env).copyKeys(await customerOf(req.site.id)));
+    r.post('/api/cloud-copy-keys', async (req) => {
+      try { return await directoryOf(env).addCopyKey(await customerOf(req.site.id), String((req.body as { label?: unknown } | null)?.label ?? '')); } catch (e) { throw new BooksError((e as Error).message); }
+    });
+    r.delete('/api/cloud-copy-keys/:id', async (req) => { await directoryOf(env).removeCopyKey(await customerOf(req.site.id), Number(req.params.id)); return { ok: true }; });
+    // The usage meter for all of this customer's companies, against Cloudflare's free allowance.
+    r.get('/api/usage', async (req) => {
+      const list = await directoryOf(env).list(await customerOf(req.site.id));
+      const companies = await Promise.all(list.map(async (c) => ({ name: c.name, ...((await companyOf(env, c.id).usage(c.id)) ?? { id: c.id, bytes: 0, today: 0, days: [] }) })));
+      return {
+        companies,
+        bytes: companies.reduce((t, c) => t + c.bytes, 0),
+        today: companies.reduce((t, c) => t + c.today, 0),
+        free: { requestsPerDay: 100_000, bytes: 5 * 1024 ** 3 },
+      };
+    });
     for (const [method, path] of [['GET', '/api/tally/companies'], ['POST', '/api/tally/import'], ['GET', '/api/tally/jobs/:job'], ['POST', '/api/export/companies'], ['GET', '/api/backup/cloud-folders']] as const) {
       const fail = () => { throw new BooksError(PC_ONLY); };
       if (method === 'GET') r.get(path, fail); else r.post(path, fail);
@@ -334,6 +379,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       if (l?.state === 'read-only' && !['GET', 'HEAD'].includes(request.method) && !READ_ONLY_OK.has(path)) return json(403, { error: ENDED, code: 'licence-ended' });
     }
     const res = await this.app.fetch(request);
+    if (this.site) this.countRequest();
     // The company list shows each company's name: keep it in step when the Owner renames one.
     if (request.method === 'PUT' && new URL(request.url).pathname === '/api/company' && res.ok && this.site) {
       await directoryOf(this.env).rename(this.site.id, this.site.books.company().name);

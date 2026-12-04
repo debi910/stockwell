@@ -324,6 +324,8 @@ function migrate(db: DB) {
       key TEXT PRIMARY KEY, voucher_id INTEGER NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS bill_links_voucher ON bill_links(voucher_id);
     -- v0.5: the cloud's backups of these books: when, where to, and whether each copy was checked.
+    -- v0.5: requests to this company in the cloud, per day (the usage meter).
+    CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS backup_runs (
       id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, ok INTEGER NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '[]');
   `);

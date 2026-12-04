@@ -12,6 +12,7 @@ import { Hono, type Context } from 'hono';
 import { CompanyStore, companyContext, perCompany, type Company } from './companies';
 import { rawDatabase } from './db';
 import { fileFromBody, unpackSnapshot } from './snapshot';
+import { CloudCopy } from './cloudCopy';
 import { Books, BooksError } from './books';
 import { fetchTallyCompanies } from './tally';
 import { importJob, startTallyImport } from './tallyImport';
@@ -35,6 +36,8 @@ export interface AppOptions {
   defaultBackupDir?: string;
   /** Where company exports go when no folder is chosen (Documents\\Stockwell\\Exports). */
   exportDir?: string;
+  /** Start the hourly copy from Stockwell Cloud when it is switched on (the desktop app; off in tests). */
+  cloudCopyTimer?: boolean;
 }
 
 /** Appends one line to the error log; never throws (a full disk must not crash the server). */
@@ -199,6 +202,18 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
     return { ...store.list().find((x) => x.id === made.company.id), token, addedLogin: made.addedLogin, made_at: snap.made_at };
   }, { bodyLimit: 300 * 1024 * 1024 });
 
+  // ----- the hourly copy of Stockwell Cloud on this PC (the main PC with a data folder only) -----
+  const cloudCopy = opts.dataDir ? new CloudCopy(opts.dataDir) : null;
+  const needCopy = () => cloudCopy ?? (() => { throw new BooksError('Copies from Stockwell Cloud are kept by the desktop app on the main PC.'); })();
+  r.get('/api/cloud-copy', async () => needCopy().view());
+  r.put('/api/cloud-copy', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof b.dir === 'string' && b.dir.trim() && !isLoopback(req.ip)) throw new BooksError('The folder can be chosen only on the main PC.');
+    return needCopy().set({ on: b.on !== false, url: String(b.url ?? ''), key: typeof b.key === 'string' ? b.key : '', keepKey: true, dir: typeof b.dir === 'string' ? b.dir : '' });
+  });
+  r.post('/api/cloud-copy/now', async () => needCopy().run());
+  if (cloudCopy && opts.cloudCopyTimer) cloudCopy.schedule();
+
   // ----- TallyPrime, export folders and backups: the PC only -----
   const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 100) : undefined);
   // Straight from TallyPrime: the companies open there, then a whole company (masters and every voucher) as a job.
@@ -248,7 +263,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
     return staticFile(opts.uiDir, p);
   });
 
-  return { app: new PcServer(app, () => store.closeAll()), books, users, store };
+  return { app: new PcServer(app, () => { cloudCopy?.stop(); store.closeAll(); }), books, users, store };
 }
 
 /** Folders a cloud drive app keeps in step with the internet on this PC (Google Drive first: it is free up to 15 GB). */

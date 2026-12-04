@@ -119,7 +119,7 @@ describe('two-step login', () => {
     expect(r.status).toBe(200);
     expect((await send(r.body.token, 'GET', '/api/two-step')).body).toEqual({ on: true, recoveryLeft: 7 });
     expect((await login('Papa', 'secret1', recovery[3])).body.code).toBe('two-step');
-    expect((await login('Papa', 'secret1', recovery[4])).status).toBe(200);
+    expect((await login('Papa', 'secret1', recovery[4].replace(/O/g, '0').replace(/I/g, '1'))).status).toBe(200);
     const audit = ctx.books.db.prepare(`SELECT data FROM audit WHERE entity='login' AND action='login'`).all() as { data: string }[];
     expect(audit.filter((a) => JSON.parse(a.data).recoveryCode).map((a) => JSON.parse(a.data).recoveryLeft)).toEqual([7, 6]);
   });

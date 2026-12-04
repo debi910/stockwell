@@ -5,6 +5,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startServer, onCloud, CLOUD_OWNER, type TestServer } from './server';
 import { startFakeServices, type FakeServices } from '../fakes/backupServices';
 import { seedDistributor, setup } from '../api/helpers';
+import { buildApp } from '../../src/server/app';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fingerprint, restoreSnapshot, unpackSnapshot } from '../../src/server/snapshot';
 import { todayISO } from '../../src/core/dates';
 
@@ -16,7 +20,7 @@ const today = todayISO();
 async function raw(path: string, init: { method?: string; body?: unknown; cookie?: string } = {}) {
   const res = await fetch(srv.base + path, {
     method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
-    headers: { 'content-type': 'application/json', ...(init.cookie ? { cookie: init.cookie } : {}) },
+    headers: { ...(init.body === undefined ? {} : { 'content-type': 'application/json' }), ...(init.cookie ? { cookie: init.cookie } : {}) },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
   return res;
@@ -167,5 +171,52 @@ describe.runIf(onCloud)('Stockwell Cloud backups', () => {
     expect(ok.body).toMatchObject({ name: 'Samal Restored', vouchers: 2, addedLogin: false });
     const op = await cookieFor('Billing', 'bill-pass-1');
     expect((await raw('/api/companies/from-backup', { body: { data: nightlyCopy, key: KEY }, cookie: op })).status).toBe(403);
+  });
+
+  it('keeps an hourly copy of every company on the office PC, with a key that can only read copies', async () => {
+    const op = await cookieFor('Billing', 'bill-pass-1');
+    expect((await raw('/api/cloud-copy-keys', { body: { label: 'x' }, cookie: op })).status).toBe(403);
+    const made = await asJson(await raw('/api/cloud-copy-keys', { body: { label: 'Office main PC' }, cookie: owner }));
+    expect(made.body.key).toMatch(/^swc_[0-9a-f]{48}$/);
+    const listed = (await asJson(await raw('/api/cloud-copy-keys', { cookie: owner }))).body;
+    expect(listed).toEqual([expect.objectContaining({ label: 'Office main PC', last_used: '' })]);
+    expect(JSON.stringify(listed)).not.toContain(made.body.key);
+
+    // The office PC's Stockwell, set up with the address and the key.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stockwell-office-'));
+    const pc = await buildApp({ dataDir: dir });
+    try {
+      const put = await pc.app.inject({ method: 'PUT', url: '/api/cloud-copy', payload: { url: srv.base, key: made.body.key } as never });
+      expect(put.statusCode).toBe(200);
+      const run = JSON.parse((await pc.app.inject({ method: 'POST', url: '/api/cloud-copy/now', payload: {} as never })).body);
+      expect(run.error).toBeUndefined();
+      expect(run.ok).toBe(true);
+      const cloudIds = (await asJson(await raw('/api/companies/list'))).body.companies.map((c: any) => c.id);
+      expect(run.companies.map((c: any) => c.id)).toEqual(cloudIds);
+      for (const c of run.companies) {
+        expect(fs.existsSync(c.file)).toBe(true);
+        const snap = await unpackSnapshot(new Uint8Array(fs.readFileSync(c.file)));
+        expect(snap.company.id).toBe(c.id);
+        expect(snap.tables.vouchers.rows.length).toBe(c.vouchers);
+      }
+      expect(run.companies.find((c: any) => c.id === '100000').file).toContain(path.join(dir, 'Cloud copies', '100000 Samal Distributors'));
+      expect((await asJson(await raw('/api/cloud-copy-keys', { cookie: owner }))).body[0].last_used).not.toBe('');
+
+      // The key reads copies and nothing else.
+      const withKey = (p: string, method = 'GET') => fetch(srv.base + p, { method, headers: { authorization: `Bearer ${made.body.key}` } });
+      expect((await withKey('/api/ledgers')).status).toBe(401);
+      expect((await withKey('/api/copy/companies', 'POST')).status).toBe(405);
+      expect((await withKey('/api/copy/companies/999999')).status).toBe(404);
+      expect((await fetch(srv.base + '/api/copy/companies', { headers: { authorization: 'Bearer swc_' + '0'.repeat(48) } })).status).toBe(401);
+      // Removed by the Owner: the PC is told plainly at its next copy.
+      expect((await raw(`/api/cloud-copy-keys/${listed[0].id}`, { method: 'DELETE', cookie: owner })).status).toBe(200);
+      const after = JSON.parse((await pc.app.inject({ method: 'POST', url: '/api/cloud-copy/now', payload: {} as never })).body);
+      expect(after.ok).toBe(false);
+      expect(after.error).toMatch(/not valid \(it may have been removed\)/);
+      expect(JSON.parse((await pc.app.inject({ method: 'GET', url: '/api/cloud-copy' })).body).lastGood).toBe(run.at);
+    } finally {
+      await pc.app.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

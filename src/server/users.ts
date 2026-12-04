@@ -8,7 +8,8 @@ export interface User { id: number; name: string; role: Role; active: number; tw
 const USER_COLS = `id, name, role, active, (totp_secret<>'') AS two_step`;
 const RECOVERY_CODES = 8;
 /** A recovery code as typed: letters and digits, any case, dashes and spaces ignored. */
-const recoveryKey = (code: string) => crypto.createHash('sha256').update(code.toUpperCase().replace(/[\s-]/g, '')).digest('hex');
+/** Codes use base32 (no 0, 1, 8 or 9), so a 0 typed for O, or 1 for I, is read as meant. */
+const recoveryKey = (code: string) => crypto.createHash('sha256').update(code.toUpperCase().replace(/[\s-]/g, '').replace(/0/g, 'O').replace(/1/g, 'I')).digest('hex');
 
 const hashOf = (password: string, salt: string) => crypto.scryptSync(password, salt, 32).toString('hex');
 const hashAsync = (password: string, salt: string) =>

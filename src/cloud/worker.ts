@@ -118,6 +118,26 @@ async function admin(req: Request, url: URL, env: CloudEnv): Promise<Response> {
   }
 }
 
+/**
+ * The office PC's hourly copy: with a PC copy key (made by an Owner), the list of the customer's companies and
+ * each one's books as a .swbk file. Read-only, and nothing else can be reached with the key.
+ */
+async function pcCopy(req: Request, url: URL, env: CloudEnv): Promise<Response> {
+  if (req.method !== 'GET') return json(405, { error: 'Only reading is allowed with a PC copy key.' });
+  const auth = req.headers.get('authorization') ?? '';
+  const dir = directoryOf(env);
+  const customer = auth.startsWith('Bearer ') ? await dir.copyKeyCustomer(auth.slice(7).trim()) : null;
+  if (!customer) return json(401, { error: 'This PC copy key is not valid (it may have been removed). Make a new one in Stockwell Cloud: Backup → Copies on office PCs.' });
+  const companies = await dir.list(customer);
+  if (url.pathname === '/api/copy/companies') return json(200, { companies: companies.map((c) => ({ id: c.id, name: c.name })) });
+  const m = /^\/api\/copy\/companies\/(\d{6})$/.exec(url.pathname);
+  if (!m || !companies.some((c) => c.id === m[1])) return json(404, { error: 'That company was not found.' });
+  const bytes = await companyOf(env, m[1]).packed(m[1]);
+  const h = new Headers({ 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${m[1]}.swbk"` });
+  securityHeaders(h);
+  return new Response(bytes as BodyInit, { status: 200, headers: h });
+}
+
 async function companyList(req: Request, env: CloudEnv, asked: string | null): Promise<Response> {
   const dir = directoryOf(env);
   const customer = (asked && COMPANY_ID.test(asked) ? await dir.customerOf(asked) : null) ?? MAIN_CUSTOMER;
@@ -154,6 +174,7 @@ export default {
       const asked = billLink ? billLink[1] : request.headers.get('x-stockwell-company') || url.searchParams.get('company');
       if (url.pathname === '/api/companies/list' && request.method === 'GET') return await companyList(request, env, asked);
       if (url.pathname.startsWith('/api/admin/')) return await admin(request, url, env);
+      if (url.pathname.startsWith('/api/copy/')) return await pcCopy(request, url, env);
       let id = asked;
       if (!id) {
         // Not chosen yet (a first visit): the first company, as the PC opens its first company folder.

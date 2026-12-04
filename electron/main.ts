@@ -118,7 +118,7 @@ async function autoBackup(force = false) {
 
 async function startMain() {
   // Each company is a folder: <userData>\Companies\100000\stockwell.db (older single books move there by themselves).
-  const built = await buildApp({ dataDir: userData, uiDir: path.join(__dirname, '../ui'), errorLog, defaultBackupDir, exportDir });
+  const built = await buildApp({ dataDir: userData, uiDir: path.join(__dirname, '../ui'), errorLog, defaultBackupDir, exportDir, cloudCopyTimer: true });
   server = built.app;
   store = built.store;
   await server.listen({ port: PORT, host: '0.0.0.0' });
