@@ -73,6 +73,34 @@ async function request<T>(method: string, url: string, body?: unknown, timeoutMs
   return data as T;
 }
 
+/** Downloads a file from the server (a .swbk backup) with this window's login, under the server's file name. */
+export async function downloadFile(url: string, fallbackName: string) {
+  const res = await fetch(url, { headers: authHeaders() });
+  if (!res.ok) {
+    let msg = `Download failed (${res.status})`;
+    try { msg = (await res.json()).error ?? msg; } catch { /* not JSON */ }
+    throw new ApiError(msg, res.status);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? fallbackName;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(await res.blob());
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  return name;
+}
+
+/** A chosen file as base64 text, to send in a JSON request. */
+export function fileAsBase64(f: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
+    r.onerror = () => reject(new ApiError('The file could not be read.'));
+    r.readAsDataURL(f);
+  });
+}
+
 /** Saves text as a file: a Save dialog on the desktop app, a download in a browser. */
 export function downloadText(fileName: string, text: string, type = 'text/csv') {
   const blob = new Blob([type === 'text/csv' ? '\ufeff' + text : text], { type: `${type};charset=utf-8` });

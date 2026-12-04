@@ -18,5 +18,7 @@
     ]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CompanyBooks", "Directory"] }],
+  // 20:30 UTC = 02:00 in India: each company's nightly backup (src/cloud/backup.ts).
+  "triggers": { "crons": ["30 20 * * *"] },
   "observability": { "enabled": true }
 }

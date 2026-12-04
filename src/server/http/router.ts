@@ -253,6 +253,10 @@ export class Router {
       securityHeaders(out);
       if (value instanceof Response) return value;
       if (value === undefined) return new Response(null, { status, headers: out });
+      if (value instanceof Uint8Array) {
+        out.set('content-type', type ?? 'application/octet-stream');
+        return new Response(value as BodyInit, { status, headers: out });
+      }
       if (typeof value === 'string') {
         out.set('content-type', type ?? 'text/plain; charset=utf-8');
         return new Response(value, { status, headers: out });

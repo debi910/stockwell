@@ -5,6 +5,7 @@ import * as R from '../reports';
 import { gstr1, gstr3b, gstr2bMatch, ewayBillJson, ewayCandidates, periodRange } from '../gstExport';
 import crypto from 'node:crypto';
 import QRCode from 'qrcode';
+import { packSnapshot, takeSnapshot } from '../snapshot';
 import { billMessage, invoiceHtml, reminderMessage, BILL_PAPERS, type BillPaper } from '../invoice';
 import { tallyDayBookXml, tallyMastersXml } from '../tallyExport';
 import { fetchTallyMasters, importTallyMasters, parseTallyMasters } from '../tally';
@@ -88,6 +89,15 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
     // Switching a disabled login back on counts against the plan's users, like a new one.
     if ((req.body as { active?: unknown } | null)?.active === true && !users.get(id).active) await opts.beforeUserCreate?.(req.site);
     return users.update(id, req.body as never);
+  });
+
+  // The whole company as one .swbk file (not locked): the Owner keeps it, or brings it in elsewhere
+  // (Stockwell Cloud from the office PC, or the office PC from the cloud).
+  r.get('/api/backup/download', async (req, reply) => {
+    const co = books.company();
+    const name = co.name.replace(/[^A-Za-z0-9 &().-]+/g, '').trim().slice(0, 60) || req.site.id;
+    reply.header('content-disposition', `attachment; filename="${name} ${todayISO()}.swbk"`).header('cache-control', 'no-store');
+    return packSnapshot(takeSnapshot(books.db, { app: opts.version, company: { id: req.site.id, name: co.name } }));
   });
 
   // Two-step login: each user turns it on for their own login, with a phone app (Google or Microsoft Authenticator).

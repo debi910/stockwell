@@ -9,7 +9,9 @@ import { Users, type Role } from '../server/users';
 import { Router, securityHeaders, type Host, type Site } from '../server/http/router';
 import { bookRoutes } from '../server/http/bookRoutes';
 import { financialYear, todayISO } from '../core/dates';
-import { companyOf, directoryOf, type CloudEnv } from './env';
+import { companyOf, directoryOf, drillOf, type CloudEnv } from './env';
+import { bringIn, copyUsers, fileFromBody, fingerprint, freeName, packSnapshot, restoreSnapshot, takeSnapshot, unpackSnapshot, USER_COPY_COLUMNS, type UserCopy } from '../server/snapshot';
+import { backupPlaces, sendEverywhere, type PlaceResult } from './backup';
 import type { Licence } from './directory';
 
 export const CLOUD_VERSION = '0.5.0';
@@ -17,8 +19,8 @@ export const CLOUD_VERSION = '0.5.0';
 export interface CompanyInfo {
   id: string; name: string; books_from: string; gstin: string; city: string; folder: string; vouchers: number | null; last_entry: string | null;
 }
-type UserRow = { name: string; role: Role; salt: string; hash: string; active: number; totp_secret: string; totp_step: number; recovery: string };
-const USER_COPY = 'name, role, salt, hash, active, totp_secret, totp_step, recovery';
+type UserRow = UserCopy & { role: Role };
+const USER_COPY = USER_COPY_COLUMNS;
 export interface InitInput {
   id: string;
   name: string;
@@ -36,6 +38,11 @@ const json = (status: number, body: unknown) => {
   securityHeaders(h);
   return new Response(JSON.stringify(body), { status, headers: h });
 };
+
+/** Today's date in India, for backup file names. */
+const todayIST = todayISO;
+export interface BackupRun { at: string; kind: string; ok: boolean; bytes: number; places: PlaceResult[]; drill?: DrillResult; error?: string }
+export interface DrillResult { ok: boolean; place?: string; checked?: Record<string, number>; error?: string }
 
 const PC_ONLY = 'This works in Stockwell on the office PC. In the cloud version it comes in the next update.';
 /** How long a company trusts the licence it last read from the directory. */
@@ -86,8 +93,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       const site = this.open(input.id);
       const from = input.books_from ? input.books_from : financialYear(todayISO()).start;
       site.books.updateCompany({ ...(name ? { name } : {}), books_from: from } as never);
-      const ins = site.books.db.prepare(`INSERT INTO users (${USER_COPY}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-      for (const u of input.users ?? []) ins.run(u.name, u.role, u.salt, u.hash, u.active, u.totp_secret ?? '', u.totp_step ?? 0, u.recovery ?? '[]');
+      copyUsers(site.books.db, input.users ?? []);
       if (input.owner) site.users.create({ name: input.owner.name, role: 'owner', password: input.owner.password });
     });
     const token = input.loginFor ? this.open(input.id).users.sessionFor(input.loginFor) : null;
@@ -98,6 +104,29 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
    * The company's line in the company list. Its details (GSTIN, city, counts) are only for someone logged in
    * to it: the list is open before login, and in the cloud anyone on the internet could ask for it.
    */
+  /** Makes this object a new company holding a backup's books (moving books up from the PC, or a restore). */
+  async initFromBackup(id: string, bytes: Uint8Array, key: string | undefined, name: string, o: { usersFrom: UserCopy[]; importer: string | null; maxUsers: number | null }): Promise<CompanyInfo & { token: string | null; addedLogin: boolean; made_at: string }> {
+    if (this.exists()) throw new Error(`Company ${id} already exists.`);
+    const snap = await unpackSnapshot(bytes, key);
+    let addedLogin = false;
+    try {
+      this.ctx.storage.transactionSync(() => {
+        const site = this.open(id);
+        addedLogin = bringIn(site.books.db, snap, { name, usersFrom: o.usersFrom, importer: o.usersFrom.find((u) => u.name === o.importer) ?? null }).addedLogin;
+        const active = (site.books.db.prepare(`SELECT COUNT(*) n FROM users WHERE active=1`).get() as { n: number }).n;
+        if (o.maxUsers !== null && active > o.maxUsers) throw new BooksError(`The backup has ${active} logins, and the plan allows ${o.maxUsers}. Disable some in the backup first, or ask to raise the limit.`);
+        setupBooks(site.books.db);
+      });
+    } catch (e) {
+      // Nothing is left behind: the object is emptied so the number can be used again.
+      this.site = null;
+      await this.ctx.storage.deleteAll();
+      throw e;
+    }
+    const token = o.importer ? this.open(id).users.sessionFor(o.importer) : null;
+    return { ...this.info(id)!, token, addedLogin, made_at: snap.made_at };
+  }
+
   info(id: string, token?: string | null): CompanyInfo | null {
     if (!this.exists()) return null;
     const { books, users } = this.open(id);
@@ -107,6 +136,88 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       return { id, name: co.name, books_from: co.books_from, gstin: co.gstin, city: co.city, folder: '', vouchers: v.n, last_entry: v.d };
     }
     return { id, name: co.name, books_from: '', gstin: '', city: '', folder: '', vouchers: null, last_entry: null };
+  }
+
+  /** The whole books as a .swbk file: locked with the backup key when one is given. */
+  async packed(id: string, key?: string): Promise<Uint8Array> {
+    const { books } = this.open(id);
+    return packSnapshot(takeSnapshot(books.db, { app: CLOUD_VERSION, company: { id, name: books.company().name } }), key);
+  }
+
+  /**
+   * Backs these books up to every place set up (Google Drive, GitHub), checks each copy, prunes old ones, and
+   * notes the result in the books. On Sundays (or when asked) the copy is also brought back whole in a scratch
+   * object and its totals compared: a restore drill.
+   */
+  async backup(id: string, kind: 'nightly' | 'owner', drill = false): Promise<BackupRun> {
+    if (!this.exists()) throw new Error(`Company ${id} does not exist.`);
+    const at = new Date().toISOString();
+    const { books } = this.open(id);
+    let run: BackupRun;
+    const key = this.env.BACKUP_KEY;
+    const { places, problems } = backupPlaces(this.env);
+    if (!key || (!places.length && !problems.length)) {
+      run = { at, kind, ok: false, bytes: 0, places: [], error: 'Backups are not set up on this server yet (no backup key or no place to keep them).' };
+    } else {
+      try {
+        const bytes = await this.packed(id, key);
+        const results: PlaceResult[] = [...problems.map((p) => ({ place: p.split(':')[0], ok: false, error: p })), ...await sendEverywhere(places, id, todayIST(), bytes)];
+        run = { at, kind, ok: results.length > 0 && results.every((r) => r.ok), bytes: bytes.length, places: results };
+        if (drill) {
+          // The copy is fetched again from where it is kept, as a real restore would.
+          const sent = results.find((r) => r.ok && r.stored);
+          const place = sent && places.find((p) => p.label === sent.place);
+          run.drill = place && sent?.stored ? await this.drillFrom(id, place.label, await place.get(sent.stored), key)
+            : { ok: false, error: 'No copy reached a backup place, so there was nothing to bring back.' };
+          if (!run.drill.ok) run.ok = false;
+        }
+      } catch (e) {
+        run = { at, kind, ok: false, bytes: 0, places: [], error: (e as Error).message };
+      }
+    }
+    const firstError = run.error ?? run.places.find((p) => !p.ok)?.error ?? (run.drill && !run.drill.ok ? `Restore drill: ${run.drill.error}` : '');
+    books.db.transaction(() => {
+      run.places = run.places.map(({ stored: _s, ...rest }) => rest);
+      books.db.prepare(`INSERT INTO backup_runs (at, kind, ok, bytes, detail) VALUES (?, ?, ?, ?, ?)`).run(at, kind, run.ok ? 1 : 0, run.bytes, JSON.stringify({ places: run.places, drill: run.drill, error: run.error }));
+      books.db.prepare(`DELETE FROM backup_runs WHERE id NOT IN (SELECT id FROM backup_runs ORDER BY id DESC LIMIT 120)`).run();
+      books.db.prepare(`UPDATE company SET backup_error=?${run.ok ? ', last_cloud_backup=?' : ''}`).run(...(run.ok ? [firstError, at] : [firstError]));
+    })();
+    return run;
+  }
+
+  /** Brings a backup back whole in the scratch object and compares its totals with these books now. */
+  private async drillFrom(id: string, place: string, bytes: Uint8Array, key: string): Promise<DrillResult> {
+    const want = fingerprint(this.open(id).books.db);
+    try {
+      const got = await drillOf(this.env, id).restoreDrill(bytes, key);
+      const diff = Object.keys(want).filter((k) => want[k] !== got[k]);
+      // A save between the backup and the drill would differ; the backup is taken just before, so this means a fault.
+      return diff.length ? { ok: false, place, checked: got, error: `The copy from ${place} came back different (${diff.join(', ')}).` } : { ok: true, place, checked: got };
+    } catch (e) {
+      return { ok: false, place, error: (e as Error).message };
+    }
+  }
+
+  /** Only on a scratch object: open a backup, bring it back whole, give its totals, and empty the object again. */
+  async restoreDrill(bytes: Uint8Array, key: string): Promise<Record<string, number>> {
+    if (this.exists() && !(await this.ctx.storage.get('drill'))) throw new Error('A restore drill only runs on a scratch object.');
+    await this.ctx.storage.put('drill', true);
+    try {
+      const db = new DurableSqlDb(this.ctx.storage as unknown as DurableStorageLike);
+      setupBooks(db);
+      restoreSnapshot(db, await unpackSnapshot(bytes, key));
+      setupBooks(db);
+      return fingerprint(db);
+    } finally {
+      this.site = null;
+      await this.ctx.storage.deleteAll();
+    }
+  }
+
+  /** The nightly run, started by the Worker's timer for each company. Sundays include the restore drill. */
+  async nightly(id: string): Promise<BackupRun> {
+    const sunday = new Date(Date.now() + 5.5 * 3600_000).getUTCDay() === 0;
+    return this.backup(id, 'nightly', sunday);
   }
 
   private build(): Hono {
@@ -162,7 +273,46 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
         throw new BooksError((e as Error).message);
       }
     });
-    for (const [method, path] of [['GET', '/api/tally/companies'], ['POST', '/api/tally/import'], ['GET', '/api/tally/jobs/:job'], ['POST', '/api/export/companies'], ['POST', '/api/backup'], ['GET', '/api/backup/cloud-folders']] as const) {
+    // Backups: the Owner can back up now (with a restore drill), see the last runs, and download the books.
+    r.post('/api/backup', async (req) => {
+      const run = await this.backup(req.site.id, 'owner', !!(req.body as { drill?: unknown } | null)?.drill);
+      if (!run.ok) throw new BooksError(run.error ?? run.places.find((p) => !p.ok)?.error ?? (run.drill?.error ? `Restore drill: ${run.drill.error}` : 'The backup did not finish.'));
+      return run;
+    });
+    r.get('/api/backup/status', async (req) => {
+      const rows = req.site.books.db.prepare(`SELECT at, kind, ok, bytes, detail FROM backup_runs ORDER BY id DESC LIMIT 30`).all() as { at: string; kind: string; ok: number; bytes: number; detail: string }[];
+      const { places, problems } = backupPlaces(env);
+      return {
+        set_up: !!env.BACKUP_KEY && places.length > 0,
+        places: places.map((p) => p.label), problems,
+        runs: rows.map((x) => ({ at: x.at, kind: x.kind, ok: !!x.ok, bytes: x.bytes, ...JSON.parse(x.detail || '{}') })),
+      };
+    });
+    // A Stockwell backup (.swbk: from the office PC, or downloaded earlier) brought in as a new company.
+    r.post('/api/companies/from-backup', async (req, reply) => {
+      const b = (req.body ?? {}) as { data?: unknown; key?: unknown; name?: unknown };
+      const bytes = fileFromBody(b.data);
+      const key = typeof b.key === 'string' && b.key ? b.key : undefined;
+      const peek = await unpackSnapshot(bytes, key); // a wrong key or a damaged file is caught before a number is taken
+      const dir = directoryOf(env);
+      this.customer ??= await dir.customerOf(req.site.id);
+      const taken = (await dir.list(this.customer ?? undefined)).map((c) => c.name);
+      const name = freeName(typeof b.name === 'string' && b.name.trim() ? b.name : peek.company?.name ?? '', taken, peek.made_at);
+      let id: string;
+      try { id = await dir.reserve(name, this.customer ?? undefined); } catch (e) { throw new BooksError((e as Error).message); }
+      try {
+        const usersFrom = req.site.books.db.prepare(`SELECT ${USER_COPY} FROM users`).all() as UserRow[];
+        const lic = await this.licenceNow(req.site.id);
+        const made = await companyOf(env, id).initFromBackup(id, bytes, key, name, { usersFrom, importer: req.user?.name ?? null, maxUsers: lic?.max_users ?? null });
+        await dir.ready(id, made.name);
+        if (made.token) reply.loginCookie(made.token, id);
+        return { ...made, token: null };
+      } catch (e) {
+        await dir.release(id);
+        throw new BooksError((e as Error).message);
+      }
+    }, { bodyLimit: 300 * 1024 * 1024 });
+    for (const [method, path] of [['GET', '/api/tally/companies'], ['POST', '/api/tally/import'], ['GET', '/api/tally/jobs/:job'], ['POST', '/api/export/companies'], ['GET', '/api/backup/cloud-folders']] as const) {
       const fail = () => { throw new BooksError(PC_ONLY); };
       if (method === 'GET') r.get(path, fail); else r.post(path, fail);
     }

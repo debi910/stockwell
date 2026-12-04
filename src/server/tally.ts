@@ -1,3 +1,4 @@
+import { todayISO } from '../core/dates';
 import { BooksError } from './books';
 import { XMLParser } from 'fast-xml-parser';
 import type { Books } from './books';
@@ -206,7 +207,7 @@ function inForce(nodes: Node[], on: string): Node | undefined {
   return pick[pick.length - 1].n;
 }
 
-export function parseTallyMasters(xml: string, today = new Date().toISOString().slice(0, 10)): TallyMasters {
+export function parseTallyMasters(xml: string, today = todayISO()): TallyMasters {
   const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseTagValue: false, trimValues: true });
   if (typeof xml !== 'string' || !/<\s*(ENVELOPE|TALLYMESSAGE|LEDGER|STOCKITEM|GROUP)\b/i.test(xml)) {
     throw new BooksError('This is not a Tally export. In TallyPrime, export the masters as XML (Alt+E > Masters > Format: XML) and choose that file.');

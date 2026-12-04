@@ -101,6 +101,17 @@ async function admin(req: Request, url: URL, env: CloudEnv): Promise<Response> {
       return json(200, c);
     }
     if (m && req.method === 'DELETE') { await dir.removeCustomer(m[1]); return json(200, { ok: true }); }
+    // Backs up one company, or all, now (with a restore drill when asked): what the nightly timer does.
+    if (path === '/backup' && req.method === 'POST') {
+      const b = await body();
+      const ids = typeof b.company === 'string' ? [b.company] : (await dir.list()).map((c) => c.id);
+      const runs: Record<string, unknown> = {};
+      for (const id of ids) {
+        if (!COMPANY_ID.test(id) || !(await dir.has(id))) { runs[id] = { ok: false, error: 'No such company.' }; continue; }
+        runs[id] = await companyOf(env, id).backup(id, 'nightly', !!b.drill);
+      }
+      return json(200, runs);
+    }
     return json(404, { error: 'Not found' });
   } catch (e) {
     return json(400, { error: (e as Error).message });
@@ -117,7 +128,22 @@ async function companyList(req: Request, env: CloudEnv, asked: string | null): P
   return json(200, { multi: true, current, companies });
 }
 
+/** Every night: each company backs itself up, one after another, so one failure does not stop the rest. */
+async function nightly(env: CloudEnv) {
+  for (const c of await directoryOf(env).list()) {
+    try {
+      const run = await companyOf(env, c.id).nightly(c.id);
+      if (!run.ok) console.error(`[backup] ${c.id}: ${run.error ?? JSON.stringify(run.places)}`);
+    } catch (e) {
+      console.error(`[backup] ${c.id}:`, (e as Error)?.stack ?? e);
+    }
+  }
+}
+
 export default {
+  async scheduled(_event: ScheduledController, env: CloudEnv, ctx: ExecutionContext) {
+    ctx.waitUntil(nightly(env));
+  },
   async fetch(request: Request, env: CloudEnv): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);

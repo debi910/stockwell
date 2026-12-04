@@ -2,6 +2,7 @@
 // companies. One object for the whole service. Only the Worker and the company objects talk to it.
 import { DurableObject } from 'cloudflare:workers';
 import type { CloudEnv } from './env';
+import { todayISO } from '../core/dates';
 
 export interface DirectoryCompany { id: string; name: string; customer: string; created_at: string }
 
@@ -35,7 +36,7 @@ const CUSTOMER_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
 const realDate = (d: string) => { const t = new Date(`${d}T00:00:00Z`); return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === d; };
 const fail = (msg: string): never => { throw new Error(msg); };
-const todayIST = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+const todayIST = todayISO;
 
 export function licenceOf(c: Customer, today = todayIST()): Licence {
   const state = c.status === 'paused' ? 'paused' : c.valid_until && c.valid_until < today ? 'read-only' : 'ok';

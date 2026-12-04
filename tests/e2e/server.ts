@@ -33,9 +33,9 @@ const freePort = () => new Promise<number>((resolve, reject) => {
   s.listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => resolve(p)); });
 });
 
-export async function startServer(o: { name: string; company: string; multi?: boolean; backups?: boolean; exports?: boolean }): Promise<TestServer> {
+export async function startServer(o: { name: string; company: string; multi?: boolean; backups?: boolean; exports?: boolean; /** Cloud only: more settings (secrets) for the Worker. */ vars?: Record<string, string> }): Promise<TestServer> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `stockwell-${o.name}-`));
-  if (onCloud) return startCloud(dir, o.company);
+  if (onCloud) return startCloud(dir, o.company, o.vars ?? {});
   const { app } = await buildApp({
     ...(o.multi ? { dataDir: path.join(dir, 'data') } : { dbPath: path.join(dir, `${o.name}.db`) }),
     uiDir: path.resolve('dist/ui'),
@@ -58,10 +58,12 @@ export async function startServer(o: { name: string; company: string; multi?: bo
 }
 
 /** Runs `wrangler dev` (Stockwell Cloud on this computer) and waits until it answers. */
-async function runWrangler(dir: string, port: number) {
+async function runWrangler(dir: string, port: number, vars: Record<string, string> = {}) {
   const log: string[] = [];
   const child: ChildProcess = spawn(process.execPath, [path.resolve('node_modules/wrangler/bin/wrangler.js'), 'dev', '--port', String(port), '--ip', '127.0.0.1',
-    '--persist-to', path.join(dir, 'cloud'), '--var', `SETUP_KEY:${SETUP_KEY}`, '--show-interactive-dev-session=false', '--inspector-port', String(await freePort())], {
+    '--persist-to', path.join(dir, 'cloud'), '--var', `SETUP_KEY:${SETUP_KEY}`, ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
+    // --test-scheduled: the nightly timer can be fired with /__scheduled.
+    '--test-scheduled', '--show-interactive-dev-session=false', '--inspector-port', String(await freePort())], {
     env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CLOUDFLARE_API_TOKEN: '', WRANGLER_LOG: 'warn' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -83,10 +85,10 @@ async function runWrangler(dir: string, port: number) {
   return { stop, log };
 }
 
-async function startCloud(dir: string, company: string): Promise<TestServer> {
+async function startCloud(dir: string, company: string, vars: Record<string, string>): Promise<TestServer> {
   const port = await freePort();
   const base = `http://localhost:${port}`;
-  let running = await runWrangler(dir, port);
+  let running = await runWrangler(dir, port, vars);
   const log = running.log;
   const stop = () => running.stop();
 
@@ -125,7 +127,7 @@ async function startCloud(dir: string, company: string): Promise<TestServer> {
     },
     close: stop,
     /** Stops Cloudflare on this computer and starts it again on the same data, as Cloudflare does with idle companies. */
-    async restart() { await running.stop(); running = await runWrangler(dir, port); },
+    async restart() { await running.stop(); running = await runWrangler(dir, port, vars); },
     setupKey: SETUP_KEY,
   };
 }

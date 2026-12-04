@@ -1,7 +1,7 @@
 // Companies (each in its own folder on the main PC), bringing books across from TallyPrime, and exporting them.
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { api, desktop, getToken, setCompanyToken, downloadText } from '../api';
+import { api, desktop, getToken, setCompanyToken, downloadText, fileAsBase64 } from '../api';
 import { mergeVoucherResults, splitTallyXml } from '../../core/tallySplit';
 import { Row, Text } from '../components/Field';
 import { isOwner, useKeyBar, useNav, useTitle } from '../nav';
@@ -120,6 +120,59 @@ export function CompaniesScreen() {
       <CompanyList companies={list.companies} current={list.current} canCreate={list.multi && isOwner(nav)}
         onOpen={(id) => (id === list.current ? nav.pop() : nav.openCompany(id))}
         onCreated={(c) => { nav.toast(`Company "${c.name}" made in folder ${c.id}`); load(); }} />
+      {list.multi && isOwner(nav) && <BringInBackup onDone={load} />}
+    </div>
+  );
+}
+
+/** A Stockwell backup (.swbk) brought in as a new company: the office PC's books moved up to the cloud, or a
+ *  cloud backup opened on the office PC. */
+function BringInBackup({ onDone }: { onDone: () => void }) {
+  const nav = useNav();
+  const [file, setFile] = useState<File | null>(null);
+  const [locked, setLocked] = useState(false);
+  const [key, setKey] = useState('');
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [made, setMade] = useState<{ id: string; name: string; vouchers: number | null; addedLogin: boolean; made_at: string } | null>(null);
+  const choose = async (f: File | null) => {
+    setFile(f); setMade(null); setKey('');
+    if (!f) return;
+    const head = new Uint8Array(await f.slice(0, 5).arrayBuffer());
+    if (String.fromCharCode(...head.slice(0, 4)) !== 'SWBK') { nav.toast('This is not a Stockwell backup file (.swbk).', true); setFile(null); return; }
+    setLocked(head[4] === 1);
+  };
+  const go = async () => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const r = await api.slow('/api/companies/from-backup', { data: await fileAsBase64(file), key: locked ? key : undefined, name: name.trim() || undefined }, 10);
+      setCompanyToken(r.id, r.token);
+      setMade(r);
+      onDone();
+      nav.toast(`"${r.name}" brought in as company ${r.id}`);
+    } catch (e: any) { nav.toast(e.message, true); } finally { setBusy(false); }
+  };
+  const cloud = nav.meta?.host === 'cloud';
+  return (
+    <div className="panel" style={{ padding: 14, marginTop: 16 }} data-bring-in>
+      <b>Bring in a Stockwell backup (.swbk)</b>
+      <p className="hint" style={{ marginTop: 4 }}>{cloud
+        ? 'Moves a company up from Stockwell on the office PC (Backup → Save the books for Stockwell Cloud), or brings back a downloaded or nightly backup. It becomes a new company here; nothing else changes.'
+        : 'Opens a company from Stockwell Cloud (a downloaded backup, or a nightly one from Google Drive or GitHub) as a new company on this PC. Nothing else changes.'}</p>
+      <div className="form" data-form style={{ margin: 0, maxWidth: 620 }}>
+        <Row label="Backup file"><input type="file" accept=".swbk" aria-label="Backup file" onChange={(e) => choose(e.target.files?.[0] ?? null)} /></Row>
+        {file && locked && <Row label="Backup key"><input className="f" aria-label="Backup key" value={key} onChange={(e) => setKey(e.target.value)} placeholder="XXXX-XXXX-…" autoComplete="off" spellCheck={false} /></Row>}
+        {file && <Row label="Name"><input className="f" aria-label="Name for the company" value={name} onChange={(e) => setName(e.target.value)} placeholder="As in the backup" /></Row>}
+        <div className="actions"><button className="btn primary" disabled={!file || busy || (locked && !key.trim())} onClick={go}>{busy ? 'Bringing in…' : 'Bring in'}</button></div>
+      </div>
+      {made && (
+        <p role="status">
+          <b>{made.name}</b> is company {made.id}{made.vouchers !== null ? ` with ${made.vouchers} vouchers` : ''}, from a backup made {new Date(made.made_at).toLocaleString('en-IN')}.
+          {made.addedLogin ? ' Your login was added to it as an Owner, since the backup had no login of your name.' : ''}{' '}
+          <button className="btn small" onClick={() => nav.openCompany(made.id)}>Open it</button>
+        </p>
+      )}
     </div>
   );
 }

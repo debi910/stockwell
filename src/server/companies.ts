@@ -9,6 +9,8 @@ import { openDb, rawDatabase, type DB } from './db';
 import { Books, BooksError } from './books';
 import { Users } from './users';
 import { financialYear, todayISO } from '../core/dates';
+import { bringIn, copyUsers, freeName, USER_COPY_COLUMNS, type Snapshot, type UserCopy } from './snapshot';
+import { setupBooks } from './schema';
 
 export interface Company {
   id: string;
@@ -155,9 +157,7 @@ export class CompanyStore {
       c = this.make(id, path.join(folder, 'stockwell.db'), folder);
       const from = input.books_from === undefined || input.books_from === '' ? financialYear(todayISO()).start : input.books_from;
       c.books.updateCompany({ ...(name ? { name } : {}), books_from: from } as never);
-      const users = usersFrom ? usersFrom.db.prepare(`SELECT name, role, salt, hash, active FROM users`).all() as Record<string, unknown>[] : [];
-      const ins = c.books.db.prepare(`INSERT INTO users (name, role, salt, hash, active) VALUES (@name, @role, @salt, @hash, @active)`);
-      for (const u of users) ins.run(u);
+      if (usersFrom) copyUsers(c.books.db, usersFrom.db.prepare(`SELECT ${USER_COPY_COLUMNS} FROM users`).all() as UserCopy[]);
     } catch (e) {
       // A refused name or date must not leave a half-made company behind.
       try { c?.books.db.close(); } catch { /* ignore */ }
@@ -167,6 +167,23 @@ export class CompanyStore {
     }
     this.open.set(id, c);
     return c;
+  }
+
+  /** A new company holding a Stockwell backup's books (a .swbk from Stockwell Cloud or another PC). */
+  createFromBackup(snap: Snapshot, o: { name?: string; from?: Books; importer?: string | null }): { company: Company; name: string; addedLogin: boolean } {
+    const name = freeName(o.name || snap.company?.name || '', this.list().map((c) => c.name), snap.made_at);
+    const c = this.create({ name });
+    try {
+      const users = o.from ? o.from.db.prepare(`SELECT ${USER_COPY_COLUMNS} FROM users`).all() as UserCopy[] : [];
+      const r = bringIn(c.books.db, snap, { name, usersFrom: users, importer: users.find((u) => u.name === o.importer) ?? null });
+      setupBooks(c.books.db);
+      return { company: c, ...r };
+    } catch (e) {
+      try { c.books.db.close(); } catch { /* ignore */ }
+      this.open.delete(c.id);
+      fs.rmSync(c.folder, { recursive: true, force: true });
+      throw e;
+    }
   }
 
   /** Puts another books file (a backup) in place of a company's books. The company is closed while it is swapped. */

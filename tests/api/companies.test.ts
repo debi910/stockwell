@@ -379,3 +379,63 @@ describe('Tally voucher types', () => {
     expect(stockwellType('Something odd', 'Something odd', new Map())).toBeNull();
   });
 });
+
+describe('a Stockwell backup (.swbk) brought in as a new company', () => {
+  it('saves the books as one file and brings them back as another company, the same to the paisa', async () => {
+    const call = callIn('100000');
+    const m = await seedDistributor(call);
+    await call('POST', '/api/vouchers', { type: 'purchase', date: '2026-10-01', partyId: m.supplier.id, refNo: 'P/1', lines: [{ itemId: m.ghee.id, qty: 30, rate: 55000 }] });
+    await call('POST', '/api/vouchers', { type: 'sales', date: '2026-10-05', partyId: m.ramesh.id, lines: [{ itemId: m.ghee.id, qty: 12, rate: 60000 }] });
+    const dl = await built.app.inject({ method: 'GET', url: '/api/backup/download', headers: { 'x-stockwell-company': '100000' } });
+    expect(dl.statusCode).toBe(200);
+    expect(dl.headers['content-type']).toBe('application/octet-stream');
+    expect(dl.headers['content-disposition']).toMatch(/^attachment; filename="Samal Distributors \d{4}-\d{2}-\d{2}\.swbk"$/);
+    const data = dl.rawPayload.toString('base64');
+    expect(dl.rawPayload.subarray(0, 5).toString('latin1')).toBe('SWBK\x00');
+
+    const made = await call('POST', '/api/companies/from-backup', { data });
+    // Its name is taken, so it gets the backup's date.
+    expect(made.name).toMatch(/^Samal Distributors \(backup \d{4}-\d{2}-\d{2}\)$/);
+    expect(made).toMatchObject({ id: '100001', vouchers: 2, addedLogin: false });
+    const tb = (id: string) => callIn(id)('GET', '/api/reports/trial-balance?asOf=2026-10-31');
+    expect(await tb('100001')).toEqual(await tb('100000'));
+    expect(await callIn('100001')('GET', '/api/reports/stock-summary?asOf=2026-10-31')).toEqual(await call('GET', '/api/reports/stock-summary?asOf=2026-10-31'));
+    // New entries in the copy carry on its own numbering, and the original is untouched.
+    await callIn('100001')('POST', '/api/vouchers', { type: 'sales', date: '2026-10-06', partyId: m.ramesh.id, lines: [{ itemId: m.ghee.id, qty: 1, rate: 60000 }] });
+    expect((await call('GET', '/api/companies/list')).companies.map((c: any) => [c.id, c.vouchers])).toEqual([['100000', 2], ['100001', 3]]);
+    // A chosen name is used; a damaged file is refused without leaving a folder behind.
+    expect((await call('POST', '/api/companies/from-backup', { data, name: 'Samal Copy' })).name).toBe('Samal Copy');
+    const bad = Buffer.from(dl.rawPayload); bad[bad.length - 5] ^= 0xff;
+    await expect(call('POST', '/api/companies/from-backup', { data: bad.toString('base64') })).rejects.toThrow(/damaged/);
+    await expect(call('POST', '/api/companies/from-backup', { data: 'not base64!' })).rejects.toThrow(/did not arrive whole/);
+    await expect(call('POST', '/api/companies/from-backup', {})).rejects.toThrow(/Choose a backup file/);
+    expect(fs.readdirSync(path.join(dir, 'Companies')).sort()).toEqual(['100000', '100001', '100002']);
+  });
+
+  it('keeps logins: the backup\'s own, or the bringer\'s when it has none', async () => {
+    const call = callIn('100000');
+    await call('PUT', '/api/company', { name: 'No Logins Co' });
+    const plain = (await built.app.inject({ method: 'GET', url: '/api/backup/download', headers: { 'x-stockwell-company': '100000' } })).rawPayload.toString('base64');
+    // Logins are turned on here after the backup was made.
+    await call('POST', '/api/users', { name: 'Papa', role: 'owner', password: 'secret1' });
+    const tok = (await call('POST', '/api/login', { name: 'Papa', password: 'secret1' })).token;
+    const as = (id: string) => async (method: string, url: string, payload?: unknown) => {
+      const r = await built.app.inject({ method: method as never, url, payload: payload as never, headers: { 'x-stockwell-company': id, 'x-stockwell-token': tok } });
+      return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null };
+    };
+    const r = await as('100000')('POST', '/api/companies/from-backup', { data: plain, name: 'From Old Backup' });
+    expect(r.status).toBe(200);
+    expect(r.body.token).toMatch(/^[0-9a-f]{48}$/);
+    // The backup had no logins, so this company's came along, and the bringer is logged in to it.
+    const l = await built.app.inject({ method: 'GET', url: '/api/ledgers', headers: { 'x-stockwell-company': r.body.id, 'x-stockwell-token': r.body.token } });
+    expect(l.statusCode).toBe(200);
+    expect((await call('POST', '/api/login', { name: 'Papa', password: 'secret1' }).catch(() => null))).toBeTruthy();
+    // A Billing operator may not bring in or take out the books.
+    await as('100000')('POST', '/api/users', { name: 'Bill', role: 'operator', password: 'bill123' });
+    const op = (await call('POST', '/api/login', { name: 'Bill', password: 'bill123' })).token;
+    for (const [method, url] of [['POST', '/api/companies/from-backup'], ['GET', '/api/backup/download']]) {
+      const x = await built.app.inject({ method: method as never, url, payload: method === 'POST' ? { data: plain } as never : undefined, headers: { 'x-stockwell-company': '100000', 'x-stockwell-token': op } });
+      expect(x.statusCode).toBe(403);
+    }
+  });
+});

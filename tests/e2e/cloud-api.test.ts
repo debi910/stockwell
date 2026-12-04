@@ -120,7 +120,11 @@ describe.runIf(onCloud)('Stockwell Cloud', () => {
 
   it('says plainly which PC-only tools are not in the cloud yet', async () => {
     const owner = await loginCookie(CLOUD_OWNER.name, CLOUD_OWNER.password);
-    for (const [method, path] of [['POST', '/api/backup'], ['POST', '/api/export/companies'], ['GET', '/api/tally/companies'], ['GET', '/api/backup/cloud-folders']]) {
+    const backup = await raw('/api/backup', { body: {}, cookie: owner });
+    expect(backup.status).toBe(400);
+    expect(backup.body.error).toMatch(/Backups are not set up on this server yet/);
+    expect((await raw('/api/backup/status', { cookie: owner })).body).toMatchObject({ set_up: false, places: [] });
+    for (const [method, path] of [['POST', '/api/export/companies'], ['GET', '/api/tally/companies'], ['GET', '/api/backup/cloud-folders']]) {
       const r = await raw(path, { method, body: method === 'POST' ? {} : undefined, cookie: owner });
       expect(r.status).toBe(400);
       expect(r.body.error).toMatch(/office PC/);

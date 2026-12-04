@@ -11,6 +11,7 @@ import { serve } from '@hono/node-server';
 import { Hono, type Context } from 'hono';
 import { CompanyStore, companyContext, perCompany, type Company } from './companies';
 import { rawDatabase } from './db';
+import { fileFromBody, unpackSnapshot } from './snapshot';
 import { Books, BooksError } from './books';
 import { fetchTallyCompanies } from './tally';
 import { importJob, startTallyImport } from './tallyImport';
@@ -67,7 +68,7 @@ function hostAllowed(host: string | undefined): boolean {
 type NodeBindings = { incoming?: { socket?: { remoteAddress?: string } } };
 
 export interface InjectOptions { method?: string; url: string; payload?: unknown; headers?: Record<string, string>; remoteAddress?: string }
-export interface InjectResult { statusCode: number; body: string; headers: Record<string, string>; json(): any }
+export interface InjectResult { statusCode: number; body: string; /** The bytes as sent (a file download). */ rawPayload: Buffer; headers: Record<string, string>; json(): any }
 
 /** The PC server: answers on the office network, or in-process for tests and the desktop app's own checks. */
 export class PcServer {
@@ -92,10 +93,11 @@ export class PcServer {
     const method = (o.method ?? 'GET').toUpperCase();
     const res = await this.hono.fetch(new Request(new URL(o.url, 'http://localhost'), { method, headers, body: method === 'GET' || method === 'HEAD' ? undefined : body }),
       { incoming: { socket: { remoteAddress: o.remoteAddress ?? '127.0.0.1' } } });
-    const text = await res.text();
+    const raw = Buffer.from(await res.arrayBuffer());
+    const text = raw.toString('utf8');
     const h: Record<string, string> = {};
     res.headers.forEach((v, k) => { h[k] = v; });
-    return { statusCode: res.status, body: text, headers: h, json: () => JSON.parse(text) };
+    return { statusCode: res.status, body: text, rawPayload: raw, headers: h, json: () => JSON.parse(text) };
   }
 
   listen(o: { port: number; host: string }): Promise<string> {
@@ -187,6 +189,15 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
     const token = req.user ? c.users.sessionFor(req.user.name) : null;
     return { ...store.list().find((x) => x.id === c.id), token };
   });
+
+  // A Stockwell backup (.swbk, from the cloud or another PC) brought in as a new company.
+  r.post('/api/companies/from-backup', async (req) => {
+    const b = (req.body ?? {}) as { data?: unknown; key?: unknown; name?: unknown };
+    const snap = await unpackSnapshot(fileFromBody(b.data), typeof b.key === 'string' && b.key ? b.key : undefined);
+    const made = store.createFromBackup(snap, { name: typeof b.name === 'string' ? b.name : undefined, from: current().books, importer: req.user?.name ?? null });
+    const token = req.user ? made.company.users.sessionFor(req.user.name) : null;
+    return { ...store.list().find((x) => x.id === made.company.id), token, addedLogin: made.addedLogin, made_at: snap.made_at };
+  }, { bodyLimit: 300 * 1024 * 1024 });
 
   // ----- TallyPrime, export folders and backups: the PC only -----
   const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 100) : undefined);

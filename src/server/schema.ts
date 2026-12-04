@@ -323,6 +323,9 @@ function migrate(db: DB) {
     CREATE TABLE IF NOT EXISTS bill_links (
       key TEXT PRIMARY KEY, voucher_id INTEGER NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS bill_links_voucher ON bill_links(voucher_id);
+    -- v0.5: the cloud's backups of these books: when, where to, and whether each copy was checked.
+    CREATE TABLE IF NOT EXISTS backup_runs (
+      id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, ok INTEGER NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '[]');
   `);
   db.exec(`UPDATE vouchers SET party_gstin=COALESCE((SELECT gstin FROM ledgers WHERE id=vouchers.party_id),''),
     party_state=COALESCE(place_of_supply,'') WHERE party_gstin='' AND party_state='' AND party_id IS NOT NULL`);

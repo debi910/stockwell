@@ -2,9 +2,10 @@
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+/** Today in India (IST, UTC+5:30, no summer time), whatever the computer's clock zone: Stockwell Cloud's
+ *  servers run on UTC, where the day would otherwise turn at 5:30 am. */
 export function todayISO(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 }
 
 export function addDays(iso: string, days: number): string {

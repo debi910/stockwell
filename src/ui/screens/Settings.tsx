@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, desktop, openExternal, saveTextFile, setToken, getToken, getCompany } from '../api';
+import { api, desktop, downloadFile, openExternal, saveTextFile, setToken, getToken, getCompany } from '../api';
 import { Row, Select, Text } from '../components/Field';
 import { confirmBox, promptBox } from '../components/Dialog';
 import { useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle } from '../nav';
@@ -597,6 +597,58 @@ function EwbInput({ value, onSave }: { value: string | null; onSave: (v: string)
 }
 
 // ---------------- Backup ----------------
+const sizeText = (b: number) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
+
+/** Stockwell Cloud: nightly locked copies to Google Drive and GitHub, back up now, a restore drill, and a download. */
+function CloudBackup() {
+  const nav = useNav();
+  const [st, setSt] = useState<any>(null);
+  const [busy, setBusy] = useState('');
+  const load = useCallback(() => api.get('/api/backup/status').then(setSt).catch((e) => nav.toast(e.message, true)), []);
+  useEffect(() => { load(); }, [load]);
+  const run = async (drill: boolean) => {
+    setBusy(drill ? 'drill' : 'now');
+    try {
+      const r = await api.slow('/api/backup', { drill }, 5);
+      nav.toast(drill ? 'Backup done, and the restore drill brought the books back whole' : `Backup done (${r.places.map((p: any) => p.place).join(' and ')})`);
+    } catch (e: any) { nav.toast(e.message, true); } finally { setBusy(''); load(); nav.refreshCompany(); }
+  };
+  const last = st?.runs?.[0];
+  return (
+    <div className="form" style={{ maxWidth: 720 }}>
+      <h2>Backup</h2>
+      <p className="hint">The books of {nav.company.name || 'this company'} are kept on Cloudflare, and every save is stored at once. Each night at 2 am a copy, locked with the firm's backup key, goes to {st?.places?.length ? <b>{st.places.join(' and ')}</b> : 'the backup places'}. Each copy is fetched back and checked; every Sunday it is also opened whole (a restore drill). The last 30 days are kept, and the 1st of every month for good.</p>
+      {st && !st.set_up && <p className="tag warn" style={{ display: 'block', padding: 8 }}>Nightly backups are not set up on this server yet. Until they are, download a copy below now and then.</p>}
+      {(st?.problems ?? []).map((p: string) => <p key={p} className="tag bad" style={{ display: 'block', padding: 8 }}>{p}</p>)}
+      <Row label="Last good backup">{nav.company.last_cloud_backup ? <b>{new Date(nav.company.last_cloud_backup).toLocaleString('en-IN')}</b> : <span className="tag warn">Never</span>}</Row>
+      {nav.company.backup_error && <p className="tag bad" style={{ display: 'block', padding: 8 }}>Last backup problem: {nav.company.backup_error}</p>}
+      <div className="actions" style={{ justifyContent: 'flex-start' }}>
+        <button className="btn primary go" disabled={!!busy || !st?.set_up} onClick={() => run(false)} autoFocus>{busy === 'now' ? 'Backing up…' : 'Back up now'}</button>
+        <button className="btn" disabled={!!busy || !st?.set_up} onClick={() => run(true)}>{busy === 'drill' ? 'Backing up and checking…' : 'Back up and run a restore drill'}</button>
+        <button className="btn" onClick={() => downloadFile('/api/backup/download', 'Stockwell books.swbk').then((n) => nav.toast(`Downloaded ${n}`)).catch((e) => nav.toast(e.message, true))}>Download the books (.swbk)</button>
+      </div>
+      <p className="hint">The download is the whole company in one file, not locked: keep it safe. Stockwell on the office PC can open it (Companies → Bring in a Stockwell Cloud backup).</p>
+      {st?.runs?.length > 0 && (
+        <table className="r" style={{ marginTop: 12 }} aria-label="Recent backups">
+          <thead><tr><th>When</th><th>How</th><th>Where</th><th className="num">Size</th><th>Result</th></tr></thead>
+          <tbody>
+            {st.runs.slice(0, 10).map((r: any) => (
+              <tr key={r.at}>
+                <td>{new Date(r.at).toLocaleString('en-IN')}</td>
+                <td>{r.kind === 'nightly' ? 'Nightly' : 'Back up now'}{r.drill ? ' + drill' : ''}</td>
+                <td>{(r.places ?? []).map((p: any) => <span key={p.place} className={`tag ${p.ok ? 'good' : 'bad'}`} title={p.error ?? ''} style={{ marginRight: 4 }}>{p.place}</span>)}</td>
+                <td className="num">{r.bytes ? sizeText(r.bytes) : ''}</td>
+                <td>{r.ok ? <span className="tag good">Checked</span> : <span className="tag bad" title={r.error ?? ''}>{r.error ?? r.places?.find((p: any) => !p.ok)?.error ?? r.drill?.error ?? 'Failed'}</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {last?.drill && <p className="hint">Last restore drill: {last.drill.ok ? `the copy from ${last.drill.place} came back whole (${last.drill.checked?.vouchers} vouchers, ${last.drill.checked?.ledgers} ledgers).` : last.drill.error}</p>}
+    </div>
+  );
+}
+
 export function BackupScreen() {
   const nav = useNav();
   const [dataDir, setDataDir] = useState<string>('');
@@ -626,13 +678,7 @@ export function BackupScreen() {
   useKeyBar(cloud ? [] : [{ key: 'Ctrl+A', label: 'Back up now', run }], [run, cloud]);
   useScreenKeys((e) => { if (!cloud && e.ctrlKey && e.key.toLowerCase() === 'a') { run(); return true; } return false; });
   const dir = nav.company.backup_dir || nav.company.default_backup_dir;
-  if (cloud) return (
-    <div className="form" style={{ maxWidth: 640 }}>
-      <h2>Backup</h2>
-      <p className="hint">The books of {nav.company.name || 'this company'} are kept on Cloudflare. Every save is stored at once on Cloudflare's servers, and the company can be rewound to any moment of the last 30 days if something goes wrong.</p>
-      <p className="hint">Nightly copies to the firm's Google Drive and a copy on the office PC are being added next. Until then, an Owner can export the books as Tally XML files at any time (Gateway → Export).</p>
-    </div>
-  );
+  if (cloud) return <CloudBackup />;
   return (
     <div className="form" style={{ maxWidth: 640 }}>
       <h2>Backup</h2>
@@ -648,6 +694,11 @@ export function BackupScreen() {
         {!dir && <button className="btn" onClick={() => nav.push({ name: 'company' })}>Open Company settings</button>}
       </div>
       {last && <p className="hint">Saved as <b>{last}</b></p>}
+      <div className="section-title" style={{ gridColumn: 'auto', marginTop: 16 }}>To move to Stockwell Cloud</div>
+      <p className="hint">Saves this company's whole books as one file (.swbk). In Stockwell Cloud, an Owner brings it in from Select Company → Bring in a Stockwell backup. The file is not locked: keep it safe.</p>
+      <div className="actions" style={{ justifyContent: 'flex-start' }}>
+        <button className="btn" onClick={() => downloadFile('/api/backup/download', 'Stockwell books.swbk').then((n) => nav.toast(`Saved ${n} in Downloads`)).catch((e) => nav.toast(e.message, true))}>Save the books for Stockwell Cloud (.swbk)</button>
+      </div>
       <div className="section-title" style={{ gridColumn: 'auto', marginTop: 16 }}>To restore</div>
       {desktop?.restore ? (
         <>
