@@ -117,7 +117,7 @@ export const desktop = window.stockwell;
 
 export async function saveTextFile(fileName: string, content: string): Promise<string | null> {
   if (desktop) return desktop.saveFile(fileName, content);
-  const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }));
+  const url = URL.createObjectURL(new Blob([content], { type: fileName.endsWith('.txt') ? 'text/plain' : 'application/json' }));
   const a = document.createElement('a');
   a.href = url;
   a.download = fileName;

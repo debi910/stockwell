@@ -215,3 +215,7 @@ table.lines tr.empty td { height: 26px; }
 
 /* Logging in again on top of open work. */
 .relogin { position: fixed; inset: 0; z-index: 60; background: color-mix(in srgb, var(--cream) 94%, transparent); overflow: auto; }
+
+/* ---------- the cloud's plan, two-step login ---------- */
+.licence-note { background: var(--bad); color: #fff; padding: 0 10px; border-radius: 3px; font-weight: 600; }
+ol.codes { columns: 2; max-width: 360px; font-size: 15px; letter-spacing: .04em; }

@@ -363,7 +363,9 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
             <button className="linkish" title="Change which PC keeps the books"
               onClick={async () => { if (await confirmBox('Change this PC\'s setup (main PC, or connect to another PC)?\nStockwell will restart.')) window.stockwell?.resetConnection(getToken()).catch((e) => nav.toast(String(e.message ?? e).replace(/^Error invoking remote method '\w+': (Error: )?/, ''), true)); }}>{conn}{pcs > 1 ? ` · ${pcs} PCs working` : ''}</button>
           ) : <span>Stockwell {meta.version ?? '0.2'}</span>}
-          <span>Enter: next field · Ctrl+A: save · Alt+C: create · Esc: back</span>
+          {meta.licence?.state === 'paused' ? <span className="licence-note" role="alert">This Stockwell account is paused. The books are kept safe; ask the person who looks after Stockwell to switch it back on.</span>
+            : meta.licence?.state === 'read-only' ? <span className="licence-note" role="status">The plan ended on {shortDate(meta.licence.valid_until)}: everything can be seen, printed and taken out, but nothing new saved until it is renewed.</span>
+            : <span>Enter: next field · Ctrl+A: save · Alt+C: create · Esc: back</span>}
         </footer>
       </div>
       {calc && <Calculator onClose={() => setCalc(false)} />}

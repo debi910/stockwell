@@ -162,8 +162,14 @@ export function UsersScreen({ active }: { active: boolean }) {
     const p = await promptBox(`New password for ${u.name}`, { secret: true });
     if (p) update(u.id, { password: p });
   };
+  const switchOffTwoStep = async (u: any) => {
+    if (await confirmBox(`Switch off two-step login for ${u.name}? Do this when the phone with the app is lost. ${u.name} logs in with the password alone until they turn it on again, and is logged out now.`, { yes: 'Switch off', danger: true })) {
+      update(u.id, { twoStep: false });
+    }
+  };
   return (
     <div className="report">
+      {!first && <TwoStepPanel onChange={load} />}
       {first && (
         <div className="panel" style={{ padding: 14, marginBottom: 14 }}>
           <b>Logins are off.</b> <span className="subtle">Anyone who opens Stockwell can do everything. Make the Owner's login first; after that, Stockwell asks for a name and password when it opens.</span>
@@ -171,15 +177,17 @@ export function UsersScreen({ active }: { active: boolean }) {
       )}
       {!first && (
         <table className="r" style={{ marginBottom: 16 }}>
-          <thead><tr><th>Name</th><th>Role</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>Role</th><th>Status</th><th>Two-step login</th><th /></tr></thead>
           <tbody>
             {users.map((u) => (
               <tr key={u.id}>
                 <td>{u.name}</td>
                 <td>{u.role === 'owner' ? 'Owner' : 'Billing operator'}</td>
                 <td>{u.active ? <span className="tag good">Active</span> : <span className="tag bad">Disabled</span>}</td>
+                <td>{u.two_step ? <span className="tag good">On</span> : <span className="subtle">Off</span>}</td>
                 <td className="num">
                   <button className="btn small" onClick={() => resetPassword(u)}>Change password</button>{' '}
+                  {!!u.two_step && <><button className="btn small" onClick={() => switchOffTwoStep(u)}>Switch off two-step</button>{' '}</>}
                   <button className="btn small" onClick={() => update(u.id, { active: !u.active })}>{u.active ? 'Disable' : 'Enable'}</button>
                 </td>
               </tr>
@@ -207,6 +215,70 @@ export function UsersScreen({ active }: { active: boolean }) {
   );
 }
 
+// ---------------- Two-step login (for the user who is logged in) ----------------
+function TwoStepPanel({ onChange }: { onChange: () => void }) {
+  const nav = useNav();
+  const [state, setState] = useState<{ on: boolean; recoveryLeft: number } | null>(null);
+  const [setup, setSetup] = useState<{ secret: string; qr: string } | null>(null);
+  const [code, setCode] = useState('');
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const load = useCallback(() => { onChange(); return api.get('/api/two-step').then(setState).catch(() => setState(null)); }, [onChange]);
+  useEffect(() => { load(); }, [load]);
+  if (!state && !codes) return null; // the main PC without a login: nothing to protect with a phone
+  const start = async () => {
+    try { setSetup(await api.post('/api/two-step/start')); setCode(''); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  const confirm = async () => {
+    try {
+      const r = await api.post('/api/two-step/confirm', { code });
+      setCodes(r.recoveryCodes); setSetup(null); load();
+      nav.toast('Two-step login is on');
+    } catch (e: any) { nav.toast(e.message, true); }
+  };
+  const off = async () => {
+    const p = await promptBox('Your password, to switch off two-step login', { secret: true });
+    if (!p) return;
+    try { await api.post('/api/two-step/off', { password: p }); load(); nav.toast('Two-step login is off'); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  const saveCodes = async () => {
+    const where = await saveTextFile('Stockwell recovery codes.txt', `Stockwell recovery codes\nEach code logs you in once, in place of the phone app's code.\n\n${codes!.join('\n')}\n`);
+    if (where) nav.toast(`Saved: ${where}`);
+  };
+  return (
+    <div className="panel" style={{ padding: 14, marginBottom: 14, maxWidth: 720 }} data-two-step>
+      <b>Your two-step login</b>{' '}
+      {codes ? (
+        <div>
+          <p>Two-step login is on. Keep these <b>recovery codes</b> somewhere safe, away from the phone (print them or save them). Each one logs you in once if the phone is lost. They are shown only now.</p>
+          <ol className="codes" aria-label="Recovery codes">{codes.map((c) => <li key={c}><code>{c}</code></li>)}</ol>
+          <div className="actions"><button className="btn" onClick={saveCodes}>Save the codes</button><button className="btn primary" onClick={() => setCodes(null)}>I have kept them</button></div>
+        </div>
+      ) : setup ? (
+        <div>
+          <p>1. On your phone, open <b>Google Authenticator</b> or <b>Microsoft Authenticator</b> (free), tap <b>+</b> and scan this code.</p>
+          <img src={setup.qr} alt="QR code for the phone app" width={180} height={180} style={{ background: '#fff', padding: 6 }} />
+          <p className="hint">Cannot scan? Type this key in the app instead: <code aria-label="Setup key">{setup.secret.replace(/(.{4})/g, '$1 ').trim()}</code></p>
+          <p>2. Type the 6 digits the app now shows for Stockwell.</p>
+          <div className="form" data-form style={{ margin: 0 }}>
+            <Row label="Code"><Text name="Two-step code" value={code} onChange={setCode} autoFocus /></Row>
+            <div className="actions"><button className="btn" onClick={() => setSetup(null)}>Cancel</button><button className="btn primary go" onClick={confirm}>Turn on</button></div>
+          </div>
+        </div>
+      ) : state!.on ? (
+        <span>
+          <span className="tag good">On</span> <span className="subtle">Logging in asks for the code from your phone. {state!.recoveryLeft} recovery {state!.recoveryLeft === 1 ? 'code' : 'codes'} left.</span>{' '}
+          <button className="btn small" onClick={off}>Switch off</button>
+        </span>
+      ) : (
+        <span>
+          <span className="subtle">Off. With it on, a stolen password alone cannot open the books: logging in also asks for a code from your phone.</span>{' '}
+          <button className="btn small primary" onClick={start}>Turn on two-step login</button>
+        </span>
+      )}
+    </div>
+  );
+}
+
 function PasswordField({ value, onChange, name = 'Password' }: { value: string; onChange: (v: string) => void; name?: string }) {
   return (
     <input className="f" type="password" name={name} aria-label={name} value={value} autoComplete="off" onChange={(e) => onChange(e.target.value)}
@@ -218,24 +290,48 @@ function PasswordField({ value, onChange, name = 'Password' }: { value: string; 
 export function LoginScreen({ onLogin, note }: { onLogin: (user: any) => void; note?: string }) {
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
+  // Two-step login: after the right password, the code from the phone app.
+  const [needCode, setNeedCode] = useState(false);
   const [err, setErr] = useState('');
   const submit = async () => {
     try {
-      const r = await api.post('/api/login', { name, password });
+      const r = await api.post('/api/login', { name, password, ...(needCode ? { code } : {}) });
       setToken(r.token);
       onLogin(r.user);
-    } catch (e: any) { setErr(e.message); setPassword(''); }
+    } catch (e: any) {
+      if (e.code === 'two-step') {
+        // The first time this only means "now the code"; after that the code was wrong.
+        setErr(needCode ? e.message : '');
+        setNeedCode(true);
+        setCode('');
+        (document.querySelector('input[name="Code"]') as HTMLInputElement | null)?.focus();
+      } else {
+        setErr(e.message);
+        setPassword('');
+        setNeedCode(false);
+        setCode('');
+      }
+    }
   };
   return (
     <div className="login">
       <form className="login-card" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <div className="brand-big"><img src="./logo.svg" alt="" />Stockwell</div>
         {note && <p className="hint" role="status">{note}</p>}
-        <label>Name of user<input className="f" autoFocus value={name} onChange={(e) => setName(e.target.value)} aria-label="Name of user" autoComplete="username" /></label>
-        <label>Password<input className="f" type="password" value={password} onChange={(e) => setPassword(e.target.value)} aria-label="Password" autoComplete="current-password" /></label>
+        <label>Name of user<input className="f" autoFocus value={name} onChange={(e) => { setName(e.target.value); setNeedCode(false); }} aria-label="Name of user" autoComplete="username" /></label>
+        <label>Password<input className="f" type="password" value={password} onChange={(e) => { setPassword(e.target.value); setNeedCode(false); }} aria-label="Password" autoComplete="current-password" /></label>
+        {needCode && (
+          <label>Code from the phone app
+            <input className="f" name="Code" autoFocus value={code} onChange={(e) => setCode(e.target.value)} aria-label="Code from the phone app"
+              inputMode="text" autoComplete="one-time-code" maxLength={12} placeholder="6 digits, or a recovery code" />
+          </label>
+        )}
         <div className="err" role="alert">{err}</div>
         <button className="btn primary" type="submit">Log in</button>
-        <p className="hint">Forgot your password? Ask the Owner to set a new one in Company settings → Users and passwords.</p>
+        <p className="hint">{needCode
+          ? 'Open Google Authenticator (or the app you set up) and type the 6 digits shown for Stockwell. Lost the phone? Type one of your recovery codes, or ask another Owner to switch off your two-step login.'
+          : 'Forgot your password? Ask the Owner to set a new one in Company settings → Users and passwords.'}</p>
       </form>
     </div>
   );

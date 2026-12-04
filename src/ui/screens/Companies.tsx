@@ -7,7 +7,7 @@ import { Row, Text } from '../components/Field';
 import { isOwner, useKeyBar, useNav, useTitle } from '../nav';
 import { parseDate, shortDate, todayISO } from '../format';
 
-export interface CompanyRow { id: string; name: string; books_from: string; gstin: string; city: string; folder: string; vouchers: number; last_entry: string | null; error?: string }
+export interface CompanyRow { id: string; name: string; books_from: string; gstin: string; city: string; folder: string; vouchers: number | null; last_entry: string | null; error?: string }
 
 const fyStart = (iso: string) => { const [y, m] = iso.split('-').map(Number); return `${m >= 4 ? y : y - 1}-04-01`; };
 
@@ -39,7 +39,7 @@ export function CompanyList({ companies, current, onOpen, onCreated, canCreate }
                   {c.error && <div className="subtle" style={{ color: 'var(--bad)' }}>{c.error}</div>}</td>
                 <td className="subtle" title={c.folder}>{c.id}</td>
                 <td>{c.books_from ? shortDate(c.books_from) : ''}</td>
-                <td className="num">{c.vouchers}</td>
+                <td className="num">{c.vouchers ?? ''}</td>
                 <td>{c.last_entry ? shortDate(c.last_entry) : ''}</td>
               </tr>
             ))}

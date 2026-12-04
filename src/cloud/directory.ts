@@ -1,57 +1,179 @@
-// Stockwell Cloud's directory: which companies exist (and, later, which customer each belongs to, with its plan
-// and limits). One object for the whole service. Only the Worker and the company objects talk to it.
+// Stockwell Cloud's directory: the customers (each firm using Stockwell, with its plan and limits) and their
+// companies. One object for the whole service. Only the Worker and the company objects talk to it.
 import { DurableObject } from 'cloudflare:workers';
 import type { CloudEnv } from './env';
 
 export interface DirectoryCompany { id: string; name: string; customer: string; created_at: string }
 
+/** What a customer may do. A limit of null means no limit; valid_until '' means it does not end. */
+export interface Customer {
+  id: string;
+  name: string;
+  plan: string;
+  status: 'active' | 'paused';
+  max_companies: number | null;
+  max_users: number | null;
+  valid_until: string;
+  created_at: string;
+}
+
+/** The licence as a company sees it: 'ok', 'read-only' (the plan's time is over: books can be seen and taken
+ *  out, but nothing new saved) or 'paused' (switched off by the service; the books are kept). */
+export interface Licence {
+  customer: string;
+  plan: string;
+  state: 'ok' | 'read-only' | 'paused';
+  valid_until: string;
+  max_users: number | null;
+  max_companies: number | null;
+}
+
 const FIRST_ID = 100000;
+/** The firm Stockwell was made for: every limit off. */
+export const MAIN_CUSTOMER = 'main';
+const CUSTOMER_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
+
+const realDate = (d: string) => { const t = new Date(`${d}T00:00:00Z`); return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === d; };
+const fail = (msg: string): never => { throw new Error(msg); };
+const todayIST = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+
+export function licenceOf(c: Customer, today = todayIST()): Licence {
+  const state = c.status === 'paused' ? 'paused' : c.valid_until && c.valid_until < today ? 'read-only' : 'ok';
+  return { customer: c.id, plan: c.plan, state, valid_until: c.valid_until, max_users: c.max_users, max_companies: c.max_companies };
+}
 
 export class Directory extends DurableObject<CloudEnv> {
   constructor(ctx: DurableObjectState, env: CloudEnv) {
     super(ctx, env);
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS customers (
+    const sql = ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS customers (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'unlimited', created_at TEXT NOT NULL)`);
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS companies (
+    sql.exec(`CREATE TABLE IF NOT EXISTS companies (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, customer TEXT NOT NULL REFERENCES customers(id),
         created_at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('creating','ready')))`);
+    // Added in v0.5 phase 4 (plans and limits); a directory made earlier gets them here.
+    const cols = sql.exec(`PRAGMA table_info(customers)`).toArray().map((r) => r.name as string);
+    const add = (col: string, def: string) => { if (!cols.includes(col)) sql.exec(`ALTER TABLE customers ADD COLUMN ${col} ${def}`); };
+    add('status', "TEXT NOT NULL DEFAULT 'active'");
+    add('max_companies', 'INTEGER DEFAULT NULL');
+    add('max_users', 'INTEGER DEFAULT NULL');
+    add('valid_until', "TEXT NOT NULL DEFAULT ''");
   }
 
-  list(): DirectoryCompany[] {
-    return this.ctx.storage.sql.exec(`SELECT id, name, customer, created_at FROM companies WHERE state='ready' ORDER BY id`).toArray() as unknown as DirectoryCompany[];
+  private get sql() { return this.ctx.storage.sql; }
+
+  list(customer?: string): DirectoryCompany[] {
+    const rows = customer
+      ? this.sql.exec(`SELECT id, name, customer, created_at FROM companies WHERE state='ready' AND customer=? ORDER BY id`, customer)
+      : this.sql.exec(`SELECT id, name, customer, created_at FROM companies WHERE state='ready' ORDER BY id`);
+    return rows.toArray() as unknown as DirectoryCompany[];
   }
 
   has(id: string): boolean {
-    return this.ctx.storage.sql.exec(`SELECT 1 FROM companies WHERE id=? AND state='ready'`, id).toArray().length > 0;
+    return this.sql.exec(`SELECT 1 FROM companies WHERE id=? AND state='ready'`, id).toArray().length > 0;
+  }
+
+  /** The customer a company belongs to, or null. */
+  customerOf(companyId: string): string | null {
+    const r = this.sql.exec(`SELECT customer FROM companies WHERE id=?`, companyId).toArray()[0];
+    return r ? String(r.customer) : null;
+  }
+
+  private customerRow(id: string): Customer | null {
+    const r = this.sql.exec(`SELECT id, name, plan, status, max_companies, max_users, valid_until, created_at FROM customers WHERE id=?`, id).toArray()[0];
+    return (r as unknown as Customer) ?? null;
+  }
+
+  /** The licence of the customer that owns this company. A company not in the directory gets none. */
+  licenceFor(companyId: string): Licence | null {
+    const cust = this.customerOf(companyId);
+    const c = cust ? this.customerRow(cust) : null;
+    return c ? licenceOf(c) : null;
+  }
+
+  private ensureMain() {
+    if (!this.customerRow(MAIN_CUSTOMER)) {
+      this.sql.exec(`INSERT INTO customers (id, name, plan, created_at) VALUES (?, 'Own firm', 'unlimited', ?)`, MAIN_CUSTOMER, new Date().toISOString());
+    }
   }
 
   /** Holds the next company number while the company is being made, so two at once never get the same one. */
-  reserve(name: string, customer = 'main'): string {
-    const sql = this.ctx.storage.sql;
-    if (!sql.exec(`SELECT 1 FROM customers WHERE id=?`, customer).toArray().length) {
-      sql.exec(`INSERT INTO customers (id, name, created_at) VALUES (?, ?, ?)`, customer, customer === 'main' ? 'Own firm' : customer, new Date().toISOString());
-    }
+  reserve(name: string, customer = MAIN_CUSTOMER): string {
+    if (customer === MAIN_CUSTOMER) this.ensureMain();
+    const c = this.customerRow(customer) ?? fail('That customer was not found.');
+    const lic = licenceOf(c);
+    if (lic.state !== 'ok') fail(lic.state === 'paused' ? 'This Stockwell account is paused, so no new company can be made.' : 'The plan has ended, so no new company can be made. The books can still be seen and taken out.');
     const clean = name.trim().toLowerCase();
-    if (clean && sql.exec(`SELECT 1 FROM companies WHERE lower(name)=? AND customer=?`, clean, customer).toArray().length) {
-      throw new Error(`There is already a company called "${name.trim()}".`);
+    if (clean && this.sql.exec(`SELECT 1 FROM companies WHERE lower(name)=? AND customer=?`, clean, customer).toArray().length) {
+      fail(`There is already a company called "${name.trim()}".`);
     }
-    const row = sql.exec(`SELECT MAX(CAST(id AS INTEGER)) AS m FROM companies`).one() as { m: number | null };
+    if (c.max_companies !== null) {
+      const n = (this.sql.exec(`SELECT COUNT(*) AS n FROM companies WHERE customer=?`, customer).one() as { n: number }).n;
+      if (n >= c.max_companies) fail(`The plan allows ${c.max_companies} ${c.max_companies === 1 ? 'company' : 'companies'}. Ask to raise the limit to make another.`);
+    }
+    const row = this.sql.exec(`SELECT MAX(CAST(id AS INTEGER)) AS m FROM companies`).one() as { m: number | null };
     const id = String(row.m ? row.m + 1 : FIRST_ID);
-    if (Number(id) > 999999) throw new Error('No more company numbers are free.');
-    sql.exec(`INSERT INTO companies (id, name, customer, created_at, state) VALUES (?, ?, ?, ?, 'creating')`, id, name.trim(), customer, new Date().toISOString());
+    if (Number(id) > 999999) fail('No more company numbers are free.');
+    this.sql.exec(`INSERT INTO companies (id, name, customer, created_at, state) VALUES (?, ?, ?, ?, 'creating')`, id, name.trim(), customer, new Date().toISOString());
     return id;
   }
 
   ready(id: string, name: string) {
-    this.ctx.storage.sql.exec(`UPDATE companies SET state='ready', name=? WHERE id=?`, name, id);
+    this.sql.exec(`UPDATE companies SET state='ready', name=? WHERE id=?`, name, id);
   }
 
   /** A company that could not be made is let go, so its number is used again. */
   release(id: string) {
-    this.ctx.storage.sql.exec(`DELETE FROM companies WHERE id=? AND state='creating'`, id);
+    this.sql.exec(`DELETE FROM companies WHERE id=? AND state='creating'`, id);
   }
 
   rename(id: string, name: string) {
-    this.ctx.storage.sql.exec(`UPDATE companies SET name=? WHERE id=?`, name, id);
+    this.sql.exec(`UPDATE companies SET name=? WHERE id=?`, name, id);
+  }
+
+  // ----- the service's own controls (behind the service key; see worker.ts) -----
+
+  customers(): (Customer & { companies: DirectoryCompany[] })[] {
+    this.ensureMain();
+    const all = this.sql.exec(`SELECT id, name, plan, status, max_companies, max_users, valid_until, created_at FROM customers ORDER BY created_at, id`).toArray() as unknown as Customer[];
+    return all.map((c) => ({ ...c, companies: this.list(c.id) }));
+  }
+
+  private checkTerms(t: Partial<Customer>) {
+    if (t.name !== undefined && (typeof t.name !== 'string' || !t.name.trim() || t.name.length > 100)) fail('Give the customer a name (up to 100 letters).');
+    if (t.plan !== undefined && (typeof t.plan !== 'string' || !/^[a-z0-9-]{1,30}$/.test(t.plan))) fail('A plan is a short name in small letters, like "basic".');
+    if (t.status !== undefined && !['active', 'paused'].includes(t.status)) fail('Status is active or paused.');
+    for (const k of ['max_companies', 'max_users'] as const) {
+      const v = t[k];
+      if (v !== undefined && v !== null && !(Number.isInteger(v) && v >= 1 && v <= 1000)) fail(`${k} is a whole number from 1 to 1000, or null for no limit.`);
+    }
+    if (t.valid_until !== undefined && t.valid_until !== '' && !(typeof t.valid_until === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(t.valid_until) && realDate(t.valid_until))) {
+      fail('valid_until is a date (YYYY-MM-DD), or empty for no end.');
+    }
+  }
+
+  addCustomer(t: Partial<Customer> & { id: string; name: string }): Customer {
+    if (typeof t.id !== 'string' || !CUSTOMER_ID.test(t.id)) fail('A customer id is 2 to 40 small letters, digits or dashes.');
+    if (this.customerRow(t.id)) fail('That customer id is already used.');
+    this.checkTerms(t);
+    this.sql.exec(`INSERT INTO customers (id, name, plan, status, max_companies, max_users, valid_until, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      t.id, t.name.trim(), t.plan ?? 'basic', t.status ?? 'active', t.max_companies ?? null, t.max_users ?? null, t.valid_until ?? '', new Date().toISOString());
+    return this.customerRow(t.id)!;
+  }
+
+  setTerms(id: string, t: Partial<Customer>): Customer {
+    if (!this.customerRow(id)) fail('That customer was not found.');
+    this.checkTerms(t);
+    for (const k of ['name', 'plan', 'status', 'max_companies', 'max_users', 'valid_until'] as const) {
+      if (t[k] !== undefined) this.sql.exec(`UPDATE customers SET ${k}=? WHERE id=?`, k === 'name' ? String(t.name).trim() : t[k] ?? null, id);
+    }
+    return this.customerRow(id)!;
+  }
+
+  /** A customer with no companies (one just added by mistake) can be taken out. */
+  removeCustomer(id: string) {
+    if (id === MAIN_CUSTOMER) fail('The own firm cannot be removed.');
+    if (this.list(id).length || this.sql.exec(`SELECT 1 FROM companies WHERE customer=?`, id).toArray().length) fail('This customer still has companies.');
+    this.sql.exec(`DELETE FROM customers WHERE id=?`, id);
   }
 }

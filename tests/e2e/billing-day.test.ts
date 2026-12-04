@@ -6,6 +6,7 @@ import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
 import { startServer, onCloud, CLOUD_OWNER, type TestServer } from './server';
 import { todayISO } from '../../src/core/dates';
+import { hotp, stepAt } from '../../src/server/totp';
 
 const shots = process.env.SHOTS_DIR;
 let browser: Browser;
@@ -284,5 +285,55 @@ describe('a billing day', () => {
     await page.keyboard.press('Enter');
     await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
     expect(await page.locator('.topbar .user').innerText()).toBe('Papa');
+  });
+
+  // After the login test above (PC) or with the cloud's Owner: two-step login, set up and used on the screens.
+  it('turns on two-step login with a phone app and logs in with its code', async () => {
+    const me = onCloud ? CLOUD_OWNER : { name: 'Papa', password: 'secret1' };
+    await page.keyboard.press('F3');
+    await page.getByRole('button', { name: 'Users and passwords' }).click();
+    await page.getByRole('button', { name: 'Turn on two-step login' }).click();
+    await page.getByAltText('QR code for the phone app').waitFor();
+    const secret = (await page.getByLabel('Setup key').innerText()).replace(/\s/g, '');
+    expect(secret).toMatch(/^[A-Z2-7]{32}$/);
+    await field('Two-step code').fill(hotp(secret, stepAt(Date.now())));
+    await page.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await page.getByRole('list', { name: 'Recovery codes' }).locator('li').nth(7).waitFor();
+    const codes = await page.getByRole('list', { name: 'Recovery codes' }).locator('li').allInnerTexts();
+    expect(codes).toHaveLength(8);
+    await snap('10-two-step-codes');
+    await page.getByRole('button', { name: 'I have kept them' }).click();
+    await page.getByText(/8 recovery codes left/).waitFor();
+    expect(await page.locator('table.r tr', { hasText: me.name }).locator('.tag.good', { hasText: 'On' }).count()).toBe(1);
+
+    // Log out and in: after the password, the screen asks for the code.
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
+    await page.keyboard.press('Control+q');
+    await page.locator('.modal').getByRole('button', { name: /Log out/ }).click();
+    await page.getByLabel('Name of user').fill(me.name);
+    await page.getByLabel('Password').fill(me.password);
+    await page.keyboard.press('Enter');
+    const codeBox = page.getByLabel('Code from the phone app');
+    await codeBox.waitFor();
+    await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('Code from the phone app');
+    await codeBox.fill('000000' === hotp(secret, stepAt(Date.now()) + 1) ? '111111' : '000000');
+    await page.keyboard.press('Enter');
+    await page.getByText(/That code is not right/).waitFor();
+    await codeBox.fill(hotp(secret, stepAt(Date.now()) + 1));
+    await page.keyboard.press('Enter');
+    await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
+
+    // Switched off again from the same screen, with the password.
+    await page.keyboard.press('F3');
+    await page.getByRole('button', { name: 'Users and passwords' }).click();
+    await page.locator('[data-two-step]').getByRole('button', { name: 'Switch off' }).click();
+    await page.getByRole('alertdialog').locator('input').fill(me.password);
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: 'Turn on two-step login' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();
   });
 });

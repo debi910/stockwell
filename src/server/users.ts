@@ -1,8 +1,14 @@
 import crypto from 'node:crypto';
 import { Books, BooksError } from './books';
+import { base32Encode, matchStep, newSecret, otpauthUri } from './totp';
 
 export type Role = 'owner' | 'operator';
-export interface User { id: number; name: string; role: Role; active: number }
+/** two_step: 1 when the user's login also asks for a code from a phone app. */
+export interface User { id: number; name: string; role: Role; active: number; two_step: number }
+const USER_COLS = `id, name, role, active, (totp_secret<>'') AS two_step`;
+const RECOVERY_CODES = 8;
+/** A recovery code as typed: letters and digits, any case, dashes and spaces ignored. */
+const recoveryKey = (code: string) => crypto.createHash('sha256').update(code.toUpperCase().replace(/[\s-]/g, '')).digest('hex');
 
 const hashOf = (password: string, salt: string) => crypto.scryptSync(password, salt, 32).toString('hex');
 const hashAsync = (password: string, salt: string) =>
@@ -35,11 +41,11 @@ export class Users {
   }
 
   list(): User[] {
-    return this.db.prepare(`SELECT id, name, role, active FROM users ORDER BY role, name`).all() as User[];
+    return this.db.prepare(`SELECT ${USER_COLS} FROM users ORDER BY role, name`).all() as User[];
   }
 
   get(id: number): User {
-    return (this.db.prepare(`SELECT id, name, role, active FROM users WHERE id=?`).get(id) as User) ?? fail('User not found.');
+    return (this.db.prepare(`SELECT ${USER_COLS} FROM users WHERE id=?`).get(id) as User) ?? fail('User not found.');
   }
 
   private checkPassword(p: unknown) {
@@ -63,13 +69,16 @@ export class Users {
     })();
   }
 
-  update(id: number, patch: { role?: Role; active?: boolean; password?: string }): User {
+  update(id: number, patch: { role?: Role; active?: boolean; password?: string; twoStep?: boolean }): User {
     if (!patch || typeof patch !== 'object') fail('Nothing to change.');
     const before = this.get(id);
     const role = patch.role ?? before.role;
     if (!['owner', 'operator'].includes(role)) fail('Role must be Owner or Billing operator.');
     const active = patch.active === undefined ? before.active : patch.active ? 1 : 0;
     if (patch.password !== undefined) this.checkPassword(patch.password);
+    // An Owner can only switch someone's two-step login off (for a lost phone); each user turns it on for themselves.
+    if (patch.twoStep !== undefined && patch.twoStep !== false) fail('Each user turns on two-step login for themselves, from their own login.');
+    const twoStepOff = patch.twoStep === false && !!before.two_step;
     if (before.role === 'owner' && before.active && (role !== 'owner' || !active)) {
       const owners = this.db.prepare(`SELECT COUNT(*) n FROM users WHERE role='owner' AND active=1`).get() as { n: number };
       if (owners.n <= 1) fail('Keep at least one active Owner.');
@@ -80,10 +89,11 @@ export class Users {
         const salt = crypto.randomBytes(16).toString('hex');
         this.db.prepare(`UPDATE users SET salt=?, hash=? WHERE id=?`).run(salt, hashOf(patch.password, salt), id);
       }
-      this.books.audit('user', id, 'update', { role, active, passwordChanged: patch.password !== undefined });
+      if (twoStepOff) this.db.prepare(`UPDATE users SET totp_secret='', totp_pending='', totp_step=0, recovery='[]' WHERE id=?`).run(id);
+      this.books.audit('user', id, 'update', { role, active, passwordChanged: patch.password !== undefined, ...(twoStepOff ? { twoStep: 'off' } : {}) });
     })();
-    // A new password, a new role or a disabled login ends that user's open sessions.
-    if (!active || patch.password !== undefined || role !== before.role) this.endSessions(id);
+    // A new password, a new role, a disabled login or two-step switched off ends that user's open sessions.
+    if (!active || patch.password !== undefined || role !== before.role || twoStepOff) this.endSessions(id);
     return this.get(id);
   }
 
@@ -91,17 +101,36 @@ export class Users {
     this.db.prepare(`DELETE FROM sessions WHERE uid=?`).run(uid);
   }
 
-  async login(name: unknown, password: unknown, from: string): Promise<{ token: string; user: User }> {
+  async login(name: unknown, password: unknown, from: string, code?: unknown): Promise<{ token: string; user: User }> {
     const n = typeof name === 'string' ? name.trim() : '';
     const p = typeof password === 'string' ? password : '';
     const key = `${n.toLowerCase().slice(0, 60)}|${from}`;
     const now = Date.now();
     const f = this.db.prepare(`SELECT count, until FROM login_failures WHERE key=?`).get(key) as { count: number; until: number } | undefined;
     if (f && f.until > now) fail(`Too many wrong tries. Wait ${Math.ceil((f.until - now) / 1000)} seconds and try again.`);
-    const row = this.db.prepare(`SELECT * FROM users WHERE name=? AND active=1`).get(n) as (User & { salt: string; hash: string }) | undefined;
+    type Row = User & { salt: string; hash: string; totp_secret: string; totp_step: number; recovery: string };
+    const row = this.db.prepare(`SELECT * FROM users WHERE name=? AND active=1`).get(n) as Row | undefined;
     // Hash even for an unknown name, so the reply time does not reveal which names exist.
     const hash = await hashAsync(p, row?.salt ?? DUMMY_SALT());
-    const ok = !!row && crypto.timingSafeEqual(Buffer.from(row.hash, 'hex'), Buffer.from(hash, 'hex'));
+    const passwordOk = !!row && crypto.timingSafeEqual(Buffer.from(row.hash, 'hex'), Buffer.from(hash, 'hex'));
+    // Two-step login: the right password alone is not enough. Without a code, ask for one (this is not a miss).
+    const typed = typeof code === 'string' ? code.trim() : '';
+    if (passwordOk && row!.totp_secret && !typed) {
+      const e = new BooksError('Enter the 6-digit code from the phone app (or a recovery code).');
+      e.code = 'two-step';
+      throw e;
+    }
+    let step: number | null = null;
+    let usedRecovery: string[] | null = null;
+    if (passwordOk && row!.totp_secret) {
+      step = matchStep(row!.totp_secret, typed, Date.now(), row!.totp_step);
+      if (step === null && typed.replace(/[\s-]/g, '').length === 10) {
+        const left = JSON.parse(row!.recovery || '[]') as string[];
+        const k = recoveryKey(typed);
+        if (left.includes(k)) usedRecovery = left.filter((x) => x !== k);
+      }
+    }
+    const ok = passwordOk && (!row!.totp_secret || step !== null || usedRecovery !== null);
     if (!ok) {
       const count = (f?.count ?? 0) + 1;
       // After 5 wrong tries, wait 1 minute; it doubles after each further miss (at most 30 minutes).
@@ -111,18 +140,76 @@ export class Users {
           ON CONFLICT(key) DO UPDATE SET count=excluded.count, until=excluded.until, at=excluded.at`).run(key, count, until, Date.now());
         // Old misses are forgotten after a day, so the table stays small.
         this.db.prepare(`DELETE FROM login_failures WHERE at<? AND until<?`).run(Date.now() - 86_400_000, Date.now());
-        this.books.audit('login', row?.id ?? null, 'failed', { name: n.slice(0, 60), from });
+        this.books.audit('login', row?.id ?? null, 'failed', { name: n.slice(0, 60), from, ...(passwordOk ? { reason: 'code' } : {}) });
       })();
+      if (passwordOk) {
+        const e = new BooksError('That code is not right. Codes change every 30 seconds, and each works once. Check the phone\'s time is set automatically.');
+        e.code = 'two-step';
+        throw e;
+      }
       fail('Wrong user name or password.');
     }
     const token = crypto.randomBytes(24).toString('hex');
     this.db.transaction(() => {
       this.db.prepare(`DELETE FROM login_failures WHERE key=?`).run(key);
+      if (step !== null) this.db.prepare(`UPDATE users SET totp_step=? WHERE id=?`).run(step, row!.id);
+      if (usedRecovery) this.db.prepare(`UPDATE users SET recovery=? WHERE id=?`).run(JSON.stringify(usedRecovery), row!.id);
       this.db.prepare(`DELETE FROM sessions WHERE (kind='login' AND last_seen<?) OR (kind='ticket' AND expires<?)`).run(Date.now() - IDLE_MS, Date.now());
       this.db.prepare(`INSERT INTO sessions (key, uid, kind, last_seen, expires) VALUES (?, ?, 'login', ?, 0)`).run(tokenKey(token), row!.id, Date.now());
-      this.books.audit('login', row!.id, 'login', { name: row!.name, from });
+      this.books.audit('login', row!.id, 'login', { name: row!.name, from, ...(usedRecovery ? { recoveryCode: true, recoveryLeft: usedRecovery.length } : {}) });
     })();
     return { token, user: this.get(row!.id) };
+  }
+
+  // ----- two-step login, set up by each user for their own login -----
+
+  /** Starts turning on two-step login: a new secret for the phone app. Nothing changes until a code confirms it. */
+  startTwoStep(uid: number, issuer: string): { secret: string; uri: string } {
+    const u = this.get(uid);
+    if (u.two_step) fail('Two-step login is already on for this user.');
+    const secret = newSecret();
+    this.db.prepare(`UPDATE users SET totp_pending=? WHERE id=?`).run(secret, uid);
+    return { secret, uri: otpauthUri(secret, u.name, issuer) };
+  }
+
+  /** Turns it on once the phone app's first code matches. Gives the one-use recovery codes, shown only now. */
+  confirmTwoStep(uid: number, code: unknown): { recoveryCodes: string[] } {
+    const row = this.db.prepare(`SELECT totp_pending, totp_secret FROM users WHERE id=?`).get(uid) as { totp_pending: string; totp_secret: string } | undefined;
+    if (!row) fail('User not found.');
+    if (row!.totp_secret) fail('Two-step login is already on for this user.');
+    if (!row!.totp_pending) fail('Start again: press "Turn on two-step login".');
+    const step = matchStep(row!.totp_pending, typeof code === 'string' ? code : '', Date.now(), 0);
+    if (step === null) fail('That code is not right. Type the 6 digits the phone app shows now.');
+    const codes = Array.from({ length: RECOVERY_CODES }, () => {
+      const c = base32Encode(crypto.randomBytes(7)).slice(0, 10);
+      return `${c.slice(0, 5)}-${c.slice(5)}`;
+    });
+    this.db.transaction(() => {
+      this.db.prepare(`UPDATE users SET totp_secret=totp_pending, totp_pending='', totp_step=?, recovery=? WHERE id=?`)
+        .run(step, JSON.stringify(codes.map(recoveryKey)), uid);
+      this.books.audit('user', uid, 'update', { twoStep: 'on' });
+    })();
+    return { recoveryCodes: codes };
+  }
+
+  /** The user switches it off for themselves; the password is asked again so a login left open is not enough. */
+  async stopTwoStep(uid: number, password: unknown): Promise<User> {
+    const row = this.db.prepare(`SELECT salt, hash, totp_secret FROM users WHERE id=?`).get(uid) as { salt: string; hash: string; totp_secret: string } | undefined;
+    if (!row) fail('User not found.');
+    if (!row!.totp_secret) fail('Two-step login is not on for this user.');
+    const hash = await hashAsync(typeof password === 'string' ? password : '', row!.salt);
+    if (!crypto.timingSafeEqual(Buffer.from(row!.hash, 'hex'), Buffer.from(hash, 'hex'))) fail('Wrong password.');
+    this.db.transaction(() => {
+      this.db.prepare(`UPDATE users SET totp_secret='', totp_pending='', totp_step=0, recovery='[]' WHERE id=?`).run(uid);
+      this.books.audit('user', uid, 'update', { twoStep: 'off' });
+    })();
+    return this.get(uid);
+  }
+
+  /** How many recovery codes are left. */
+  recoveryLeft(uid: number): number {
+    const r = this.db.prepare(`SELECT recovery FROM users WHERE id=?`).get(uid) as { recovery: string } | undefined;
+    return r ? (JSON.parse(r.recovery || '[]') as string[]).length : 0;
   }
 
   /** A login for a user of the same name, for a company just made from this one (its logins were copied). */
@@ -146,7 +233,7 @@ export class Users {
     const now = Date.now();
     if (now - s.last_seen > IDLE_MS) { this.db.prepare(`DELETE FROM sessions WHERE key=?`).run(key); return null; }
     if (now - s.last_seen > TOUCH_MS) this.db.prepare(`UPDATE sessions SET last_seen=? WHERE key=?`).run(now, key);
-    const u = this.db.prepare(`SELECT id, name, role, active FROM users WHERE id=?`).get(s.uid) as User | undefined;
+    const u = this.db.prepare(`SELECT ${USER_COLS} FROM users WHERE id=?`).get(s.uid) as User | undefined;
     return u && u.active ? u : null;
   }
 
@@ -164,7 +251,7 @@ export class Users {
     if (!x) return null;
     this.db.prepare(`DELETE FROM sessions WHERE key=?`).run(key);
     if (x.expires < Date.now()) return null;
-    const u = this.db.prepare(`SELECT id, name, role, active FROM users WHERE id=?`).get(x.uid) as User | undefined;
+    const u = this.db.prepare(`SELECT ${USER_COLS} FROM users WHERE id=?`).get(x.uid) as User | undefined;
     return u && u.active ? u : null;
   }
 }

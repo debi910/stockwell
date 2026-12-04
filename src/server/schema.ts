@@ -292,6 +292,12 @@ function migrate(db: DB) {
   add('company', 'backup_error', "TEXT NOT NULL DEFAULT ''");
   // ---- v0.5: the cloud ----
   add('company', 'bill_paper', "TEXT NOT NULL DEFAULT 'a4'"); // a4, 80mm or 58mm (thermal roll)
+  // Two-step login: the phone app's secret (empty = off), one waiting to be confirmed, the last code's time step
+  // (so a code works once), and the one-use recovery codes (hashes, as JSON).
+  add('users', 'totp_secret', "TEXT NOT NULL DEFAULT ''");
+  add('users', 'totp_pending', "TEXT NOT NULL DEFAULT ''");
+  add('users', 'totp_step', 'INTEGER NOT NULL DEFAULT 0');
+  add('users', 'recovery', "TEXT NOT NULL DEFAULT '[]'");
   // ---- v0.4: brought in from TallyPrime ----
   add('vouchers', 'tally_id', 'TEXT DEFAULT NULL'); // the voucher's GUID in Tally, so importing again skips it
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS vouchers_tally_id ON vouchers(tally_id) WHERE tally_id IS NOT NULL`);

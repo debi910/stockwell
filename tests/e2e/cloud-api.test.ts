@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startServer, onCloud, CLOUD_OWNER, type TestServer } from './server';
 import { todayISO } from '../../src/core/dates';
+import { hotp, stepAt } from '../../src/server/totp';
 
 let srv: TestServer;
 const JSON_HEADERS = { 'content-type': 'application/json' };
@@ -21,6 +22,9 @@ async function raw(path: string, init: { method?: string; body?: unknown; cookie
   try { body = text ? JSON.parse(text) : null; } catch { body = text; }
   return { status: res.status, body, cookies: res.headers.getSetCookie(), headers: res.headers };
 }
+/** The service's own controls, with the service key. */
+const admin = (path: string, method = 'GET', body?: unknown, key = srv.setupKey) =>
+  raw(`/api/admin${path}`, { method, body, headers: key ? { authorization: `Bearer ${key}` } : {} });
 async function loginCookie(name: string, password: string, company = '100000') {
   const r = await raw('/api/login', { body: { name, password }, headers: { 'x-stockwell-company': company } });
   if (r.status !== 200) throw new Error(`login ${r.status} ${JSON.stringify(r.body)}`);
@@ -173,6 +177,136 @@ describe.runIf(onCloud)('Stockwell Cloud', () => {
     expect(f.dayBook).toContain('<VOUCHER');
     const op = await loginCookie('Billing', 'bill-pass-1');
     expect((await raw('/api/export/tally-files', { cookie: op })).status).toBe(403);
+  });
+
+  it('lets an Owner turn on two-step login in the cloud, and a new company keeps it', async () => {
+    const owner = await loginCookie(CLOUD_OWNER.name, CLOUD_OWNER.password);
+    const st = await raw('/api/two-step/start', { body: {}, cookie: owner });
+    expect(st.status).toBe(200);
+    expect(st.body.uri).toContain('Stockwell%20(Samal%20Distributors)%3AOwner');
+    expect(Buffer.from(st.body.qr.split(',')[1], 'base64').toString()).toContain('<svg');
+    const on = await raw('/api/two-step/confirm', { body: { code: hotp(st.body.secret, stepAt(Date.now())) }, cookie: owner });
+    expect(on.body.recoveryCodes).toHaveLength(8);
+    const ask = await raw('/api/login', { body: CLOUD_OWNER });
+    expect(ask.body.code).toBe('two-step');
+    expect(ask.cookies).toHaveLength(0);
+    const withRecovery = await raw('/api/login', { body: { ...CLOUD_OWNER, code: on.body.recoveryCodes[0] } });
+    expect(withRecovery.status).toBe(200);
+    expect(withRecovery.cookies[0]).toMatch(/^stockwell_login_100000=/);
+    // A company made now copies the logins, two-step included.
+    const made = await raw('/api/companies', { body: { name: 'Two Step Traders' }, cookie: owner });
+    expect(made.status).toBe(200);
+    expect((await raw('/api/login', { body: CLOUD_OWNER, headers: { 'x-stockwell-company': made.body.id } })).body.code).toBe('two-step');
+    // Switched off again, so the other tests log in with the password alone.
+    expect((await raw('/api/two-step/off', { body: { password: CLOUD_OWNER.password }, cookie: owner })).body.two_step).toBe(0);
+    const c2 = made.cookies[0].split(';')[0];
+    expect((await raw('/api/two-step/off', { body: { password: CLOUD_OWNER.password }, cookie: c2, headers: { 'x-stockwell-company': made.body.id } })).body.two_step).toBe(0);
+  });
+
+  it('keeps the service controls behind the service key', async () => {
+    for (const key of ['', 'wrong-key-wrong-key-123', `${srv.setupKey}x`]) expect((await admin('/customers', 'GET', undefined, key)).status).toBe(403);
+    const list = await admin('/customers');
+    expect(list.status).toBe(200);
+    const main = list.body.find((c: any) => c.id === 'main');
+    expect(main).toMatchObject({ plan: 'unlimited', status: 'active', max_companies: null, max_users: null, valid_until: '' });
+    expect(main.companies.map((c: any) => c.id)).toContain('100000');
+    // Bad terms are refused with a reason.
+    for (const bad of [{ id: 'X Y', name: 'a' }, { id: 'ok-id', name: '' }, { id: 'ok-id', name: 'A', max_users: 0 }, { id: 'ok-id', name: 'A', valid_until: '2026-02-30' }, { id: 'ok-id', name: 'A', status: 'gone' }]) {
+      const r = await admin('/customers', 'POST', { ...bad, company: { name: 'C' }, owner: { name: 'O', password: 'owner-pass-1' } });
+      expect(r.status).toBe(400);
+    }
+    expect((await admin('/customers', 'GET')).body.some((c: any) => c.id === 'ok-id')).toBe(false);
+    // The own firm cannot be removed.
+    expect((await admin('/customers/main', 'DELETE')).status).toBe(400);
+  });
+
+  it('keeps each customer to its own companies, plan and limits', async () => {
+    const made = await admin('/customers', 'POST', { id: 'acme', name: 'Acme Traders', plan: 'basic', max_companies: 1, max_users: 2,
+      company: { name: 'Acme Traders' }, owner: { name: 'Anil', password: 'anil-pass-1' } });
+    expect(made.status).toBe(200);
+    const acme = made.body.company.id as string;
+    expect(made.body.customer).toMatchObject({ id: 'acme', plan: 'basic', max_companies: 1, max_users: 2 });
+
+    // The open company list shows one customer's companies, and their details only to someone logged in.
+    const mainList = (await raw('/api/companies/list')).body.companies;
+    expect(mainList.map((c: any) => c.id)).not.toContain(acme);
+    expect(mainList.every((c: any) => c.vouchers === null && c.gstin === '')).toBe(true);
+    const acmeList = (await raw(`/api/companies/list?company=${acme}`)).body;
+    expect(acmeList.companies.map((c: any) => c.name)).toEqual(['Acme Traders']);
+    const anil = await loginCookie('Anil', 'anil-pass-1', acme);
+    const mine = (await raw(`/api/companies/list?company=${acme}`, { cookie: anil })).body.companies[0];
+    expect(mine.vouchers).toBe(0);
+    expect(mine.books_from).toMatch(/^\d{4}-04-01$/);
+    // The own firm's Owner cannot log in to Acme, nor Anil to the own firm.
+    expect((await raw('/api/login', { body: CLOUD_OWNER, headers: { 'x-stockwell-company': acme } })).status).toBe(400);
+    expect((await raw('/api/login', { body: { name: 'Anil', password: 'anil-pass-1' } })).status).toBe(400);
+
+    const as = (path: string, method = 'GET', body?: unknown) => raw(path, { method, body, cookie: anil, headers: { 'x-stockwell-company': acme } });
+    // Users: the plan allows 2.
+    expect((await as('/api/users', 'POST', { name: 'Clerk', role: 'operator', password: 'clerk-pass' })).status).toBe(200);
+    const third = await as('/api/users', 'POST', { name: 'Third', role: 'operator', password: 'third-pass' });
+    expect(third.status).toBe(400);
+    expect(third.body.error).toMatch(/plan allows 2 users/);
+    // A disabled login frees a place; switching it back on counts again.
+    expect((await as('/api/users/2', 'PUT', { active: false })).status).toBe(200);
+    expect((await as('/api/users', 'POST', { name: 'Third', role: 'operator', password: 'third-pass' })).status).toBe(200);
+    expect((await as('/api/users/2', 'PUT', { active: true })).body.error).toMatch(/plan allows 2 users/);
+    // Companies: the plan allows 1.
+    const more = await as('/api/companies', 'POST', { name: 'Acme Two' });
+    expect(more.body.error).toMatch(/plan allows 1 company/);
+    // Raised by the service: counts at once.
+    expect((await admin('/customers/acme', 'PUT', { max_companies: 2, max_users: null })).status).toBe(200);
+    const two = await as('/api/companies', 'POST', { name: 'Acme Two' });
+    expect(two.status).toBe(200);
+    expect((await admin('/customers')).body.find((c: any) => c.id === 'acme').companies.map((c: any) => c.name)).toEqual(['Acme Traders', 'Acme Two']);
+    expect((await as('/api/users/2', 'PUT', { active: true })).status).toBe(200);
+    // The own firm, with no limits, is not touched by any of this; and Acme's companies are not in its list.
+    expect((await raw('/api/companies/list')).body.companies.map((c: any) => c.id)).not.toContain(two.body.id);
+    expect((await admin('/customers/acme', 'DELETE')).body.error).toMatch(/still has companies/);
+  });
+
+  it('lets an ended plan read but not save, and a paused one do nothing, until switched back on', async () => {
+    const acme = (await admin('/customers')).body.find((c: any) => c.id === 'acme').companies[0].id as string;
+    const anil = await loginCookie('Anil', 'anil-pass-1', acme);
+    const as = (path: string, method = 'GET', body?: unknown, cookie = anil) => raw(path, { method, body, cookie, headers: { 'x-stockwell-company': acme } });
+    const groups = (await as('/api/groups')).body;
+    const debtors = groups.find((g: any) => g.name === 'Sundry Debtors').id;
+    expect((await as('/api/ledgers', 'POST', { name: 'Before End', group_id: debtors })).status).toBe(200);
+    const bill = await as('/api/vouchers', 'POST', { type: 'receipt', date: todayISO(), accountId: groups.length && (await as('/api/ledgers')).body.find((l: any) => l.name === 'Cash').id, entries: [{ ledgerId: (await as('/api/ledgers')).body.find((l: any) => l.name === 'Before End').id, amount: 10000 }] });
+    expect(bill.status).toBe(200);
+
+    expect((await admin('/customers/acme', 'PUT', { valid_until: '2026-01-31' })).status).toBe(200);
+    const meta = (await as('/api/meta')).body;
+    expect(meta.licence).toEqual({ state: 'read-only', plan: 'basic', valid_until: '2026-01-31' });
+    expect((await as('/api/ledgers')).status).toBe(200);
+    expect((await as(`/api/vouchers/${bill.body.id}/print`)).status).toBe(200);
+    expect((await as('/api/export/tally-files')).status).toBe(200);
+    const save = await as('/api/ledgers', 'POST', { name: 'After End', group_id: debtors });
+    expect(save.status).toBe(403);
+    expect(save.body).toMatchObject({ code: 'licence-ended' });
+    expect(save.body.error).toMatch(/can still be seen, printed and taken out/);
+    // Logging in and out still works, so the books can be reached.
+    const again = await loginCookie('Anil', 'anil-pass-1', acme);
+    expect((await as('/api/logout', 'POST', {}, again)).status).toBe(200);
+    // The own firm is not affected.
+    const owner = await loginCookie(CLOUD_OWNER.name, CLOUD_OWNER.password);
+    expect((await raw('/api/ledgers', { body: { name: 'Own Firm Party', group_id: debtors }, cookie: owner })).status).toBe(200);
+
+    expect((await admin('/customers/acme', 'PUT', { status: 'paused' })).status).toBe(200);
+    expect((await as('/api/meta')).body.licence.state).toBe('paused');
+    const blocked = await as('/api/ledgers');
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.code).toBe('licence-paused');
+    expect((await raw('/api/login', { body: { name: 'Anil', password: 'anil-pass-1' }, headers: { 'x-stockwell-company': acme } })).body.code).toBe('licence-paused');
+    expect((await as('/api/session')).status).toBe(200);
+    // Nothing new can be made for a paused customer either.
+    expect((await as('/api/companies', 'POST', { name: 'Acme Three' })).status).toBe(403);
+
+    expect((await admin('/customers/acme', 'PUT', { status: 'active', valid_until: '' })).status).toBe(200);
+    expect((await as('/api/meta')).body.licence.state).toBe('ok');
+    expect((await as('/api/ledgers', 'POST', { name: 'After Renewal', group_id: debtors })).status).toBe(200);
+    // Everything from before is still there.
+    expect((await as('/api/ledgers')).body.map((l: any) => l.name)).toEqual(expect.arrayContaining(['Before End', 'After Renewal']));
   });
 
   it('keeps logins and lockouts when Cloudflare puts the company to sleep and wakes it', async () => {

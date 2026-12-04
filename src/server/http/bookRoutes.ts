@@ -4,6 +4,7 @@ import { BooksError, VOUCHER_TYPES, type Books } from '../books';
 import * as R from '../reports';
 import { gstr1, gstr3b, gstr2bMatch, ewayBillJson, ewayCandidates, periodRange } from '../gstExport';
 import crypto from 'node:crypto';
+import QRCode from 'qrcode';
 import { billMessage, invoiceHtml, reminderMessage, BILL_PAPERS, type BillPaper } from '../invoice';
 import { tallyDayBookXml, tallyMastersXml } from '../tallyExport';
 import { fetchTallyMasters, importTallyMasters, parseTallyMasters } from '../tally';
@@ -24,6 +25,10 @@ export interface BookRouteOptions {
   host: 'pc' | 'cloud';
   /** Bills can be opened by the customer from a link (only where the server is on the internet). */
   shareLinks?: boolean;
+  /** Checked before a new login is made: the cloud's plan may limit how many users a company has. */
+  beforeUserCreate?(site: Site): Promise<void> | void;
+  /** More for the screens in /api/meta (the cloud's licence state). */
+  metaExtras?(site: Site): Promise<Record<string, unknown>> | Record<string, unknown>;
 }
 
 const LINK_DAYS = 90;
@@ -68,8 +73,8 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
     needsOwnerSetup: !users.enabled() && !req.isLocal,
   }));
   r.post('/api/login', async (req, reply) => {
-    const b = (req.body ?? {}) as { name?: unknown; password?: unknown };
-    const r2 = await users.login(b.name, b.password, req.ip);
+    const b = (req.body ?? {}) as { name?: unknown; password?: unknown; code?: unknown };
+    const r2 = await users.login(b.name, b.password, req.ip, b.code);
     // With a login cookie the token never reaches the page's scripts.
     if (reply.usesCookies) { reply.loginCookie(r2.token); return { token: null, user: r2.user }; }
     return r2;
@@ -77,11 +82,31 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
   r.post('/api/logout', async (req, reply) => { if (req.token) users.logout(req.token); reply.loginCookie(''); return { ok: true }; });
   r.post('/api/print-ticket', async (req) => ({ ticket: req.user ? users.ticket(req.user.id) : null }));
   r.get('/api/users', async () => users.list());
-  r.post('/api/users', async (req) => users.create(req.body as never));
-  r.put('/api/users/:id', async (req) => users.update(Number((req.params as Q).id), req.body as never));
+  r.post('/api/users', async (req) => { await opts.beforeUserCreate?.(req.site); return users.create(req.body as never); });
+  r.put('/api/users/:id', async (req) => {
+    const id = Number((req.params as Q).id);
+    // Switching a disabled login back on counts against the plan's users, like a new one.
+    if ((req.body as { active?: unknown } | null)?.active === true && !users.get(id).active) await opts.beforeUserCreate?.(req.site);
+    return users.update(id, req.body as never);
+  });
+
+  // Two-step login: each user turns it on for their own login, with a phone app (Google or Microsoft Authenticator).
+  const me = (req: { user: { id: number } | null }) => req.user ?? (() => { throw new BooksError('Log in first: two-step login belongs to a user\'s own login.'); })();
+  r.get('/api/two-step', async (req) => {
+    const u = users.get(me(req).id);
+    return { on: !!u.two_step, recoveryLeft: u.two_step ? users.recoveryLeft(u.id) : 0 };
+  });
+  r.post('/api/two-step/start', async (req) => {
+    const s = users.startTwoStep(me(req).id, `Stockwell (${books.company().name})`.slice(0, 60));
+    const svg = await QRCode.toString(s.uri, { type: 'svg', margin: 1, width: 200 });
+    return { ...s, qr: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}` };
+  });
+  r.post('/api/two-step/confirm', async (req) => users.confirmTwoStep(me(req).id, (req.body as { code?: unknown } | null)?.code));
+  r.post('/api/two-step/off', async (req) => users.stopTwoStep(me(req).id, (req.body as { password?: unknown } | null)?.password));
 
   // ----- reference data -----
-  r.get('/api/meta', async () => ({
+  r.get('/api/meta', async (req) => ({
+    ...(await opts.metaExtras?.(req.site)),
     states: STATES, gstRates: GST_RATES, voucherTypes: VOUCHER_TYPES, today: todayISO(), version: opts.version, host: opts.host, shareLinks: !!opts.shareLinks, godowns: books.godowns(), priceLevels: books.priceLevels(),
   }));
   // Every change to the books writes an edit-log row, so its newest id tells open screens on any PC that something changed.
