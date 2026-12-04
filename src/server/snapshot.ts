@@ -5,6 +5,7 @@
 // File layout: "SWBK" · 1 byte kind (0 = packed only, 1 = locked with a backup key) · for kind 1, 16 bytes salt
 // and 12 bytes IV · then the gzip of the snapshot's JSON (for kind 1, sealed with AES-256-GCM; the header is
 // bound in as additional data, so changing any byte is caught).
+import { pauseTotals, TOTALS_TABLES } from './totals';
 import type { SqlDb } from './sql/types';
 import { BooksError } from './books';
 
@@ -23,7 +24,8 @@ export interface Snapshot {
 
 /** Kept out of a snapshot: logins in use and wrong-password counts belong to one running server. (Tables of
  *  SQLite itself, Cloudflare's own (_cf_) and the local test runtime's (__) are never part of the books.) */
-const LEFT_OUT = new Set(['sessions', 'login_failures']);
+/** Totals worked out from the vouchers (totals.ts) are left out too, and made again after a restore. */
+const LEFT_OUT = new Set(['sessions', 'login_failures', ...TOTALS_TABLES]);
 const fail = (msg: string): never => { throw new BooksError(msg); };
 
 function bookTables(db: SqlDb): string[] {
@@ -103,6 +105,8 @@ export function restoreSnapshot(db: SqlDb, input: unknown): { tables: number; ro
   const order = parentFirst(db, [...here]);
   let rows = 0;
   db.transaction(() => {
+    // The totals are switched off while rows go out and in, and made again on first use.
+    pauseTotals(db);
     // Logins in use point at users, so they go first; then children before parents.
     for (const t of ['sessions', 'login_failures']) if (columnsOf(db, t).length) db.prepare(`DELETE FROM "${t}"`).run();
     for (const t of [...order].reverse()) db.prepare(`DELETE FROM "${t}"`).run();

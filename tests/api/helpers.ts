@@ -1,5 +1,7 @@
 import { buildApp } from '../../src/server/app';
 import { toPaise } from '../../src/core/money';
+import { onTestFinished } from 'vitest';
+import { totalsDiffer } from '../../src/server/totals';
 
 const CH = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 /** Makes a GSTIN with a correct check digit for tests. */
@@ -15,6 +17,13 @@ export function gstin(state: string, pan: string, entity = '1'): string {
 
 export async function setup() {
   const { app, books } = await buildApp({ dbPath: ':memory:' });
+  // Every test also proves the running totals still match the vouchers, whatever it did to them.
+  onTestFinished(({ task }) => {
+    if (task.result?.state !== 'pass') return;
+    try { books.db.prepare('SELECT 1').get(); } catch { return; } // the test closed the books
+    const bad = totalsDiffer(books.db);
+    if (bad.length) throw new Error(`Running totals differ from the vouchers:\n${bad.slice(0, 10).join('\n')}`);
+  });
   const call = async <T = any>(method: string, url: string, payload?: unknown): Promise<T> => {
     const res = await app.inject({ method: method as never, url, payload: payload as never });
     const body = res.body ? JSON.parse(res.body) : null;

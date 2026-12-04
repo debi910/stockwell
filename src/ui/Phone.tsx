@@ -34,7 +34,14 @@ export function Phone() {
       setAt(new Date());
     } catch (e: any) { setErr(e.message); }
   }, []);
-  useEffect(() => { load(); const t = setInterval(load, 120_000); return () => clearInterval(t); }, [load]);
+  // Every 10 minutes while the page is on screen, and at once when it comes back; ↻ for now.
+  useEffect(() => {
+    load();
+    const t = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 600_000);
+    const back = () => { if (document.visibilityState === 'visible') load(); };
+    document.addEventListener('visibilitychange', back);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', back); };
+  }, [load]);
 
   const pick = (id: string) => { setCompany(id); setToken(null); setD(null); setSession(null); load(); };
   const picker = companies.length > 1 && (

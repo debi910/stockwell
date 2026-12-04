@@ -7,6 +7,9 @@ import { SqliteError, type RunResult, type SqlDb, type Statement } from './types
 export interface SqlCursorLike {
   raw(): IterableIterator<unknown[]>;
   readonly columnNames: string[];
+  /** Cloudflare counts these for billing; the PC emulator leaves them out. */
+  readonly rowsRead?: number;
+  readonly rowsWritten?: number;
 }
 /** The parts of a Durable Object's storage this driver uses (ctx.storage). */
 export interface DurableStorageLike {
@@ -53,14 +56,29 @@ class DurableStatement implements Statement {
 
 export class DurableSqlDb implements SqlDb {
   readonly driver = 'durable' as const;
+  /** Rows read and written so far, as Cloudflare counts them against the daily allowance. */
+  readonly usage = { rowsRead: 0, rowsWritten: 0 };
   constructor(private storage: DurableStorageLike) {}
+  private count(c: SqlCursorLike) {
+    this.usage.rowsRead += c.rowsRead ?? 0;
+    this.usage.rowsWritten += c.rowsWritten ?? 0;
+  }
   /** Runs one statement with its values and returns every row (the cursor is read to the end, so the work is done). */
   query(sql: string, values: unknown[]): Record<string, unknown>[] {
-    try { return rowsOf(this.storage.sql.exec(sql, ...values)); } catch (e) { throw toSqliteError(e); }
+    try {
+      const c = this.storage.sql.exec(sql, ...values);
+      const rows = rowsOf(c);
+      this.count(c);
+      return rows;
+    } catch (e) { throw toSqliteError(e); }
   }
   prepare(sql: string): Statement { return new DurableStatement(this, sql); }
   exec(sql: string): void {
-    try { for (const _ of this.storage.sql.exec(sql).raw()) { /* read to the end */ } } catch (e) { throw toSqliteError(e); }
+    try {
+      const c = this.storage.sql.exec(sql);
+      for (const _ of c.raw()) { /* read to the end */ }
+      this.count(c);
+    } catch (e) { throw toSqliteError(e); }
   }
   transaction<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
     return (...args: A) => this.storage.transactionSync(() => fn(...args));

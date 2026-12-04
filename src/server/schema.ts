@@ -10,6 +10,7 @@ function parseExpiry(t: string): string | null {
   const y = m[3].length === 2 ? `20${m[3]}` : m[3];
   return parseDate(`${m[1]}-${m[2]}-${y}`);
 }
+import { TOTALS_SQL } from './totals';
 import { DEFAULT_GROUPS, DEFAULT_LEDGERS, DEFAULT_UNITS } from '../core/groups';
 
 export type DB = SqlDb;
@@ -166,7 +167,6 @@ CREATE TABLE IF NOT EXISTS inventory (
   igst INTEGER NOT NULL DEFAULT 0,
   direction INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS inventory_item ON inventory(item_id);
 
 CREATE TABLE IF NOT EXISTS bills (
   id INTEGER PRIMARY KEY,
@@ -329,6 +329,25 @@ function migrate(db: DB) {
     CREATE TABLE IF NOT EXISTS backup_runs (
       id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, ok INTEGER NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '[]');
   `);
+  // v0.5 (cloud, free plan): each stock line carries its voucher's date, so one item's stock from a date on is read
+  // without reading its whole history. Kept in step by the database (see the triggers below).
+  add('inventory', 'date', 'TEXT DEFAULT NULL');
+  db.exec(`
+    UPDATE inventory SET date=(SELECT v.date FROM vouchers v WHERE v.id=inventory.voucher_id) WHERE date IS NULL;
+    CREATE INDEX IF NOT EXISTS inventory_item_date ON inventory(item_id, date);
+    DROP INDEX IF EXISTS inventory_item;
+    DROP TRIGGER IF EXISTS inventory_date_fill;
+    CREATE TRIGGER inventory_date_fill AFTER INSERT ON inventory WHEN NEW.date IS NULL OR NEW.date IS NOT (SELECT date FROM vouchers WHERE id=NEW.voucher_id) BEGIN
+      UPDATE inventory SET date=(SELECT date FROM vouchers WHERE id=NEW.voucher_id) WHERE id=NEW.id;
+    END;
+    DROP TRIGGER IF EXISTS inventory_date_follow;
+    CREATE TRIGGER inventory_date_follow AFTER UPDATE OF date ON vouchers WHEN NEW.date IS NOT OLD.date BEGIN
+      UPDATE inventory SET date=NEW.date WHERE voucher_id=NEW.id;
+    END;
+    -- A number typed by hand is checked against the series in any case.
+    CREATE INDEX IF NOT EXISTS vouchers_number_nocase ON vouchers(type, number COLLATE NOCASE);
+  `);
+  db.exec(TOTALS_SQL);
   db.exec(`UPDATE vouchers SET party_gstin=COALESCE((SELECT gstin FROM ledgers WHERE id=vouchers.party_id),''),
     party_state=COALESCE(place_of_supply,'') WHERE party_gstin='' AND party_state='' AND party_id IS NOT NULL`);
 }
@@ -354,6 +373,12 @@ function seed(db: DB) {
 
 /** Makes a new company's tables, brings an older company up to date, and seeds the chart of accounts. */
 export function setupBooks(db: DB) {
+  // Already set up by this very build: nothing to do (a Cloudflare company object starts often, and each run of the
+  // upgrades below would read whole tables).
+  const stamp = SETUP_STAMP();
+  try {
+    if ((db.prepare(`SELECT value FROM meta WHERE key='setup_stamp'`).get() as { value: string } | undefined)?.value === stamp) return;
+  } catch { /* a new company: no meta table yet */ }
   db.exec(SCHEMA);
   migrate(db);
   seed(db);
@@ -362,4 +387,15 @@ export function setupBooks(db: DB) {
   db.exec(`UPDATE ledgers SET created_on=COALESCE(
       (SELECT date(MIN(a.at), '+330 minutes') FROM audit a WHERE a.entity='ledger' AND a.entity_id=ledgers.id AND a.action='create'),
       (SELECT books_from FROM company WHERE id=1), '2026-04-01') WHERE created_on=''`);
+  db.prepare(`INSERT INTO meta (key, value) VALUES ('setup_stamp', ?) ON CONFLICT (key) DO UPDATE SET value=excluded.value`).run(stamp);
+}
+
+/** A fingerprint of the set-up code itself: any change to the tables or upgrades runs the set-up again once. */
+let stampCache = '';
+function SETUP_STAMP() {
+  if (stampCache) return stampCache;
+  const text = SCHEMA + TOTALS_SQL + migrate.toString() + seed.toString() + setupBooks.toString();
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return (stampCache = `${h.toString(16)}-${text.length}`);
 }

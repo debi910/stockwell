@@ -1,5 +1,6 @@
 import type { Books, Group } from './books';
 import { addDays, daysBetween, financialYear, todayISO } from '../core/dates';
+import { ledgerSums, stockSums, voucherTotals, type StockSums } from './totals';
 
 export interface BalanceRow { id: number; name: string; group_id: number; balance: number }
 
@@ -12,14 +13,11 @@ export interface GroupNode {
   ledgers: { id: number; name: string; balance: number }[];
 }
 
-/** Closing balance of every ledger on a date (+Dr / -Cr), opening included. */
+/** Closing balance of every ledger on a date (+Dr / -Cr), opening included; with from, only the movement from then. */
 export function ledgerBalances(books: Books, asOf: string, from?: string): BalanceRow[] {
-  const rows = books.db.prepare(`
-    SELECT l.id, l.name, l.group_id,
-      ${from ? '0' : 'l.opening'} + COALESCE((SELECT SUM(e.amount) FROM entries e JOIN vouchers v ON v.id=e.voucher_id
-        WHERE e.ledger_id=l.id AND v.cancelled=0 AND v.optional=0 AND v.date<=? ${from ? 'AND v.date>=?' : ''}), 0) AS balance
-    FROM ledgers l ORDER BY l.name`).all(...(from ? [asOf, from] : [asOf])) as BalanceRow[];
-  return rows;
+  const moved = ledgerSums(books.db, from ?? '0000-01-01', asOf);
+  const rows = books.db.prepare(`SELECT id, name, group_id, opening FROM ledgers ORDER BY name`).all() as (BalanceRow & { opening: number })[];
+  return rows.map((l) => ({ id: l.id, name: l.name, group_id: l.group_id, balance: (from ? 0 : l.opening) + (moved.get(l.id) ?? 0) }));
 }
 
 /** First day of the financial year of a date, but never before the books begin. */
@@ -80,21 +78,17 @@ export function stockSummary(books: Books, asOf: string, from?: string): StockRo
     SELECT i.*, u.symbol AS unit, sg.name AS stock_group FROM items i JOIN units u ON u.id=i.unit_id
     LEFT JOIN stock_groups sg ON sg.id=i.stock_group_id ORDER BY sg.name, i.name`).all() as
     { id: number; name: string; unit: string; stock_group: string | null; hsn: string; gst_rate: number; opening_qty: number; opening_value: number; opening_date: string | null; reorder_level: number }[];
-  const move = books.db.prepare(`
-    SELECT
-      COALESCE(SUM(CASE WHEN iv.direction>0 AND v.date<? THEN iv.qty+iv.free_qty END),0) AS in_before,
-      COALESCE(SUM(CASE WHEN iv.direction<0 AND v.date<? THEN iv.qty+iv.free_qty END),0) AS out_before,
-      COALESCE(SUM(CASE WHEN iv.direction>0 AND v.date>=? THEN iv.qty+iv.free_qty END),0) AS inward,
-      COALESCE(SUM(CASE WHEN iv.direction<0 AND v.date>=? THEN iv.qty+iv.free_qty END),0) AS outward,
-      COALESCE(SUM(CASE WHEN v.type='purchase' THEN iv.qty+iv.free_qty WHEN v.type='debit_note' THEN -(iv.qty+iv.free_qty) END),0) AS bought_qty,
-      COALESCE(SUM(CASE WHEN v.type='purchase' THEN iv.taxable WHEN v.type='debit_note' THEN -iv.taxable END),0) AS bought_value,
-      COALESCE(SUM(CASE WHEN iv.direction>0 AND v.type NOT IN ('purchase','debit_note','credit_note','rejection_in') THEN iv.qty+iv.free_qty END),0) AS made_qty,
-      COALESCE(SUM(CASE WHEN iv.direction>0 AND v.type NOT IN ('purchase','debit_note','credit_note','rejection_in') THEN iv.taxable END),0) AS made_value
-    FROM inventory iv JOIN vouchers v ON v.id=iv.voucher_id
-    WHERE iv.item_id=? AND v.cancelled=0 AND v.optional=0 AND v.date<=?`);
   const start = from ?? '0000-01-01';
+  const none: StockSums = { in_qty: 0, out_qty: 0, bought_qty: 0, bought_value: 0, made_qty: 0, made_value: 0 };
+  const before = start > '0000-01-01' ? stockSums(books.db, '0000-01-01', addDays(start, -1)) : new Map<number, StockSums>();
+  const during = stockSums(books.db, start, asOf);
   return items.map((i) => {
-    const m = move.get(start, start, start, start, i.id, asOf) as Record<string, number>;
+    const b = before.get(i.id) ?? none, d = during.get(i.id) ?? none;
+    const m = {
+      in_before: b.in_qty, out_before: b.out_qty, inward: d.in_qty, outward: d.out_qty,
+      bought_qty: b.bought_qty + d.bought_qty, bought_value: b.bought_value + d.bought_value,
+      made_qty: b.made_qty + d.made_qty, made_value: b.made_value + d.made_value,
+    };
     // Opening stock counts from its own date: before the period it is part of the opening, inside it it comes in.
     const od = i.opening_date ?? '0000-01-01';
     const counted = od <= asOf;
@@ -240,7 +234,7 @@ export function alerts(books: Books, asOf = todayISO(), host: 'pc' | 'cloud' = '
   const fyStart = financialYear(asOf).start;
   const msmeBills = books.db.prepare(`
     SELECT b.ledger_id, l.name AS ledger_name, l.phone, l.credit_days, b.ref, b.date AS bill_date, b.amount AS bill_amount
-    FROM bills b JOIN ledgers l ON l.id=b.ledger_id
+    FROM ledgers l CROSS JOIN bills b ON b.ledger_id=l.id -- the few MSME buyers first, then only their bills
     WHERE l.msme_buyer=1 AND b.kind='new' AND b.voucher_id IS NOT NULL AND b.amount>0 AND b.date<=?`).all(asOf) as
     { ledger_id: number; ledger_name: string; phone: string; credit_days: number; ref: string; bill_date: string; bill_amount: number }[];
   const paymentsQ = books.db.prepare(`SELECT date, -amount AS paid FROM bills WHERE ledger_id=? AND ref=? AND kind='agst' AND date<=? ORDER BY date`);
@@ -540,8 +534,7 @@ function groupsUnder(books: Books, names: string[]): Set<number> {
  */
 export function dashboard(books: Books, asOf = todayISO(), host: 'pc' | 'cloud' = 'pc') {
   const month = asOf.slice(0, 8) + '01';
-  const sum = (types: string[], from: string) => books.db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amount FROM vouchers
-      WHERE type IN (${types.map(() => '?').join(',')}) AND cancelled=0 AND optional=0 AND date>=? AND date<=?`).get(...types, from, asOf) as { n: number; amount: number };
+  const sum = (types: string[], from: string) => voucherTotals(books.db, types, from, asOf);
   // Money received or paid today: the cash and bank side of receipts and payments.
   const cashBank = groupsUnder(books, ['Cash-in-Hand', 'Bank Accounts', 'Bank OD A/c']);
   const debtors = groupsUnder(books, ['Sundry Debtors']);

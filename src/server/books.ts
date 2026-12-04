@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { DB } from './db';
 import { computeBill, isIntraState, isValidGstin, schemeFreeQty, stateFromGstin } from '../core/gst';
 import { addDays, daysBetween, financialYear, parseDate, shortDate, todayISO } from '../core/dates';
+import { lastSeq, monthOf, openBills, stockBefore } from './totals';
 import { formatINR } from '../core/money';
 import type { Nature } from '../core/groups';
 
@@ -932,8 +933,7 @@ export class Books {
   nextNumber(type: VoucherType, date: string): { number: string; seq: number } {
     if (!VOUCHER_TYPES[type] || !Object.prototype.hasOwnProperty.call(VOUCHER_TYPES, type)) fail(`Unknown voucher type ${type}.`);
     const fy = financialYear(date);
-    const row = this.db.prepare(`SELECT MAX(seq) m FROM vouchers WHERE type=? AND date BETWEEN ? AND ?`).get(type, fy.start, fy.end) as { m: number | null };
-    let seq = (row.m ?? 0) + 1;
+    let seq = lastSeq(this.db, type, fy.start) + 1;
     const taken = this.db.prepare(`SELECT 1 FROM vouchers WHERE type=? AND number=?`);
     const make = (n: number) => `${VOUCHER_TYPES[type].prefix}/${fy.label}/${n}`;
     // A number typed by hand may already sit ahead of the series: skip over it instead of getting stuck.
@@ -949,9 +949,10 @@ export class Books {
         if (done) return this.voucher(done.id); // the same save arriving twice
       }
       const touched = this.lineItemIds(input);
-      const before = this.stockLows(touched);
+      const since = typeof input?.date === 'string' ? input.date : undefined;
+      const before = this.stockLows(touched, since);
       const v = this.writeVoucher(input, null);
-      this.assertStockKept(before, touched, `With ${v.number},`);
+      this.assertStockKept(before, touched, `With ${v.number},`, since);
       if (key) this.db.prepare(`UPDATE vouchers SET client_key=? WHERE id=?`).run(key, v.id);
       return this.voucher(v.id);
     })();
@@ -967,9 +968,10 @@ export class Books {
         fail(`${before.number} was changed on another PC after you opened it. Press Esc and open it again to see the change, then make yours.`);
       }
       const touched = [...this.itemsOf(id), ...this.lineItemIds(input)];
-      const lows = this.stockLows(touched);
+      const since = typeof input?.date === 'string' && input.date < before.date ? input.date : before.date;
+      const lows = this.stockLows(touched, since);
       const v = this.writeVoucher({ ...input, type: before.type as VoucherType }, before);
-      this.assertStockKept(lows, touched, `After this change to ${before.number},`);
+      this.assertStockKept(lows, touched, `After this change to ${before.number},`, since);
       return v;
     })();
   }
@@ -997,10 +999,10 @@ export class Books {
       }
       this.checkLinks(v);
       const touched = this.itemsOf(id);
-      const lows = this.stockLows(touched);
+      const lows = this.stockLows(touched, v.date);
       if (!v.optional) this.checkStockWithout(v);
       this.db.prepare(`UPDATE vouchers SET cancelled=1, updated_at=datetime('now') WHERE id=?`).run(id);
-      this.assertStockKept(lows, touched, `Without ${v.number},`);
+      this.assertStockKept(lows, touched, `Without ${v.number},`, v.date);
       if (v.bounce_of) this.db.prepare(`UPDATE vouchers SET bounced_by=NULL WHERE id=?`).run(v.bounce_of);
       this.db.prepare(`DELETE FROM bills WHERE voucher_id=?`).run(id);
       this.audit('voucher', id, 'cancel', v);
@@ -1022,9 +1024,9 @@ export class Books {
       if ((v as unknown as { ewb_no?: string }).ewb_no && !v.cancelled) fail(`${v.number} has an e-Way Bill (${(v as unknown as { ewb_no?: string }).ewb_no}). Cancel the e-Way Bill on the portal and then cancel this voucher (Alt+X) instead.`);
       this.audit('voucher', id, 'delete', v);
       const touched = this.itemsOf(id);
-      const lows = this.stockLows(touched);
+      const lows = this.stockLows(touched, v.date);
       for (const t of ['entries', 'inventory', 'bills', 'tax_lines', 'voucher_charges']) this.db.prepare(`DELETE FROM ${t} WHERE voucher_id=?`).run(id);
-      this.assertStockKept(lows, touched, `Without ${v.number},`);
+      this.assertStockKept(lows, touched, `Without ${v.number},`, v.date);
       this.db.prepare(`DELETE FROM vouchers WHERE id=?`).run(id);
       if (v.bounce_of) this.db.prepare(`UPDATE vouchers SET bounced_by=NULL WHERE id=?`).run(v.bounce_of);
       this.db.prepare(`UPDATE vouchers SET against_id=NULL WHERE against_id=?`).run(id);
@@ -1093,9 +1095,14 @@ export class Books {
    * goes below zero. Used before and after a change: a change may not make stock go below zero on ANY date,
    * not just on the voucher's own date or at year end (a back-dated sale, or a purchase altered after its goods were sold).
    */
-  private stockLows(itemIds: Iterable<number>) {
+  /**
+   * The lowest stock of each item (and of each godown and batch of it) on any day from `since` on. Days before it
+   * cannot change, so they are not read: the stock on the first of since's month comes from the monthly totals.
+   */
+  private stockLows(itemIds: Iterable<number>, since = '0000-01-01') {
     const lows = new Map<string, { min: number; date: string; what: string }>();
     const note = (key: string, min: number, date: string, what: string) => lows.set(key, { min, date, what });
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(since) && since > '0001-01-01' ? `${monthOf(since)}-01` : '0000-01-01';
     for (const itemId of new Set(itemIds)) {
       const item = this.db.prepare(`SELECT id, name, opening_qty, opening_date FROM items WHERE id=?`).get(itemId) as { id: number; name: string; opening_qty: number; opening_date: string | null } | undefined;
       if (!item) continue;
@@ -1103,31 +1110,32 @@ export class Books {
         SELECT k, date, SUM(delta) OVER (PARTITION BY k ORDER BY date) AS run FROM (
           SELECT ${select} AS k, v.date, SUM(iv.direction * (iv.qty + iv.free_qty)) AS delta
           FROM inventory iv JOIN vouchers v ON v.id=iv.voucher_id
-          WHERE iv.item_id=? AND v.cancelled=0 AND v.optional=0 AND iv.direction<>0 ${partition}
-          GROUP BY k, v.date)`).all(itemId) as { k: number | string; date: string; run: number }[];
-      const scan = (rows: { k: number | string; date: string; run: number }[], opening: (k: number | string) => number, label: (k: number | string) => string, prefix: string) => {
+          WHERE iv.item_id=? AND iv.date>=? AND v.cancelled=0 AND v.optional=0 AND iv.direction<>0 ${partition}
+          GROUP BY k, v.date)`).all(itemId, from) as { k: number | string; date: string; run: number }[];
+      const scan = (rows: { k: number | string; date: string; run: number }[], base: Map<number, number>, opening: (k: number | string) => number, label: (k: number | string) => string, prefix: string) => {
         const seen = new Set<string>();
         for (const r of rows) {
           const key = `${prefix}|${itemId}|${r.k}`;
           // Opening stock is there only from its own date: goods sold before it was counted would go below zero.
-          const q = Math.round(((!item.opening_date || r.date >= item.opening_date ? opening(r.k) : 0) + r.run) * 1000) / 1000;
+          const q = Math.round(((!item.opening_date || r.date >= item.opening_date ? opening(r.k) : 0) + (base.get(Number(r.k)) ?? 0) + r.run) * 1000) / 1000;
           const cur = lows.get(key);
           if (!seen.has(key)) { seen.add(key); note(key, Math.min(0, q), q < 0 ? r.date : '', label(r.k)); continue; }
           if (cur && q < cur.min) note(key, q, cur.date || r.date, label(r.k));
         }
       };
-      scan(runs('', '0'), () => item.opening_qty, () => item.name, 'i');
-      scan(runs('', 'COALESCE(iv.godown_id,1)'), (g) => (Number(g) === 1 ? item.opening_qty : 0), (g) => `${item.name} in ${this.godownName(Number(g))}`, 'g');
+      const before = (by: 'item' | 'godown' | 'batch') => (from > '0000-01-01' ? stockBefore(this.db, itemId, monthOf(from), by) : new Map<number, number>());
+      scan(runs('', '0'), before('item'), () => item.opening_qty, () => item.name, 'i');
+      scan(runs('', 'COALESCE(iv.godown_id,1)'), before('godown'), (g) => (Number(g) === 1 ? item.opening_qty : 0), (g) => `${item.name} in ${this.godownName(Number(g))}`, 'g');
       const bOpen = new Map((this.db.prepare(`SELECT id, batch_no, opening_qty FROM batches WHERE item_id=?`).all(itemId) as { id: number; batch_no: string; opening_qty: number }[]).map((b) => [b.id, b]));
-      scan(runs('AND iv.batch_id IS NOT NULL', 'iv.batch_id'), (b) => bOpen.get(Number(b))?.opening_qty ?? 0, (b) => `batch ${bOpen.get(Number(b))?.batch_no ?? b} of ${item.name}`, 'b');
+      scan(runs('AND iv.batch_id IS NOT NULL', 'iv.batch_id'), before('batch'), (b) => bOpen.get(Number(b))?.opening_qty ?? 0, (b) => `batch ${bOpen.get(Number(b))?.batch_no ?? b} of ${item.name}`, 'b');
     }
     return lows;
   }
 
   /** Fails when a change made stock go below zero on some date where it did not before. */
-  private assertStockKept(before: Map<string, { min: number; date: string; what: string }>, itemIds: Iterable<number>, why: string) {
+  private assertStockKept(before: Map<string, { min: number; date: string; what: string }>, itemIds: Iterable<number>, why: string, since?: string) {
     if (this.company().allow_negative_stock) return;
-    for (const [key, now] of this.stockLows(itemIds)) {
+    for (const [key, now] of this.stockLows(itemIds, since)) {
       const was = before.get(key)?.min ?? 0;
       if (now.min < -1e-9 && now.min < was - 1e-9) {
         fail(`${why} the stock of ${now.what} would go below zero on ${shortDate(now.date)} (${now.min}), because other vouchers take it out. Check the dates and quantities.`);
@@ -1237,10 +1245,15 @@ export class Books {
   /** Stock of an item on a date, leaving out one voucher (the one being altered). */
   stockOf(itemId: number, date: string, excludeVoucher = 0, godownId: number | null = null): number {
     const item = this.item(itemId);
-    const r = this.db.prepare(`
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail('Enter a valid date.');
+    // Months before the date's month from the totals, that month's own days from the vouchers.
+    const from = `${monthOf(date)}-01`;
+    const base = stockBefore(this.db, itemId, monthOf(date), godownId === null ? 'item' : 'godown').get(godownId ?? 0) ?? 0;
+    const sum = (where: string) => (this.db.prepare(`
       SELECT COALESCE(SUM(iv.direction * (iv.qty + iv.free_qty)), 0) q FROM inventory iv JOIN vouchers v ON v.id=iv.voucher_id
-      WHERE iv.item_id=@item AND v.cancelled=0 AND v.optional=0 AND v.date<=@date AND v.id<>@ex AND (@g IS NULL OR COALESCE(iv.godown_id,1)=@g)`)
-      .get({ item: itemId, date, ex: excludeVoucher, g: godownId }) as { q: number };
+      WHERE iv.item_id=@item AND v.cancelled=0 AND v.optional=0 AND (@g IS NULL OR COALESCE(iv.godown_id,1)=@g) AND ${where}`)
+      .get({ item: itemId, date, from, ex: excludeVoucher, g: godownId }) as { q: number }).q;
+    const r = { q: base + sum(`iv.date BETWEEN @from AND @date AND v.date<=@date AND v.id<>@ex`) - (excludeVoucher ? sum(`iv.voucher_id=@ex AND v.date<@from`) : 0) };
     const opening = (godownId === null || godownId === 1) && (!item.opening_date || item.opening_date <= date) ? item.opening_qty : 0;
     return Math.round((opening + r.q) * 1000) / 1000;
   }
@@ -1713,9 +1726,9 @@ export class Books {
     }
     const insE = this.db.prepare(`INSERT INTO entries (voucher_id, ledger_id, amount) VALUES (?, ?, ?)`);
     for (const e of entries) if (e.amount) insE.run(id, e.ledgerId, e.amount);
-    const insI = this.db.prepare(`INSERT INTO inventory (voucher_id, line_no, item_id, batch_id, qty, free_qty, rate, discount_pct, gst_rate, taxable, cgst, sgst, igst, direction, godown_id, alt_qty, base_taxable, mrp, hsn, uqc)
-      VALUES (@voucher_id, @line_no, @item_id, @batch_id, @qty, @free_qty, @rate, @discount_pct, @gst_rate, @taxable, @cgst, @sgst, @igst, @direction, @godown_id, @alt_qty, @base_taxable, @mrp, @hsn, @uqc)`);
-    for (const l of invLines) insI.run({ godown_id: null, alt_qty: null, base_taxable: null, mrp: null, hsn: null, uqc: null, ...l, voucher_id: id });
+    const insI = this.db.prepare(`INSERT INTO inventory (voucher_id, line_no, item_id, batch_id, qty, free_qty, rate, discount_pct, gst_rate, taxable, cgst, sgst, igst, direction, godown_id, alt_qty, base_taxable, mrp, hsn, uqc, date)
+      VALUES (@voucher_id, @line_no, @item_id, @batch_id, @qty, @free_qty, @rate, @discount_pct, @gst_rate, @taxable, @cgst, @sgst, @igst, @direction, @godown_id, @alt_qty, @base_taxable, @mrp, @hsn, @uqc, @date)`);
+    for (const l of invLines) insI.run({ godown_id: null, alt_qty: null, base_taxable: null, mrp: null, hsn: null, uqc: null, ...l, voucher_id: id, date: row.date });
     const insT = this.db.prepare(`INSERT INTO tax_lines (voucher_id, line_no, ledger_id, hsn, gst_rate, taxable, cgst, sgst, igst, taxability, base)
       VALUES (@voucher_id, @line_no, @ledger_id, @hsn, @gst_rate, @taxable, @cgst, @sgst, @igst, @taxability, @base)`);
     for (const t of taxRows) insT.run({ ...t, voucher_id: id });
@@ -1810,6 +1823,17 @@ export class Books {
     const args: unknown[] = [asOf];
     let filter = '';
     if (opts.ledgerId) { filter = 'AND b.ledger_id=?'; args.push(opts.ledgerId); }
+    // As of a date on or after every bill (today, nearly always): read only the bills still open, not every bill
+    // ever settled. Each open bill is read by its party and name.
+    const latest = (this.db.prepare(`SELECT MAX(date) AS d FROM vouchers`).get() as { d: string | null }).d ?? '';
+    const fast = asOf >= latest && asOf >= addDays(this.company().books_from, -1);
+    let from = 'bills b';
+    if (fast) {
+      const open = openBills(this.db, opts.ledgerId);
+      if (!open.length) return [];
+      from = `(SELECT b2.* FROM json_each(?) AS o JOIN bills b2 ON b2.ledger_id=json_extract(o.value,'$[0]') AND b2.ref=json_extract(o.value,'$[1]')) b`;
+      args.unshift(JSON.stringify(open.map((o) => [o.ledger_id, o.ref])));
+    }
     const rows = this.db.prepare(`
       SELECT b.ledger_id, l.name AS ledger_name, l.phone, l.beat, l.credit_days, l.msme_buyer, l.msme_supplier,
         -- the salesman of the bill itself, else the party's own
@@ -1818,7 +1842,7 @@ export class Books {
         MIN(CASE WHEN b.kind='new' THEN b.date END) AS bill_date,
         MIN(CASE WHEN b.kind='new' THEN b.due_date END) AS due_date,
         MAX(CASE WHEN b.kind='new' THEN b.amount END) AS bill_amount, MIN(b.date) AS first_date
-      FROM bills b JOIN ledgers l ON l.id=b.ledger_id
+      FROM ${from} JOIN ledgers l ON l.id=b.ledger_id
       WHERE b.date<=? ${filter}
       GROUP BY b.ledger_id, b.ref HAVING SUM(b.amount)<>0
       ORDER BY l.name, COALESCE(MIN(CASE WHEN b.kind='new' THEN b.date END), MIN(b.date)), MIN(b.id)`).all(...args) as {

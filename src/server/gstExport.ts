@@ -276,7 +276,9 @@ export function gstr3b(books: Books, period: string, toPeriod?: string) {
     SELECT v.type, v.intra, v.place_of_supply, COALESCE(v.party_gstin,'') AS party_gstin, iv.gst_rate, iv.taxability,
       iv.taxable, iv.igst, iv.cgst, iv.sgst
     FROM gst_lines iv JOIN vouchers v ON v.id=iv.voucher_id
-    WHERE v.cancelled=0 AND v.optional=0 AND v.type IN (${types.map(() => '?').join(',')}) AND v.date BETWEEN ? AND ? ${extra}`).all(...types, from, to) as
+    -- the period's vouchers first, then only their lines (not every line of every year)
+    WHERE iv.voucher_id IN (SELECT id FROM vouchers WHERE date BETWEEN ? AND ?)
+      AND v.cancelled=0 AND v.optional=0 AND v.type IN (${types.map(() => '?').join(',')}) ${extra}`).all(from, to, ...types) as
     { type: string; intra: number; place_of_supply: string; party_gstin: string; gst_rate: number; taxability: string; taxable: number; igst: number; cgst: number; sgst: number }[];
   const zero = () => ({ taxable: 0, igst: 0, cgst: 0, sgst: 0 });
   const add = (acc: ReturnType<typeof zero>, l: { taxable: number; igst: number; cgst: number; sgst: number }, sign: number) => {

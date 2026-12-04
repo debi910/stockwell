@@ -300,8 +300,8 @@ export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts
     VALUES (@type, @number, @seq, @date, @narration, @party_id, @account_id, @place_of_supply, @intra, @taxable, @cgst, @sgst, @igst,
       @round_off, @total, @ref_no, @ref_date, @party_gstin, @party_state, @mode, @optional, @cancelled, @tally_id, @tally_alter)`);
   const insE = db.prepare(`INSERT INTO entries (voucher_id, ledger_id, amount) VALUES (?, ?, ?)`);
-  const insI = db.prepare(`INSERT INTO inventory (voucher_id, line_no, item_id, batch_id, qty, free_qty, rate, discount_pct, gst_rate, taxable, cgst, sgst, igst, direction, godown_id, hsn)
-    VALUES (@voucher_id, @line_no, @item_id, @batch_id, @qty, @free_qty, @rate, @discount_pct, @gst_rate, @taxable, @cgst, @sgst, @igst, @direction, @godown_id, @hsn)`);
+  const insI = db.prepare(`INSERT INTO inventory (voucher_id, line_no, item_id, batch_id, qty, free_qty, rate, discount_pct, gst_rate, taxable, cgst, sgst, igst, direction, godown_id, hsn, date)
+    VALUES (@voucher_id, @line_no, @item_id, @batch_id, @qty, @free_qty, @rate, @discount_pct, @gst_rate, @taxable, @cgst, @sgst, @igst, @direction, @godown_id, @hsn, @date)`);
   const insB = db.prepare(`INSERT INTO bills (voucher_id, ledger_id, ref, kind, amount, date, due_date) VALUES (?, ?, ?, ?, ?, ?, ?)`);
 
   // In date order, so a stock count is compared with the stock of its own day.
@@ -407,7 +407,7 @@ export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts
           const bid = x.batched ? batch(x.id, x.s.batch, x.s.expiry) : null;
           const booked = bid ? books.batches(x.id, v.date!, id, gid).find((b) => b.id === bid)?.qty ?? 0 : books.stockOf(x.id, v.date!, id, gid);
           const diff = Math.round((x.s.qty + x.s.free - booked) * 1000) / 1000;
-          if (diff) insI.run({ voucher_id: id, line_no: i + 1, item_id: x.id, batch_id: bid, qty: Math.abs(diff), free_qty: 0, rate: x.s.rate, discount_pct: 0, gst_rate: 0, taxable: Math.round(Math.abs(diff) * x.s.rate), cgst: 0, sgst: 0, igst: 0, direction: diff > 0 ? 1 : -1, godown_id: gid === 1 ? null : gid, hsn: null });
+          if (diff) insI.run({ voucher_id: id, line_no: i + 1, item_id: x.id, batch_id: bid, qty: Math.abs(diff), free_qty: 0, rate: x.s.rate, discount_pct: 0, gst_rate: 0, taxable: Math.round(Math.abs(diff) * x.s.rate), cgst: 0, sgst: 0, igst: 0, direction: diff > 0 ? 1 : -1, godown_id: gid === 1 ? null : gid, hsn: null, date: v.date });
           return;
         }
         // An invoice made against a delivery or receipt note does not move the stock again.
@@ -417,7 +417,7 @@ export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts
           voucher_id: id, line_no: i + 1, item_id: x.id, batch_id: x.batched ? batch(x.id, x.s.batch, x.s.expiry) : null,
           qty: x.s.qty, free_qty: x.s.free, rate: x.s.rate, discount_pct: x.s.discount, gst_rate: x.gst, taxable: x.s.amount,
           cgst: c[i], sgst: s2[i], igst: ig[i], direction: moves && type !== 'sales_order' && type !== 'purchase_order' ? dir : 0,
-          godown_id: godown(x.s.godown), hsn: x.hsn || null,
+          godown_id: godown(x.s.godown), hsn: x.hsn || null, date: v.date,
         });
       });
 

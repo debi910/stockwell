@@ -241,11 +241,13 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
   useEffect(() => { const t = setTimeout(restoreFocus, 60); return () => clearTimeout(t); }, [stack.length, restoreFocus]);
 
   // Another PC (or this one) changed the books: tell open reports and vouchers so they show current figures.
+  const cloud = meta?.host === 'cloud';
   useEffect(() => {
     let seen = -1;
     let busy = false;
     const poll = async () => {
-      if (busy) return;
+      // In the cloud every request counts against the free daily allowance: a hidden window does not ask.
+      if (busy || (cloud && document.visibilityState === 'hidden')) return;
       busy = true;
       try {
         const { v, pcs } = await api.get('/api/changes');
@@ -255,9 +257,12 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
       } catch { /* the server is busy or restarting; try again next time */ } finally { busy = false; }
     };
     poll(); // know where the books stand from the start, so the first change is not missed
-    const t = setInterval(poll, 4000);
-    return () => clearInterval(t);
-  }, []);
+    // On the office network every 4 seconds; in the cloud every 20 (and at once when the window comes back).
+    const t = setInterval(poll, cloud ? 20_000 : 4000);
+    const back = () => { if (document.visibilityState === 'visible') poll(); };
+    if (cloud) document.addEventListener('visibilitychange', back);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', back); };
+  }, [cloud]);
 
   const globalKeys: KeyAction[] = [
     { key: 'F2', label: 'Date', run: () => setAskDate(true) },
