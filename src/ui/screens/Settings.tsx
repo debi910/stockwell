@@ -732,11 +732,43 @@ function CloudBackup() {
     } catch (e: any) { nav.toast(e.message, true); } finally { setBusy(''); load(); nav.refreshCompany(); }
   };
   const last = st?.runs?.[0];
+  const placeName = (p: string) => (p === 'GitHub' ? 'an extra copy' : p);
+  const connectDrive = async () => {
+    setBusy('drive');
+    try { const r = await api.post('/api/drive/start'); window.location.href = r.url; } catch (e: any) { nav.toast(e.message, true); setBusy(''); }
+  };
+  const disconnectDrive = async () => {
+    if (!(await confirmBox(`Stop sending the nightly copy to Google Drive (${st.drive.email || 'the connected account'})? The copies already there stay.`, { yes: 'Disconnect', danger: true }))) return;
+    try { await api.post('/api/drive/disconnect'); nav.toast('Google Drive disconnected'); load(); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  const showKey = async () => {
+    try {
+      const r = await api.get('/api/backup/key');
+      await confirmBox(`The backup key:\n\n${r.key}\n\nWrite it down and keep it safe, away from the computer. It is needed to open a nightly copy if the books on Cloudflare are ever lost. Anyone with it and a copy can read the books.`, { yes: 'I have written it down', no: 'Close' });
+    } catch (e: any) { nav.toast(e.message, true); }
+  };
   return (
     <div className="form" style={{ maxWidth: 720 }}>
       <h2>Backup</h2>
-      <p className="hint">The books of {nav.company.name || 'this company'} are kept on Cloudflare, and every save is stored at once. Each night at 2 am a copy, locked with the firm's backup key, goes to {st?.places?.length ? <b>{st.places.join(' and ')}</b> : 'the backup places'}. Each copy is fetched back and checked; every Sunday it is also opened whole (a restore drill). The last 30 days are kept, and the 1st of every month for good.</p>
-      {st && !st.set_up && <p className="tag warn" style={{ display: 'block', padding: 8 }}>Nightly backups are not set up on this server yet. Until they are, download a copy below now and then.</p>}
+      <p className="hint">The books of {nav.company.name || 'this company'} are kept on Cloudflare, and every save is stored at once. Each night at 2 am a copy, locked with the firm's backup key, goes to {st?.places?.length ? <b>{st.places.map(placeName).join(' and ')}</b> : 'the backup places'}. Each copy is fetched back and checked; every Sunday it is also opened whole (a restore drill). The last 30 days are kept, and the 1st of every month for good.</p>
+      <div className="section-title" style={{ gridColumn: 'auto' }}>Google Drive</div>
+      {st?.drive?.connected ? (
+        <Row label="Nightly copy goes to">
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="tag good">Connected</span><b>{st.drive.email || 'Google Drive'}</b>
+            <span className="subtle">folder "Stockwell backups", since {new Date(st.drive.at).toLocaleDateString('en-IN')}</span>
+            <button className="btn small" onClick={disconnectDrive}>Disconnect</button>
+          </div>
+        </Row>
+      ) : st?.drive?.available ? (
+        <>
+          <p className="hint">Connect the firm's Google account once. Every night's copy then goes into a "Stockwell backups" folder in its Google Drive, where you can see it. Stockwell can only see the files it puts there, nothing else in the Drive.</p>
+          <div className="actions" style={{ justifyContent: 'flex-start' }}><button className="btn primary" disabled={!!busy} onClick={connectDrive}>{busy === 'drive' ? 'Opening Google…' : 'Connect Google Drive'}</button></div>
+        </>
+      ) : st && (
+        <p className="hint">Google Drive is not switched on for this Stockwell yet: whoever set it up adds Google's sign-in keys once. Until then, use "Download the books" below now and then.</p>
+      )}
+      {st && !st.set_up && <p className="tag warn" style={{ display: 'block', padding: 8 }}>No nightly copy leaves Cloudflare yet. Connect Google Drive above, and download a copy now and then.</p>}
       {(st?.problems ?? []).map((p: string) => <p key={p} className="tag bad" style={{ display: 'block', padding: 8 }}>{p}</p>)}
       <Row label="Last good backup">{nav.company.last_cloud_backup ? <b>{new Date(nav.company.last_cloud_backup).toLocaleString('en-IN')}</b> : <span className="tag warn">Never</span>}</Row>
       {nav.company.backup_error && <p className="tag bad" style={{ display: 'block', padding: 8 }}>Last backup problem: {nav.company.backup_error}</p>}
@@ -744,6 +776,7 @@ function CloudBackup() {
         <button className="btn primary go" disabled={!!busy || !st?.set_up} onClick={() => run(false)} autoFocus>{busy === 'now' ? 'Backing up…' : 'Back up now'}</button>
         <button className="btn" disabled={!!busy || !st?.set_up} onClick={() => run(true)}>{busy === 'drill' ? 'Backing up and checking…' : 'Back up and run a restore drill'}</button>
         <button className="btn" onClick={() => downloadFile('/api/backup/download', 'Stockwell books.swbk').then((n) => nav.toast(`Downloaded ${n}`)).catch((e) => nav.toast(e.message, true))}>Download the books (.swbk)</button>
+        {isRealOwner(nav) && <button className="btn" onClick={showKey}>Show the backup key</button>}
       </div>
       <p className="hint">The download is the whole company in one file, not locked: keep it safe. Stockwell on the office PC can open it (Companies → Bring in a Stockwell Cloud backup).</p>
       {st?.runs?.length > 0 && (
@@ -754,7 +787,7 @@ function CloudBackup() {
               <tr key={r.at}>
                 <td>{new Date(r.at).toLocaleString('en-IN')}</td>
                 <td>{r.kind === 'nightly' ? 'Nightly' : 'Back up now'}{r.drill ? ' + drill' : ''}</td>
-                <td>{(r.places ?? []).map((p: any) => <span key={p.place} className={`tag ${p.ok ? 'good' : 'bad'}`} title={p.error ?? ''} style={{ marginRight: 4 }}>{p.place}</span>)}</td>
+                <td>{(r.places ?? []).map((p: any) => <span key={p.place} className={`tag ${p.ok ? 'good' : 'bad'}`} title={p.error ?? ''} style={{ marginRight: 4 }}>{p.place === 'GitHub' ? 'Extra copy' : p.place}</span>)}</td>
                 <td className="num">{r.bytes ? sizeText(r.bytes) : ''}</td>
                 <td>{r.ok ? <span className="tag good">Checked</span> : <span className="tag bad" title={r.error ?? ''}>{r.error ?? r.places?.find((p: any) => !p.ok)?.error ?? r.drill?.error ?? 'Failed'}</span>}</td>
               </tr>

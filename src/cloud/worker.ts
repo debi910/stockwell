@@ -7,6 +7,7 @@ import { companyOf, directoryOf, COMPANY_ID, type CloudEnv } from './env';
 import { MAIN_CUSTOMER, type Customer } from './directory';
 import { cookieName } from '../server/http/router';
 import type { CompanyInfo } from './company';
+import { driveAvailable, driveFinishSignIn } from './drive';
 
 export { CompanyBooks } from './company';
 export { Directory } from './directory';
@@ -203,6 +204,27 @@ async function cloudLogout(req: Request, env: CloudEnv): Promise<Response> {
   return res;
 }
 
+/**
+ * Google's sign-in comes back here (not inside a company: Google knows only this one address). The state is the
+ * one-use pass made when the Owner pressed "Connect Google Drive"; the refresh token is kept in the directory and
+ * never shown. Then back to Stockwell's screens with the result in the address.
+ */
+async function driveCallback(url: URL, env: CloudEnv): Promise<Response> {
+  const back = (q: string) => new Response(null, { status: 302, headers: { location: `/?${q}`, 'cache-control': 'no-store' } });
+  const dir = directoryOf(env);
+  const pass = await dir.takeDriveState(url.searchParams.get('state') ?? '');
+  if (!pass) return back('drive=failed&why=' + encodeURIComponent('The Google sign-in took too long or was already used. Press "Connect Google Drive" again.'));
+  if (url.searchParams.get('error')) return back('drive=failed&why=' + encodeURIComponent(url.searchParams.get('error') === 'access_denied' ? 'Google Drive was not allowed. Nothing changed.' : `Google said: ${url.searchParams.get('error')}`));
+  if (!driveAvailable(env)) return back('drive=failed&why=' + encodeURIComponent('Google Drive is not switched on for this Stockwell.'));
+  try {
+    const got = await driveFinishSignIn(env, url.origin, url.searchParams.get('code') ?? '');
+    await dir.setDrive({ refresh: got.refresh, email: got.email, at: new Date().toISOString(), by: pass.user });
+    return back('drive=connected&email=' + encodeURIComponent(got.email));
+  } catch (e) {
+    return back('drive=failed&why=' + encodeURIComponent((e as Error).message));
+  }
+}
+
 /** Every night: each company backs itself up, one after another, so one failure does not stop the rest. */
 async function nightly(env: CloudEnv) {
   for (const c of await directoryOf(env).list()) {
@@ -225,6 +247,7 @@ export default {
     try {
       if (url.pathname === '/api/setup' && request.method === 'POST') return await setup(request, env);
       // The screens ask this first: an answer means "this is Stockwell Cloud", so they show the login straight away.
+      if (url.pathname === '/api/drive/callback' && request.method === 'GET') return await driveCallback(url, env);
       if (url.pathname === '/api/cloud/hello' && request.method === 'GET') return json(200, { cloud: true, ready: (await directoryOf(env).list(MAIN_CUSTOMER)).length > 0 });
       if (url.pathname.startsWith('/api/cloud/') && request.method === 'POST') {
         const origin = request.headers.get('origin');

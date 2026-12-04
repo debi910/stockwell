@@ -64,6 +64,60 @@ export class Directory extends DurableObject<CloudEnv> {
     sql.exec(`CREATE TABLE IF NOT EXISTS copy_keys (
         id INTEGER PRIMARY KEY, customer TEXT NOT NULL REFERENCES customers(id), label TEXT NOT NULL,
         hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used TEXT NOT NULL DEFAULT '')`);
+    // The firm's own settings made from the screens: the Google Drive connection, the backup key made at setup.
+    sql.exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+  }
+
+  setting(key: string): string | null {
+    const r = this.sql.exec(`SELECT value FROM settings WHERE key=?`, key).toArray()[0];
+    return r ? String(r.value) : null;
+  }
+
+  setSetting(key: string, value: string | null) {
+    if (value === null) this.sql.exec(`DELETE FROM settings WHERE key=?`, key);
+    else this.sql.exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value);
+  }
+
+  /** The backup key: the one set on Cloudflare if any, else one made here the first time it is needed and kept. */
+  backupKey(fromEnv?: string): string {
+    if (fromEnv) return fromEnv;
+    let k = this.setting('backup_key');
+    if (!k) {
+      const b = new Uint8Array(32);
+      crypto.getRandomValues(b);
+      k = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+      this.setSetting('backup_key', k);
+    }
+    return k;
+  }
+
+  /** A one-use, 15-minute pass for the Google sign-in to come back with. */
+  newDriveState(companyId: string, user: string): string {
+    const b = new Uint8Array(24);
+    crypto.getRandomValues(b);
+    const state = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    this.sql.exec(`DELETE FROM settings WHERE key LIKE 'drive_state:%' AND CAST(json_extract(value, '$.until') AS INTEGER) < ?`, Date.now());
+    this.setSetting(`drive_state:${state}`, JSON.stringify({ companyId, user, until: Date.now() + 15 * 60_000 }));
+    return state;
+  }
+
+  takeDriveState(state: string): { companyId: string; user: string } | null {
+    if (!/^[0-9a-f]{48}$/.test(state)) return null;
+    const v = this.setting(`drive_state:${state}`);
+    this.setSetting(`drive_state:${state}`, null);
+    if (!v) return null;
+    const x = JSON.parse(v) as { companyId: string; user: string; until: number };
+    return x.until >= Date.now() ? { companyId: x.companyId, user: x.user } : null;
+  }
+
+  /** The Google Drive connection: the refresh token stays here and is never sent to a screen. */
+  drive(): { refresh: string; email: string; at: string; by: string } | null {
+    const v = this.setting('drive');
+    return v ? JSON.parse(v) : null;
+  }
+
+  setDrive(d: { refresh: string; email: string; at: string; by: string } | null) {
+    this.setSetting('drive', d ? JSON.stringify(d) : null);
   }
 
   private get sql() { return this.ctx.storage.sql; }

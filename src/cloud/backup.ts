@@ -18,6 +18,8 @@ export interface BackupSettings {
   GITHUB_API?: string;
   GITHUB_UPLOADS?: string;
   GOOGLE_TOKEN_URL?: string;
+  GOOGLE_AUTH_URL?: string;
+  GOOGLE_REVOKE_URL?: string;
   GDRIVE_API?: string;
 }
 type CloudEnv = BackupSettings;

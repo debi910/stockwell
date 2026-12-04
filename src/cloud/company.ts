@@ -15,6 +15,7 @@ import { bringIn, copyUsers, fileFromBody, finishBringIn, fingerprint, freeName,
 import { rebuildTotalsPart } from '../server/totals';
 import type { SqlDb } from '../server/sql/types';
 import { backupPlaces, sendEverywhere, type PlaceResult } from './backup';
+import { driveAvailable, driveRevoke, driveSignInUrl } from './drive';
 import type { Licence } from './directory';
 
 export const CLOUD_VERSION = '0.5.0';
@@ -337,13 +338,21 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
    * notes the result in the books. On Sundays (or when asked) the copy is also fetched back, checked row by row
    * and its totals compared: a restore drill (see drillFrom).
    */
+  /** The backup settings as they stand: the key (set on Cloudflare, or made at setup) and the Drive the Owner connected. */
+  private async backupEnv(): Promise<CloudEnv> {
+    const dir = directoryOf(this.env);
+    const [key, drive] = await Promise.all([dir.backupKey(this.env.BACKUP_KEY), dir.drive()]);
+    return { ...this.env, BACKUP_KEY: key, ...(drive ? { GDRIVE_REFRESH_TOKEN: drive.refresh } : {}) };
+  }
+
   async backup(id: string, kind: 'nightly' | 'owner', drill = false): Promise<BackupRun> {
     if (!this.exists()) throw new Error(`Company ${id} does not exist.`);
     const at = new Date().toISOString();
     const { books } = this.open(id);
     let run: BackupRun;
-    const key = this.env.BACKUP_KEY;
-    const { places, problems } = backupPlaces(this.env);
+    const env = await this.backupEnv();
+    const key = env.BACKUP_KEY;
+    const { places, problems } = backupPlaces(env);
     if (!key || (!places.length && !problems.length)) {
       run = { at, kind, ok: false, bytes: 0, places: [], error: 'Backups are not set up on this server yet (no backup key or no place to keep them).' };
     } else {
@@ -461,13 +470,29 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     });
     r.get('/api/backup/status', async (req) => {
       const rows = req.site.books.db.prepare(`SELECT at, kind, ok, bytes, detail FROM backup_runs ORDER BY id DESC LIMIT 30`).all() as { at: string; kind: string; ok: number; bytes: number; detail: string }[];
-      const { places, problems } = backupPlaces(env);
+      const { places, problems } = backupPlaces(await this.backupEnv());
+      const drive = await directoryOf(env).drive();
       return {
-        set_up: !!env.BACKUP_KEY && places.length > 0,
+        set_up: places.length > 0,
+        drive: { available: driveAvailable(env), connected: !!drive, email: drive?.email ?? '', at: drive?.at ?? '', by: drive?.by ?? '' },
         places: places.map((p) => p.label), problems,
         runs: rows.map((x) => ({ at: x.at, kind: x.kind, ok: !!x.ok, bytes: x.bytes, ...JSON.parse(x.detail || '{}') })),
       };
     });
+    // Google Drive: the Owner or a Manager connects the firm's Google account once; the nightly copy goes there.
+    r.post('/api/drive/start', async (req) => {
+      if (!driveAvailable(env)) throw new BooksError('Google Drive is not switched on for this Stockwell yet. Whoever runs it needs to add the Google sign-in keys once.');
+      const state = await directoryOf(env).newDriveState(req.site.id, req.user?.name ?? '');
+      return { url: driveSignInUrl(env, req.origin, state) };
+    });
+    r.post('/api/drive/disconnect', async (req) => {
+      const dir = directoryOf(env);
+      const d = await dir.drive();
+      if (d) { await driveRevoke(env, d.refresh); await dir.setDrive(null); req.site.books.audit('backup', null, 'drive-disconnect', { email: d.email, by: req.user?.name ?? '' }); }
+      return { ok: true };
+    });
+    // The backup key, for the Owner to write down: without it the nightly copies cannot be opened.
+    r.get('/api/backup/key', async () => ({ key: await directoryOf(env).backupKey(env.BACKUP_KEY) }));
     // A Stockwell backup (.swbk: from the office PC, or downloaded earlier) brought in as a new company.
     r.post('/api/companies/from-backup', async (req, reply) => {
       const b = (req.body ?? {}) as { data?: unknown; key?: unknown; name?: unknown };

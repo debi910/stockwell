@@ -32,6 +32,7 @@ export function operatorBlocked(m: string, route: string, params: Record<string,
   if (route.startsWith('/api/import/') || route.startsWith('/api/tally/') || route.startsWith('/api/export/')) return 'Only an Owner or Manager can import or export data.';
   if (m !== 'GET' && route.startsWith('/api/companies')) return 'Only an Owner or Manager can create a company.';
   if (route === '/api/companies/moving') return 'Only an Owner or Manager can see this.';
+  if (route.startsWith('/api/drive')) return 'Only an Owner or Manager can connect Google Drive.';
   if (route.startsWith('/api/backup') || route.startsWith('/api/cloud-copy')) return 'Only an Owner or Manager can make or take a backup.';
   // A GST rate change applies to every bill from its date: the books' tax, so not a day's work.
   if (route === '/api/items/gst-rate') return 'Only an Owner or Manager can change GST rates.';

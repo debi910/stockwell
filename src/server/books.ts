@@ -442,8 +442,21 @@ export class Books {
     })();
   }
 
+  /** A master's edit count (its last line in the edit log), so two people editing it at once cannot undo each other. */
+  rev(entity: 'ledger' | 'item', id: number): number {
+    return (this.db.prepare(`SELECT COALESCE(MAX(id),0) r FROM audit WHERE entity=? AND entity_id=?`).get(entity, id) as { r: number }).r;
+  }
+
+  private checkRev(entity: 'ledger' | 'item', id: number, name: string, patch: unknown) {
+    const r = (patch as { rev?: unknown } | null)?.rev;
+    if (r !== undefined && r !== null && Number(r) !== this.rev(entity, id)) {
+      fail(`"${name}" was changed by someone else after you opened it. Press Esc and open it again to see the change, then make yours.`);
+    }
+  }
+
   updateLedger(id: number, patch: Partial<Ledger>) {
     const before = this.ledger(id);
+    this.checkRev('ledger', id, before.name, patch);
     if (['cgst', 'sgst', 'igst', 'roundoff'].includes(before.tax_kind ?? '')) { patch = { ...patch }; delete patch.tax_kind; }
     const l = this.cleanLedger(patch);
     if (l.name && l.name.toLowerCase() !== before.name.toLowerCase() && this.ledgerByName(l.name)) fail(`A ledger named "${l.name}" already exists.`);
@@ -841,6 +854,7 @@ export class Books {
 
   updateItem(id: number, patch: Partial<Item>) {
     return this.db.transaction(() => {
+      this.checkRev('item', id, this.item(id).name, patch);
       const lows = this.stockLows([id]);
       const r = this.updateItemRow(id, patch);
       this.assertStockKept(lows, [id], `With the new opening stock,`);
@@ -960,12 +974,12 @@ export class Books {
 
   updateVoucher(id: number, input: VoucherInput & { rev?: number }) {
     return this.db.transaction(() => {
-      if (!this.db.prepare(`SELECT 1 FROM vouchers WHERE id=?`).get(id)) fail('This voucher is no longer in the books: it was deleted, perhaps on another PC. Press Esc to leave it.');
+      if (!this.db.prepare(`SELECT 1 FROM vouchers WHERE id=?`).get(id)) fail('This voucher is no longer in the books: someone else deleted it. Press Esc to leave it.');
       const before = this.voucher(id);
       if (before.cancelled) fail('A cancelled voucher cannot be changed.');
       // Two PCs with the same voucher open: the second save must not quietly undo the first.
       if (input.rev !== undefined && input.rev !== null && Number(input.rev) !== before.rev) {
-        fail(`${before.number} was changed on another PC after you opened it. Press Esc and open it again to see the change, then make yours.`);
+        fail(`${before.number} was changed by someone else after you opened it. Press Esc and open it again to see the change, then make yours.`);
       }
       const touched = [...this.itemsOf(id), ...this.lineItemIds(input)];
       const since = typeof input?.date === 'string' && input.date < before.date ? input.date : before.date;

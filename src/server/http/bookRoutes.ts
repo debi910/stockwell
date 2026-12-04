@@ -149,7 +149,7 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
     const balances = new Map(R.yearBalances(books, asOf(req.query as Q)).map((b) => [b.id, b.balance]));
     return books.ledgers().map((l) => ({ ...l, balance: balances.get(l.id) ?? 0, bill_wise: books.isBillWise(l.id) }));
   });
-  r.get('/api/ledgers/:id', async (req) => books.ledger(Number((req.params as Q).id)));
+  r.get('/api/ledgers/:id', async (req) => { const id = Number((req.params as Q).id); return { ...books.ledger(id), rev: books.rev('ledger', id) }; });
   r.post('/api/ledgers', async (req) => books.createLedger(req.body as never));
   r.put('/api/ledgers/:id', async (req) => books.updateLedger(Number((req.params as Q).id), req.body as never));
   r.delete('/api/ledgers/:id', async (req) => { books.deleteLedger(Number((req.params as Q).id)); return { ok: true }; });
@@ -172,6 +172,7 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
     const item = books.item(id);
     return {
       ...item,
+      rev: books.rev('item', id),
       rates: books.db.prepare(`SELECT from_date, gst_rate FROM item_gst_rates WHERE item_id=? ORDER BY from_date`).all(id),
       prices: Object.fromEntries((books.db.prepare(`SELECT level, rate FROM price_list WHERE item_id=?`).all(id) as { level: string; rate: number }[]).map((p) => [p.level, p.rate])),
     };

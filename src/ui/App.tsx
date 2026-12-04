@@ -78,6 +78,15 @@ function FirstSetup({ onDone }: { onDone: () => void }) {
 }
 
 function Main() {
+  // Back from Google's sign-in (Backup → Connect Google Drive): say how it went, and tidy the address.
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    const d = q.get('drive');
+    if (!d) return;
+    if (d === 'connected') toast.success(`Google Drive connected${q.get('email') ? ` (${q.get('email')})` : ''}. Tonight's backup goes there.`, { duration: 8000 });
+    else toast.error(q.get('why') || 'Google Drive was not connected.', { duration: 10000 });
+    history.replaceState(null, '', location.pathname);
+  }, []);
   const [session, setSession] = useState<{ usersEnabled: boolean; user: any; needsOwnerSetup?: boolean } | null>(null);
   const [failed, setFailed] = useState('');
   // undefined: still asking the main PC; null: this PC must pick a company first.

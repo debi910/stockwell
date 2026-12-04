@@ -10,7 +10,7 @@ export interface FakeServices {
   /** The --var settings that point Stockwell Cloud here. */
   vars: Record<string, string>;
   github: { releases: { id: number; name: string; draft: boolean }[]; assets: Map<string, FakeFile & { release: number }> };
-  drive: { files: Map<string, FakeFile>; tokensIssued: number };
+  drive: { files: Map<string, FakeFile>; tokensIssued: number; revoked: number; lastAuth?: Record<string, string> };
   /** Every request seen, as "METHOD path". */
   log: string[];
   /** Make the next matching requests fail: e.g. fail('drive-token', 401), fail('github-upload', 500), fail('drive-corrupt'). */
@@ -29,7 +29,7 @@ const readBody = (req: http.IncomingMessage) => new Promise<Buffer>((resolve) =>
 export async function startFakeServices(): Promise<FakeServices> {
   let nextId = 1000;
   const github: FakeServices['github'] = { releases: [], assets: new Map() };
-  const drive: FakeServices['drive'] = { files: new Map(), tokensIssued: 0 };
+  const drive: FakeServices['drive'] = { files: new Map(), tokensIssued: 0, revoked: 0 };
   const log: string[] = [];
   const faults = new Map<string, { status: number; times: number }>();
   const fault = (what: string) => {
@@ -88,10 +88,26 @@ export async function startFakeServices(): Promise<FakeServices> {
         return send(res, 404, { message: 'Not Found' });
       }
       // ----- Google -----
+      // Google's sign-in page, as if the person signed in and pressed Allow: straight back with a code.
+      if (p === '/google/auth' && req.method === 'GET') {
+        const q = new URL(req.url ?? '', base).searchParams;
+        if (q.get('client_id') !== G_CLIENT || !q.get('scope')?.includes('auth/drive.file') || q.get('access_type') !== 'offline') return send(res, 400, { error: 'invalid_request' });
+        drive.lastAuth = Object.fromEntries(q);
+        const back = new URL(q.get('redirect_uri') ?? '');
+        back.searchParams.set(q.get('deny') ? 'error' : 'code', q.get('deny') ? 'access_denied' : 'fake-code');
+        back.searchParams.set('state', q.get('state') ?? '');
+        res.writeHead(302, { location: back.toString() }); return res.end();
+      }
+      if (p === '/google/revoke' && req.method === 'POST') { drive.revoked++; return send(res, 200, {}); }
       if (p === '/google/token' && req.method === 'POST') {
         const st = fault('drive-token');
         if (st) return send(res, st, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
         const f = new URLSearchParams(body.toString());
+        if (f.get('grant_type') === 'authorization_code') {
+          if (f.get('code') !== 'fake-code' || f.get('client_id') !== G_CLIENT || f.get('client_secret') !== G_SECRET || !f.get('redirect_uri')?.endsWith('/api/drive/callback')) return send(res, 400, { error: 'invalid_grant' });
+          const idToken = ['e30', Buffer.from(JSON.stringify({ email: 'samal.distributors@gmail.com' })).toString('base64url'), 'sig'].join('.');
+          return send(res, 200, { access_token: G_ACCESS, refresh_token: G_REFRESH, id_token: idToken, scope: 'https://www.googleapis.com/auth/drive.file openid https://www.googleapis.com/auth/userinfo.email', token_type: 'Bearer' });
+        }
         if (f.get('client_id') !== G_CLIENT || f.get('client_secret') !== G_SECRET || f.get('refresh_token') !== G_REFRESH || f.get('grant_type') !== 'refresh_token') return send(res, 400, { error: 'invalid_grant' });
         drive.tokensIssued++;
         return send(res, 200, { access_token: G_ACCESS, expires_in: 3599, token_type: 'Bearer' });
@@ -154,7 +170,7 @@ export async function startFakeServices(): Promise<FakeServices> {
     base, github, drive, log,
     vars: {
       GITHUB_BACKUP_TOKEN: GH_TOKEN, GITHUB_BACKUP_REPO: 'samal/books-backup', GITHUB_API: `${base}/gh`, GITHUB_UPLOADS: `${base}/ghup`,
-      GDRIVE_CLIENT_ID: G_CLIENT, GDRIVE_CLIENT_SECRET: G_SECRET, GDRIVE_REFRESH_TOKEN: G_REFRESH, GOOGLE_TOKEN_URL: `${base}/google/token`, GDRIVE_API: `${base}/google`,
+      GDRIVE_CLIENT_ID: G_CLIENT, GDRIVE_CLIENT_SECRET: G_SECRET, GDRIVE_REFRESH_TOKEN: G_REFRESH, GOOGLE_TOKEN_URL: `${base}/google/token`, GDRIVE_API: `${base}/google`, GOOGLE_AUTH_URL: `${base}/google/auth`, GOOGLE_REVOKE_URL: `${base}/google/revoke`,
     },
     fail(what, status = 500, times = 1) { faults.set(what, { status, times }); },
     close: () => new Promise((r) => server.close(() => r())),
