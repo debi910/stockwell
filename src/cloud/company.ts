@@ -1,6 +1,7 @@
 // One company's books on Cloudflare: a Durable Object with its own SQLite database, answering the same
 // routes as the main PC (src/server/http). Cloudflare runs one copy of it at a time, so saves never clash.
 import { DurableObject } from 'cloudflare:workers';
+import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { Books, BooksError } from '../server/books';
 import { setupBooks } from '../server/schema';
@@ -228,6 +229,13 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       nights_left: j.state === 'failed' ? 0 : Math.max(0, Math.ceil((left - todayLeft) / perDay)),
       started: j.started, made_at: j.made_at, error: j.error,
     };
+  }
+
+  /** CPU work for the live probe only: n rounds of hashing, touching nothing. */
+  burn(n: number): { n: number; out: string } {
+    let h = new Uint8Array(32);
+    for (let i = 0; i < n; i++) h = new Uint8Array(createHash('sha256').update(h).digest());
+    return { n, out: Array.from(h.slice(0, 4), (x) => x.toString(16).padStart(2, '0')).join('') };
   }
 
   /** Stops a move and empties the object (the Owner's "cancel", or after a failure). */

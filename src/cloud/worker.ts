@@ -112,6 +112,13 @@ async function admin(req: Request, url: URL, env: CloudEnv): Promise<Response> {
       }
       return json(200, runs);
     }
+    // The live probe (tests/live/probe.ts): some CPU work inside a company object, to find the plan's real limit.
+    if (path === '/probe' && req.method === 'POST') {
+      const b = await body();
+      const id = typeof b.company === 'string' ? b.company : '';
+      if (!COMPANY_ID.test(id) || !(await dir.has(id))) return json(400, { error: 'No such company.' });
+      return json(200, await companyOf(env, id).burn(Math.min(5_000_000, Math.max(1, Number(b.n) || 1))));
+    }
     return json(404, { error: 'Not found' });
   } catch (e) {
     return json(400, { error: (e as Error).message });
