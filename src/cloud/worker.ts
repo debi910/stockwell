@@ -210,18 +210,25 @@ async function cloudLogout(req: Request, env: CloudEnv): Promise<Response> {
  * never shown. Then back to Stockwell's screens with the result in the address.
  */
 async function driveCallback(url: URL, env: CloudEnv): Promise<Response> {
+  // Only a fixed word goes in the address, never text: a link made by someone else cannot put words on Stockwell's screen.
   const back = (q: string) => new Response(null, { status: 302, headers: { location: `/?${q}`, 'cache-control': 'no-store' } });
   const dir = directoryOf(env);
   const pass = await dir.takeDriveState(url.searchParams.get('state') ?? '');
-  if (!pass) return back('drive=failed&why=' + encodeURIComponent('The Google sign-in took too long or was already used. Press "Connect Google Drive" again.'));
-  if (url.searchParams.get('error')) return back('drive=failed&why=' + encodeURIComponent(url.searchParams.get('error') === 'access_denied' ? 'Google Drive was not allowed. Nothing changed.' : `Google said: ${url.searchParams.get('error')}`));
-  if (!driveAvailable(env)) return back('drive=failed&why=' + encodeURIComponent('Google Drive is not switched on for this Stockwell.'));
+  if (!pass) return back('drive=failed&why=late');
+  if (url.searchParams.get('error')) {
+    if (url.searchParams.get('error') === 'access_denied') return back('drive=failed&why=denied');
+    await dir.setSetting('drive_error', `Google said: ${String(url.searchParams.get('error')).slice(0, 200)}`);
+    return back('drive=failed&why=google');
+  }
+  if (!driveAvailable(env)) return back('drive=failed&why=off');
   try {
     const got = await driveFinishSignIn(env, url.origin, url.searchParams.get('code') ?? '');
     await dir.setDrive({ refresh: got.refresh, email: got.email, at: new Date().toISOString(), by: pass.user });
-    return back('drive=connected&email=' + encodeURIComponent(got.email));
+    await dir.setSetting('drive_error', null);
+    return back('drive=connected');
   } catch (e) {
-    return back('drive=failed&why=' + encodeURIComponent((e as Error).message));
+    await dir.setSetting('drive_error', (e as Error).message.slice(0, 300));
+    return back('drive=failed&why=google');
   }
 }
 

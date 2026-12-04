@@ -107,7 +107,7 @@ describe.runIf(onCloud)('Stockwell Cloud backups', () => {
     fake.fail('drive-token', 400);
     const r = await asJson(await raw('/api/backup', { body: {}, cookie: owner }));
     expect(r.status).toBe(400);
-    expect(r.body.error).toMatch(/^Google Drive: sign in failed \(400\)/);
+    expect(r.body.error).toMatch(/^Google Drive: sign in failed\. .*Connect Google Drive again/);
     expect([...fake.github.assets.values()].length).toBe(before); // replaced today's copy, still one
     const st = (await asJson(await raw('/api/backup/status', { cookie: owner }))).body;
     expect(st.runs[0]).toMatchObject({ ok: false });

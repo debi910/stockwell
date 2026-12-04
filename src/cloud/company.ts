@@ -16,7 +16,7 @@ import { rebuildTotalsPart } from '../server/totals';
 import type { SqlDb } from '../server/sql/types';
 import { backupPlaces, sendEverywhere, type PlaceResult } from './backup';
 import { driveAvailable, driveRevoke, driveSignInUrl } from './drive';
-import type { Licence } from './directory';
+import { MAIN_CUSTOMER, type Licence } from './directory';
 
 export const CLOUD_VERSION = '0.5.0';
 
@@ -339,9 +339,12 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
    * and its totals compared: a restore drill (see drillFrom).
    */
   /** The backup settings as they stand: the key (set on Cloudflare, or made at setup) and the Drive the Owner connected. */
-  private async backupEnv(): Promise<CloudEnv> {
+  private async backupEnv(id: string): Promise<CloudEnv> {
     const dir = directoryOf(this.env);
-    const [key, drive] = await Promise.all([dir.backupKey(this.env.BACKUP_KEY), dir.drive()]);
+    this.customer ??= await dir.customerOf(id);
+    // The Drive belongs to the firm: a company the service keeps for its own checks never sends its copy there.
+    const firms = this.customer === MAIN_CUSTOMER;
+    const [key, drive] = await Promise.all([dir.backupKey(this.env.BACKUP_KEY), firms ? dir.drive() : null]);
     return { ...this.env, BACKUP_KEY: key, ...(drive ? { GDRIVE_REFRESH_TOKEN: drive.refresh } : {}) };
   }
 
@@ -350,13 +353,16 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     const at = new Date().toISOString();
     const { books } = this.open(id);
     let run: BackupRun;
-    const env = await this.backupEnv();
+    const env = await this.backupEnv(id);
     const key = env.BACKUP_KEY;
     const { places, problems } = backupPlaces(env);
     if (!key || (!places.length && !problems.length)) {
       run = { at, kind, ok: false, bytes: 0, places: [], error: 'Backups are not set up on this server yet (no backup key or no place to keep them).' };
     } else {
       try {
+        // The books' totals at the moment of the copy: the drill compares with these, so saves made while the copy
+        // travels do not look like a damaged copy.
+        const atCopy = fingerprint(books.db);
         const bytes = await this.packed(id, key);
         const results: PlaceResult[] = [...problems.map((p) => ({ place: p.split(':')[0], ok: false, error: p })), ...await sendEverywhere(places, id, todayIST(), bytes)];
         run = { at, kind, ok: results.length > 0 && results.every((r) => r.ok), bytes: bytes.length, places: results };
@@ -364,7 +370,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
           // The copy is fetched again from where it is kept, as a real restore would.
           const sent = results.find((r) => r.ok && r.stored);
           const place = sent && places.find((p) => p.label === sent.place);
-          run.drill = place && sent?.stored ? await this.drillFrom(id, place.label, await place.get(sent.stored), key)
+          run.drill = place && sent?.stored ? await this.drillFrom(id, place.label, await place.get(sent.stored), key, atCopy)
             : { ok: false, error: 'No copy reached a backup place, so there was nothing to bring back.' };
           if (!run.drill.ok) run.ok = false;
         }
@@ -388,15 +394,15 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
    * is written, so it costs nothing of the free daily allowance. (The office PC's hourly copy also brings each copy
    * back whole into a scratch database: the full proof, on the PC, for free.)
    */
-  private async drillFrom(id: string, place: string, bytes: Uint8Array, key: string): Promise<DrillResult> {
+  private async drillFrom(id: string, place: string, bytes: Uint8Array, key: string, atCopy?: Record<string, number>): Promise<DrillResult> {
     const db = this.open(id).books.db;
-    const want = fingerprint(db);
+    const want = atCopy ?? fingerprint(db);
     try {
       const snap = await unpackSnapshot(bytes, key);
       restorePlan(db, snap);
       const got = snapshotFingerprint(snap);
       const diff = Object.keys(want).filter((k) => want[k] !== got[k]);
-      // A save between the backup and the drill would differ; the backup is taken just before, so this means a fault.
+      // Compared with the books as they were when the copy was made: any difference means the copy is faulty.
       return diff.length ? { ok: false, place, checked: got, error: `The copy from ${place} came back different (${diff.join(', ')}).` } : { ok: true, place, checked: got };
     } catch (e) {
       return { ok: false, place, error: (e as Error).message };
@@ -470,29 +476,36 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     });
     r.get('/api/backup/status', async (req) => {
       const rows = req.site.books.db.prepare(`SELECT at, kind, ok, bytes, detail FROM backup_runs ORDER BY id DESC LIMIT 30`).all() as { at: string; kind: string; ok: number; bytes: number; detail: string }[];
-      const { places, problems } = backupPlaces(await this.backupEnv());
-      const drive = await directoryOf(env).drive();
+      const { places, problems } = backupPlaces(await this.backupEnv(req.site.id));
+      const own = await firms(req.site.id);
+      const drive = own ? await directoryOf(env).drive() : null;
+      const driveError = drive ? '' : ((await directoryOf(env).setting('drive_error')) ?? '');
       return {
         set_up: places.length > 0,
-        drive: { available: driveAvailable(env), connected: !!drive, email: drive?.email ?? '', at: drive?.at ?? '', by: drive?.by ?? '' },
+        drive: { available: own && driveAvailable(env), connected: !!drive, email: drive?.email ?? '', at: drive?.at ?? '', by: drive?.by ?? '', error: driveError },
         places: places.map((p) => p.label), problems,
         runs: rows.map((x) => ({ at: x.at, kind: x.kind, ok: !!x.ok, bytes: x.bytes, ...JSON.parse(x.detail || '{}') })),
       };
     });
     // Google Drive: the Owner or a Manager connects the firm's Google account once; the nightly copy goes there.
+    // The Drive connection and the backup key are the firm's: a company kept for any other customer cannot see or change them.
+    const firms = async (id: string) => { this.customer ??= await directoryOf(env).customerOf(id); return this.customer === MAIN_CUSTOMER; };
+    const firmOnly = async (id: string) => { if (!(await firms(id))) throw new BooksError('This company cannot use the firm\'s Google Drive or backup key.'); };
     r.post('/api/drive/start', async (req) => {
+      await firmOnly(req.site.id);
       if (!driveAvailable(env)) throw new BooksError('Google Drive is not switched on for this Stockwell yet. Whoever runs it needs to add the Google sign-in keys once.');
       const state = await directoryOf(env).newDriveState(req.site.id, req.user?.name ?? '');
       return { url: driveSignInUrl(env, req.origin, state) };
     });
     r.post('/api/drive/disconnect', async (req) => {
+      await firmOnly(req.site.id);
       const dir = directoryOf(env);
       const d = await dir.drive();
       if (d) { await driveRevoke(env, d.refresh); await dir.setDrive(null); req.site.books.audit('backup', null, 'drive-disconnect', { email: d.email, by: req.user?.name ?? '' }); }
       return { ok: true };
     });
     // The backup key, for the Owner to write down: without it the nightly copies cannot be opened.
-    r.get('/api/backup/key', async () => ({ key: await directoryOf(env).backupKey(env.BACKUP_KEY) }));
+    r.get('/api/backup/key', async (req) => { await firmOnly(req.site.id); return { key: await directoryOf(env).backupKey(env.BACKUP_KEY) }; });
     // A Stockwell backup (.swbk: from the office PC, or downloaded earlier) brought in as a new company.
     r.post('/api/companies/from-backup', async (req, reply) => {
       const b = (req.body ?? {}) as { data?: unknown; key?: unknown; name?: unknown };

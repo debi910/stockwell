@@ -80,6 +80,12 @@ export async function startFakeServices(): Promise<FakeServices> {
           const a = github.assets.get(m[1]);
           if (!a) return send(res, 404, { message: 'Not Found' });
           if (req.method === 'DELETE') { github.assets.delete(m[1]); return send(res, 204); }
+          if (req.method === 'PATCH') {
+            const name = String(JSON.parse(body.toString()).name);
+            if ([...github.assets.values()].some((x) => x.release === a.release && x.name === name && x.id !== a.id)) return send(res, 422, { message: 'Validation Failed' });
+            a.name = name;
+            return send(res, 200, { id: Number(a.id), name: a.name, size: a.bytes.length });
+          }
           if (req.headers.accept !== 'application/octet-stream') return send(res, 200, { id: Number(a.id), name: a.name });
           const bytes = Buffer.from(a.bytes);
           if (fault('github-corrupt')) bytes[bytes.length - 1] ^= 1;

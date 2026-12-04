@@ -341,7 +341,13 @@ export function finishBringIn(db: SqlDb, o: { name: string; importer?: UserCopy 
   let added = false;
   db.prepare(`UPDATE company SET name=?`).run(o.name);
   const n = (db.prepare(`SELECT COUNT(*) AS n FROM users`).get() as { n: number }).n;
-  if (!n && o.usersFrom?.length) copyUsers(db, o.usersFrom);
+  // Someone who is not an Owner (a Manager) brings it in: the logins come from the company they are in, never from
+  // the file, so an edited backup cannot make them an Owner.
+  const notOwner = !!o.importer && (o.importer.role !== 'owner' || !!o.importer.manager);
+  if (notOwner && o.usersFrom?.length) {
+    db.prepare(`DELETE FROM users`).run();
+    copyUsers(db, o.usersFrom);
+  } else if (!n && o.usersFrom?.length) copyUsers(db, o.usersFrom);
   else if (o.importer && !db.prepare(`SELECT 1 FROM users WHERE name=?`).get(o.importer.name)) {
     copyUsers(db, [{ ...o.importer, role: 'owner', active: 1, manager: 0 }]);
     added = true;

@@ -367,7 +367,11 @@ export class Books {
       const v = (l as Record<string, unknown>)[k];
       if (v !== undefined && v !== null && typeof v !== 'string') fail(`The ledger's ${k.replace('_', ' ')} must be text.`);
     }
-    if (l.name !== undefined) l.name = (l.name ?? '').trim().slice(0, 100) || fail('Ledger name is required.');
+    if (l.name !== undefined) {
+      l.name = (l.name ?? '').trim() || fail('Ledger name is required.');
+      // Never cut a name short: a party's bills from Tally must find it under the same name.
+      if (l.name.length > 250) fail('A ledger name can be at most 250 letters.');
+    }
     if (l.state_code) {
       l.state_code = String(l.state_code).trim().padStart(2, '0');
       const n = Number(l.state_code);
@@ -837,7 +841,8 @@ export class Books {
   }
 
   private createItemRow(input: Partial<Item> & { name: string; unit_id: number }) {
-    const name = input.name?.trim() || fail('Item name is required.');
+    const name = (typeof input?.name === 'string' ? input.name.trim() : '') || fail('Item name is required.');
+    if (name.length > 250) fail('An item name can be at most 250 letters.');
     this.checkItem(input);
     if (this.db.prepare(`SELECT id FROM items WHERE name=?`).get(name)) fail(`An item named "${name}" already exists.`);
     const cols = ITEM_COLS;
@@ -874,6 +879,7 @@ export class Books {
     if ('alt_unit_id' in patch && !patch.alt_unit_id) { patch.alt_unit_id = null; patch.alt_conv = 0; if (!keys.includes('alt_conv')) keys.push('alt_conv'); }
     if (patch.name !== undefined) {
       patch.name = String(patch.name).trim() || fail('Item name is required.');
+      if (patch.name.length > 250) fail('An item name can be at most 250 letters.');
       const other = this.db.prepare(`SELECT id FROM items WHERE name=? AND id<>?`).get(patch.name, id);
       if (other) fail(`An item named "${patch.name}" already exists.`);
     }

@@ -75,7 +75,7 @@ describe.runIf(onCloud)('Connect Google Drive', () => {
     await page.keyboard.press('u');
     await page.getByRole('button', { name: 'Connect Google Drive' }).click();
     // Google's page (the stand-in says yes at once), then back to Stockwell with the news.
-    await page.getByText('Google Drive connected (samal.distributors@gmail.com)').waitFor();
+    await page.getByText("Google Drive connected. Tonight's backup goes there.").waitFor();
     expect(new URL(page.url()).search).toBe('');
     expect(fake.drive.lastAuth).toMatchObject({ access_type: 'offline', prompt: 'consent', redirect_uri: `${srv.base}/api/drive/callback` });
     await ctx.close();
@@ -102,12 +102,23 @@ describe.runIf(onCloud)('Connect Google Drive', () => {
     const start = (await req('/api/drive/start', { body: {}, cookie: manager })).body.url as string;
     const denied = await signIn(start, true);
     expect(denied.searchParams.get('drive')).toBe('failed');
-    expect(denied.searchParams.get('why')).toMatch(/not allowed/);
+    expect(denied.searchParams.get('why')).toBe('denied');
     const state = new URL(start).searchParams.get('state')!;
     const again = await fetch(`${srv.base}/api/drive/callback?code=fake-code&state=${state}`, { redirect: 'manual' });
-    expect(new URL(again.headers.get('location')!, srv.base).searchParams.get('why')).toMatch(/already used/);
+    expect(new URL(again.headers.get('location')!, srv.base).searchParams.get('why')).toBe('late');
     const forged = await fetch(`${srv.base}/api/drive/callback?code=fake-code&state=${'a'.repeat(48)}`, { redirect: 'manual' });
     expect(new URL(forged.headers.get('location')!, srv.base).searchParams.get('drive')).toBe('failed');
+    // A link made by someone else cannot put its own words on the screen: only Stockwell's fixed text shows.
+    const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+    await ctx.addCookies([{ name: owner.split('=')[0], value: owner.split('=')[1], url: srv.base, httpOnly: true, secure: true, sameSite: 'Strict' }]);
+    const page = await ctx.newPage();
+    await page.goto(`${srv.base}/?drive=failed&why=${encodeURIComponent('Your account is locked. Call 99999 99999')}`);
+    await page.getByText('Google Drive was not connected.').first().waitFor();
+    expect(await page.innerText('body')).not.toContain('99999');
+    await page.goto(`${srv.base}/?drive=connected&email=${encodeURIComponent('Call 88888 88888')}`);
+    await page.getByText('Google Drive connected.').first().waitFor();
+    expect(await page.innerText('body')).not.toContain('88888');
+    await ctx.close();
     // Still connected to the first account.
     expect((await req('/api/backup/status', { cookie: owner })).body.drive.connected).toBe(true);
   });

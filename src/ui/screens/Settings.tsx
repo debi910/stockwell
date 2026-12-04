@@ -762,6 +762,7 @@ function CloudBackup() {
         </Row>
       ) : st?.drive?.available ? (
         <>
+          {st.drive.error && <p className="tag bad" style={{ display: 'block', padding: 8 }}>The last try to connect did not work: {st.drive.error}</p>}
           <p className="hint">Connect the firm's Google account once. Every night's copy then goes into a "Stockwell backups" folder in its Google Drive, where you can see it. Stockwell can only see the files it puts there, nothing else in the Drive.</p>
           <div className="actions" style={{ justifyContent: 'flex-start' }}><button className="btn primary" disabled={!!busy} onClick={connectDrive}>{busy === 'drive' ? 'Opening Google…' : 'Connect Google Drive'}</button></div>
         </>

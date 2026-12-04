@@ -68,7 +68,7 @@ describe('backup places', () => {
     fake.fail('drive-token', 400);
     let r = await sendEverywhere(backupPlaces(env).places, '100000', '2026-12-04', bytes(1000));
     expect(r[0]).toMatchObject({ place: 'Google Drive', ok: false });
-    expect(r[0].error).toMatch(/Google Drive: sign in failed \(400\).*invalid_grant/);
+    expect(r[0].error).toMatch(/Google Drive: sign in failed\. .*Connect Google Drive again/);
     expect(r[1]).toMatchObject({ place: 'GitHub', ok: true });
 
     fake.fail('github-upload', 503);

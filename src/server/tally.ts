@@ -160,6 +160,15 @@ export function compoundQty(raw: unknown, units: TallyUnit[], unitName: string):
 
 /** Tally dates: 20260401, 1-Apr-2026, 01-04-2026 or 2026-04-01 → YYYY-MM-DD (or null). */
 export function tallyDate(v: unknown): string | null {
+  const d = tallyDateText(v);
+  // Only a day that is on the calendar (no 31 April, no month 13).
+  if (!d) return null;
+  const [y, mo, da] = d.split('-').map(Number);
+  const real = new Date(Date.UTC(y, mo - 1, da));
+  return real.getUTCFullYear() === y && real.getUTCMonth() === mo - 1 && real.getUTCDate() === da ? d : null;
+}
+
+function tallyDateText(v: unknown): string | null {
   const t = text(v);
   let m = /^(\d{4})(\d{2})(\d{2})$/.exec(t);
   if (m) return `${m[1]}-${m[2]}-${m[3]}`;
@@ -174,6 +183,14 @@ export function tallyDate(v: unknown): string | null {
   m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(t);
   if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
   return null;
+}
+
+/** One bad master stops the import (nothing is saved): the message says which one, so it can be fixed in Tally. */
+function named<T>(kind: string, name: string, fn: () => T): T {
+  try { return fn(); } catch (e) {
+    if (e instanceof BooksError) throw new BooksError(`${kind} "${name}" from Tally: ${e.message}`);
+    throw e;
+  }
 }
 
 export interface TallyGroup { name: string; parent: string; reserved: string; nature: 'asset' | 'liability' | 'income' | 'expense'; direct: boolean }
@@ -386,11 +403,11 @@ export function importTallyMasters(books: Books, m: TallyMasters) {
         group = haveGroup('Suspense A/c')!;
         result.skipped.push(`Ledger ${l.name}: its group "${l.parent}" was not found, so it went under Suspense A/c. Move it to the right group (Alter > Ledger).`);
       }
-      books.createLedger({
+      named('Ledger', name, () => books.createLedger({
         name, group_id: group.id, opening: l.opening,
         gstin: isValidGstin(l.gstin) ? l.gstin : '', state_code: stateCode(l.state), address: l.address,
         pincode: l.pincode, phone: l.phone, credit_days: l.creditDays,
-      });
+      }));
       result.ledgers++;
     }
 
@@ -429,11 +446,11 @@ export function importTallyMasters(books: Books, m: TallyMasters) {
       // Batches with names other than Tally's default "Primary Batch" mean the item is tracked by batch.
       const realBatches = i.batches.filter((b) => b.name !== 'Primary Batch' || b.expiry);
       const taxability = i.taxability && i.taxability !== 'taxable' ? i.taxability : i.gstRate > 0 ? 'taxable' : undefined;
-      const created = books.createItem({
+      const created = named('Stock item', i.name, () => books.createItem({
         name: i.name, unit_id: unit.id, stock_group_id: sg?.id ?? null, hsn: i.hsn, gst_rate: i.gstRate, taxability: taxability as never,
         opening_qty: i.openingQty, opening_value: i.openingValue, track_batch: realBatches.length ? 1 : 0,
         opening_batch_no: 'Opening',
-      });
+      }));
       // Rate changes over the years (e.g. the GST rate cuts of 22 Sep 2025), each from its own date.
       const dated = (i.gstRates ?? []).filter((r) => r.from);
       if (new Set(dated.map((r) => r.rate)).size > 1) {

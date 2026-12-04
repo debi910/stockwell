@@ -93,6 +93,29 @@ describe('Billing operator', () => {
     expect(moved.body.error).toMatch(/opening/);
     expect((await as(op, 'PUT', `/api/items/${m.ghee.id}`, { sale_rate: 61000 })).status).toBe(200);
     expect((await as(op, 'PUT', `/api/items/${m.ghee.id}`, { opening_qty: 500 })).status).toBe(403);
+    // As the item screen saves it: everything it loaded, with the opening date shown as the books' first day.
+    const item = (await as(op, 'GET', `/api/items/${m.ghee.id}`)).body;
+    const from = (await as(op, 'GET', '/api/company')).body.books_from;
+    delete item.rates; delete item.prices;
+    const screen = await as(op, 'PUT', `/api/items/${m.ghee.id}`, { ...item, opening_date: item.opening_date ?? from, opening_qty: Number(item.opening_qty), mrp: 70000 });
+    expect(screen.status, JSON.stringify(screen.body)).toBe(200);
+    expect((await as(op, 'PUT', `/api/items/${m.ghee.id}`, { ...item, opening_date: '2026-01-01', rev: undefined })).status).toBe(403);
+    expect((await as(op, 'PUT', `/api/items/${m.ghee.id}`, { gst_rate: 5 })).body.error).toMatch(/GST/);
+    expect((await as(manager, 'PUT', `/api/items/${m.ghee.id}`, { gst_rate: 5 })).status).toBe(200);
+  });
+
+  it('creates parties and items, but without an opening balance or opening stock', async () => {
+    const debtors = ((await as(op, 'GET', '/api/groups')).body as any[]).find((g) => g.name === 'Sundry Debtors').id;
+    expect((await as(op, 'POST', '/api/ledgers', { name: 'New Shop', group_id: debtors, opening: 0 })).status).toBe(200);
+    expect((await as(op, 'POST', '/api/ledgers', { name: 'Old Shop', group_id: debtors, opening: 777777 })).status).toBe(403);
+    expect((await as(manager, 'POST', '/api/ledgers', { name: 'Old Shop', group_id: debtors, opening: 777777 })).status).toBe(200);
+  });
+
+  it('marks an old cheque bounced only with a bounce date in the last few days', async () => {
+    const old = await receipt(owner, addDays(todayISO(), -20));
+    expect((await as(op, 'POST', `/api/vouchers/${old.body.id}/bounce`, {})).status).toBe(403);
+    expect((await as(op, 'POST', `/api/vouchers/${old.body.id}/bounce`, { date: addDays(todayISO(), 30) })).status).toBe(403);
+    expect((await as(op, 'POST', `/api/vouchers/${old.body.id}/bounce`, { date: todayISO() })).status).toBe(200);
   });
 
   it('marks cheques and sees the bank, TDS and GSTR-2B reports, but not profit, the balance sheet or the edit log', async () => {

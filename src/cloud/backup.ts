@@ -51,12 +51,20 @@ export function toDelete(files: StoredFile[], companyId: string, today: string):
 
 class PlaceError extends Error {}
 
+/** How long one request to a backup place may take: a place that hangs must not stop the copy to the other one. */
+export const PLACE_TIMEOUT_MS = 60_000;
+
 async function call(label: string, what: string, res: Promise<Response>): Promise<Response> {
   let r: Response;
-  try { r = await res; } catch (e) { throw new PlaceError(`${label}: could not reach it to ${what} (${(e as Error).message}).`); }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${PLACE_TIMEOUT_MS / 1000} seconds`)), PLACE_TIMEOUT_MS); });
+  try { r = await Promise.race([res, late]); } catch (e) { throw new PlaceError(`${label}: could not reach it to ${what} (${(e as Error).message}).`); } finally { clearTimeout(timer); }
   if (!r.ok) {
     const text = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
-    const hint = r.status === 401 || r.status === 403 ? ' Its access may have expired or been taken back.' : r.status === 404 ? ' Check the repository or folder name.' : '';
+    const signIn = r.status === 400 && /invalid_grant/.test(text);
+    const hint = signIn ? ' Google no longer accepts Stockwell\'s sign-in (it was removed or ran out). Open Backup and press Connect Google Drive again.'
+      : r.status === 401 || r.status === 403 ? ' Its access may have expired or been taken back.' : r.status === 404 ? ' Check the repository or folder name.' : '';
+    if (signIn) throw new PlaceError(`${label}: ${what} failed.${hint}`);
     throw new PlaceError(`${label}: ${what} failed (${r.status}).${hint} ${text}`.trim());
   }
   return r;
@@ -103,12 +111,21 @@ export function githubPlace(env: CloudEnv): Place | null {
     list,
     async put(name, bytes) {
       const id = await release();
-      // A file of the same name (a second backup the same day) is replaced.
-      for (const old of (await list(name)).filter((f) => f.name === name)) await this.remove(old);
-      const r = await call(L, 'upload the backup', fetch(`${uploads}/repos/${repo}/releases/${id}/assets?name=${encodeURIComponent(name)}`, {
+      // A second backup the same day replaces the first, but only once the new one is safely there: it goes up under
+      // a passing name, then the earlier one is removed and the new one takes the day's name.
+      const olds = (await list(name)).filter((f) => f.name === name);
+      const upName = olds.length ? `${name}.new-${Date.now()}` : name;
+      for (const stale of (await list(`${name}.new-`))) await this.remove(stale).catch(() => {});
+      const r = await call(L, 'upload the backup', fetch(`${uploads}/repos/${repo}/releases/${id}/assets?name=${encodeURIComponent(upName)}`, {
         method: 'POST', headers: { ...headers, 'content-type': 'application/octet-stream' }, body: bytes as BodyInit,
       }));
-      const a = (await r.json()) as { id: number; name: string; size: number };
+      let a = (await r.json()) as { id: number; name: string; size: number };
+      if (olds.length) {
+        for (const old of olds) await this.remove(old);
+        a = (await (await call(L, 'name the backup', fetch(`${api}/repos/${repo}/releases/assets/${a.id}`, {
+          method: 'PATCH', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ name }),
+        }))).json()) as typeof a;
+      }
       return { id: String(a.id), name: a.name, size: a.size };
     },
     async get(file) {
@@ -173,7 +190,8 @@ export function drivePlace(env: CloudEnv): Place | null {
     async put(name, bytes) {
       const h = await auth();
       const f = await findFolder();
-      for (const old of (await list(name)).filter((x) => x.name === name)) await this.remove(old);
+      // The day's earlier copy is removed only after the new one is up (Drive allows two files of one name).
+      const olds = (await list(name)).filter((x) => x.name === name);
       const boundary = `stockwell${crypto.randomUUID().replace(/-/g, '')}`;
       const head = new TextEncoder().encode(`--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name, parents: [f] })}\r\n--${boundary}\r\ncontent-type: application/octet-stream\r\n\r\n`);
       const tail = new TextEncoder().encode(`\r\n--${boundary}--\r\n`);
@@ -183,6 +201,7 @@ export function drivePlace(env: CloudEnv): Place | null {
         method: 'POST', headers: { ...h, 'content-type': `multipart/related; boundary=${boundary}` }, body,
       }));
       const x = (await r.json()) as { id: string; name: string; size?: string };
+      for (const old of olds) if (old.id !== x.id) await this.remove(old);
       return { id: x.id, name: x.name, size: x.size ? Number(x.size) : undefined };
     },
     async get(file) {

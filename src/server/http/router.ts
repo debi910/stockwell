@@ -151,6 +151,8 @@ export function securityHeaders(h: Headers) {
   h.set('X-Content-Type-Options', 'nosniff');
   h.set('X-Frame-Options', 'DENY');
   h.set('Referrer-Policy', 'no-referrer');
+  // The books' figures must never sit in a shared or browser cache.
+  if (!h.has('Cache-Control')) h.set('Cache-Control', 'no-store');
 }
 
 export class Router {

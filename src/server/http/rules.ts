@@ -42,6 +42,7 @@ export function operatorBlocked(m: string, route: string, params: Record<string,
 /** What a Manager may not do: Owners' and Managers' logins, and the keys that copy every company's books. */
 export function managerBlocked(m: string, route: string, params: Record<string, string>, books: Books, self?: number): string | null {
   if (route.startsWith('/api/cloud-copy-keys')) return 'Only an Owner can make or remove copy keys.';
+  if (route === '/api/backup/key') return 'Only an Owner can see the backup key.';
   if (m !== 'GET' && route === '/api/users/:id') {
     const target = books.db.prepare(`SELECT role, manager FROM users WHERE id=?`).get(Number(params?.id)) as { role: string; manager: number } | undefined;
     if (target && (target.role === 'owner' || (target.manager === 1 && Number(params?.id) !== self))) return "Only an Owner can change an Owner's or another Manager's login.";
@@ -57,11 +58,41 @@ export function operatorBodyBlocked(m: string, route: string, body: unknown, par
     const fields = table === 'ledgers' ? ['opening'] : ['opening_qty', 'opening_value', 'opening_date'];
     const before = books.db.prepare(`SELECT ${fields.join(', ')} FROM ${table} WHERE id=?`).get(Number(params?.id)) as Record<string, unknown> | undefined;
     const b = (body ?? {}) as Record<string, unknown>;
-    if (before && fields.some((f) => f in b && String(b[f] ?? '') !== String(before[f] ?? ''))) return 'Only an Owner or Manager can change opening balances or opening stock.';
+    // Compared as the books keep them: amounts as numbers, and an opening date on the books' first day is no date
+    // (the item screen sends the first day for an item that has none, which must not count as a change).
+    const from = books.company().books_from;
+    const same = (f: string) => {
+      if (f === 'opening_date') {
+        const day = (v: unknown) => (v === null || v === undefined || String(v).trim() === '' || String(v).trim() === from ? '' : String(v).trim());
+        return day(b[f]) === day(before?.[f]);
+      }
+      return Number(b[f] ?? 0) === Number(before?.[f] ?? 0);
+    };
+    if (before && fields.some((f) => f in b && !same(f))) return 'Only an Owner or Manager can change opening balances or opening stock.';
+    // An item's GST rate is the books' tax (as /api/items/gst-rate): the item screen sends it unchanged.
+    if (table === 'items') {
+      const tax = books.db.prepare(`SELECT gst_rate, taxability FROM items WHERE id=?`).get(Number(params?.id)) as { gst_rate: number; taxability: string } | undefined;
+      if (tax && (('gst_rate' in b && Number(b.gst_rate ?? 0) !== Number(tax.gst_rate)) || ('taxability' in b && b.taxability !== undefined && String(b.taxability) !== String(tax.taxability)))) {
+        return 'Only an Owner or Manager can change GST rates.';
+      }
+    }
   }
   if (m === 'PUT' && route === '/api/vouchers/:id') {
     const d = (body as { date?: string } | null)?.date;
     if (typeof d !== 'string' || d < earliestForOperator() || d > todayISO()) return OPERATOR_DATES;
+  }
+  // A new party or item starts with nothing carried in: an opening balance or opening stock is the Owner's or Manager's.
+  if (m === 'POST' && (route === '/api/ledgers' || route === '/api/items')) {
+    const b = (body ?? {}) as Record<string, unknown>;
+    const fields = route === '/api/ledgers' ? ['opening'] : ['opening_qty', 'opening_value'];
+    if (fields.some((f) => f in b && Number(b[f] ?? 0) !== 0)) return 'Only an Owner or Manager can enter opening balances or opening stock.';
+  }
+  if (m === 'POST' && route === '/api/vouchers/:id/bounce') {
+    // A cheque from any day may bounce, but the bounce entry is dated within the operator's days (with no date given,
+    // it takes the receipt's own date).
+    let d = (body as { date?: unknown } | null)?.date;
+    if (d === undefined || d === null || d === '') d = (books?.db.prepare(`SELECT date FROM vouchers WHERE id=?`).get(Number(params?.id)) as { date: string } | undefined)?.date;
+    if (d !== undefined && (typeof d !== 'string' || d < earliestForOperator() || d > todayISO())) return OPERATOR_DATES;
   }
   if (m === 'POST' && route === '/api/vouchers') {
     const b = (body ?? {}) as { date?: string; type?: string };

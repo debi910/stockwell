@@ -83,8 +83,15 @@ function Main() {
     const q = new URLSearchParams(location.search);
     const d = q.get('drive');
     if (!d) return;
-    if (d === 'connected') toast.success(`Google Drive connected${q.get('email') ? ` (${q.get('email')})` : ''}. Tonight's backup goes there.`, { duration: 8000 });
-    else toast.error(q.get('why') || 'Google Drive was not connected.', { duration: 10000 });
+    // Only fixed words come back in the address; the text is Stockwell's own (a made-up link cannot show its words).
+    const WHY: Record<string, string> = {
+      late: 'The Google sign-in took too long or was already used. Press "Connect Google Drive" again.',
+      denied: 'Google Drive was not allowed. Nothing changed.',
+      off: 'Google Drive is not switched on for this Stockwell.',
+      google: 'Google Drive was not connected. The Backup screen says why.',
+    };
+    if (d === 'connected') toast.success("Google Drive connected. Tonight's backup goes there.", { duration: 8000 });
+    else toast.error(WHY[q.get('why') ?? ''] ?? 'Google Drive was not connected.', { duration: 10000 });
     history.replaceState(null, '', location.pathname);
   }, []);
   const [session, setSession] = useState<{ usersEnabled: boolean; user: any; needsOwnerSetup?: boolean } | null>(null);
