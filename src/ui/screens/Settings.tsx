@@ -17,6 +17,7 @@ function useSave(save: () => void | Promise<void>) {
 export function CompanySettings() {
   const nav = useNav();
   const [c, setC] = useState<any>({ ...nav.company, ewb_rupees: rupeesText(nav.company.ewb_threshold) });
+  const cloud = nav.meta?.host === 'cloud';
   useTitle('Company Alteration');
   const set = (k: string) => (v: any) => setC((x: any) => ({ ...x, [k]: v }));
   const save = useCallback(async () => {
@@ -74,8 +75,13 @@ export function CompanySettings() {
         <Row label="UPI ID (for QR)"><Text name="UPI ID" value={c.upi_id} onChange={set('upi_id')} placeholder="name@bank" /></Row>
         <Row label="Bank details"><Text name="Bank details" value={c.bank_details} onChange={set('bank_details')} /></Row>
         <Row label="Terms" wide><Text name="Terms" value={c.invoice_terms} onChange={set('invoice_terms')} /></Row>
-        <div className="section-title">Books and backup</div>
+        <Row label="Bill paper">
+          <Select name="Bill paper" value={c.bill_paper || 'a4'} onChange={set('bill_paper')}
+            options={[['a4', 'A4 sheet'], ['80mm', 'Thermal roll 80 mm'], ['58mm', 'Thermal roll 58 mm']].map(([value, label]) => ({ value, label }))} />
+        </Row>
+        <div className="section-title">{cloud ? 'Books' : 'Books and backup'}</div>
         <Row label="Books begin from"><Text name="Books from" value={c.books_from} onChange={set('books_from')} placeholder="YYYY-MM-DD" /></Row>
+        {!cloud && <>
         <Row label="Backup folder">
           <div style={{ display: 'flex', gap: 6 }}>
             <Text name="Backup folder" value={c.backup_dir} onChange={set('backup_dir')} placeholder={c.default_backup_dir || 'e.g. D:\\Stockwell Backup'} />
@@ -100,6 +106,7 @@ export function CompanySettings() {
           <Select name="Back up every" value={String(c.backup_every_hours ?? 4)} onChange={set('backup_every_hours')}
             options={[['1', '1 hour'], ['2', '2 hours'], ['4', '4 hours'], ['8', '8 hours'], ['12', '12 hours'], ['0', 'Once a day']].map(([value, label]) => ({ value, label }))} />
         </Row>
+        </>}
         {desktop && (
           <Row label="This PC">
             <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -109,11 +116,15 @@ export function CompanySettings() {
           </Row>
         )}
       </div>
+      {cloud ? (
+        <p className="hint">The books are kept on Cloudflare. Every save is stored at once, and a company can be rewound to any moment of the last 30 days.</p>
+      ) : (
       <p className="hint">
         Backups are made on the main PC, also when Stockwell closes, and each copy is checked. For a free cloud copy, install
         Google Drive for desktop on the main PC and sign in with the firm's Gmail: Stockwell puts a copy in its folder and Google Drive uploads it.
         {!onMain && ' The folders are on the main PC; change them there.'}
       </p>
+      )}
       <p className="hint">
         The interest rate is three times the RBI bank rate under the MSMED Act; Stockwell uses it to show interest on late MSME bills.
         Odisha needs an e-Way Bill above ₹50,000 for movement inside the state, so keep that limit unless the rule changes.
@@ -515,9 +526,17 @@ export function BackupScreen() {
       }
     } catch (e: any) { nav.toast(e.message?.replace(/^Error invoking remote method '\w+': (Error: )?/, '') ?? String(e), true); }
   }, []);
-  useKeyBar([{ key: 'Ctrl+A', label: 'Back up now', run }], [run]);
-  useScreenKeys((e) => { if (e.ctrlKey && e.key.toLowerCase() === 'a') { run(); return true; } return false; });
+  const cloud = nav.meta?.host === 'cloud';
+  useKeyBar(cloud ? [] : [{ key: 'Ctrl+A', label: 'Back up now', run }], [run, cloud]);
+  useScreenKeys((e) => { if (!cloud && e.ctrlKey && e.key.toLowerCase() === 'a') { run(); return true; } return false; });
   const dir = nav.company.backup_dir || nav.company.default_backup_dir;
+  if (cloud) return (
+    <div className="form" style={{ maxWidth: 640 }}>
+      <h2>Backup</h2>
+      <p className="hint">The books of {nav.company.name || 'this company'} are kept on Cloudflare. Every save is stored at once on Cloudflare's servers, and the company can be rewound to any moment of the last 30 days if something goes wrong.</p>
+      <p className="hint">Nightly copies to the firm's Google Drive and a copy on the office PC are being added next. Until then, an Owner can export the books as Tally XML files at any time (Gateway → Export).</p>
+    </div>
+  );
   return (
     <div className="form" style={{ maxWidth: 640 }}>
       <h2>Backup</h2>

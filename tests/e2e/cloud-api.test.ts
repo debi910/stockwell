@@ -141,6 +141,40 @@ describe.runIf(onCloud)('Stockwell Cloud', () => {
     expect(String(page.body)).toContain('data:image/svg+xml;base64,');
   });
 
+  it('sends a customer a link to the bill that opens without a login, for that bill only', async () => {
+    const owner = await loginCookie(CLOUD_OWNER.name, CLOUD_OWNER.password);
+    expect((await raw('/api/meta')).body).toMatchObject({ host: 'cloud', shareLinks: true });
+    const sale = (await raw('/api/vouchers', { cookie: owner })).body.find((v: any) => v.type === 'sales');
+    await raw('/api/ledgers/' + sale.party_id, { method: 'PUT', body: { phone: '9861012345' }, cookie: owner });
+    const msg = (await raw(`/api/vouchers/${sale.id}/whatsapp?link=1`, { cookie: owner })).body;
+    expect(msg.phone).toBe('919861012345');
+    const link = /(http:\/\/localhost:\d+\/api\/bill\/100000\/[0-9a-f]{48})/.exec(msg.text)?.[1];
+    expect(link, msg.text).toBeTruthy();
+    expect(msg.linkDays).toBe(90);
+    // The customer's phone has no Stockwell login.
+    const bill = await fetch(link!);
+    expect(bill.status).toBe(200);
+    expect(bill.headers.get('content-security-policy')).toMatch(/default-src 'none'/);
+    expect(bill.headers.get('cache-control')).toMatch(/no-store/);
+    expect(await bill.text()).toContain(sale.number);
+    // A changed token, or the same token in another company, shows nothing.
+    const wrong = link!.replace(/[0-9a-f]$/, (c) => (c === '0' ? '1' : '0'));
+    expect((await fetch(wrong)).status).toBe(404);
+    expect((await fetch(link!.replace('/100000/', '/100001/'))).status).toBe(404);
+    expect((await fetch(link!.replace(/\/[0-9a-f]{48}$/, '/short'))).status).toBe(404);
+    // The link opens the bill only: nothing else in the books.
+    expect((await raw('/api/ledgers')).status).toBe(401);
+  });
+
+  it('gives an Owner the Tally files to download', async () => {
+    const owner = await loginCookie(CLOUD_OWNER.name, CLOUD_OWNER.password);
+    const f = (await raw('/api/export/tally-files', { cookie: owner })).body;
+    expect(f).toMatchObject({ id: '100000', name: 'Samal Distributors' });
+    expect(f.dayBook).toContain('<VOUCHER');
+    const op = await loginCookie('Billing', 'bill-pass-1');
+    expect((await raw('/api/export/tally-files', { cookie: op })).status).toBe(403);
+  });
+
   it('keeps logins and lockouts when Cloudflare puts the company to sleep and wakes it', async () => {
     const owner = await loginCookie(CLOUD_OWNER.name, CLOUD_OWNER.password);
     for (let i = 0; i < 5; i++) await raw('/api/login', { body: { name: 'Billing', password: 'wrong-one' } });

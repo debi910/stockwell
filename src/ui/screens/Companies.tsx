@@ -1,7 +1,8 @@
 // Companies (each in its own folder on the main PC), bringing books across from TallyPrime, and exporting them.
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { api, desktop, getToken, setCompanyToken } from '../api';
+import { api, desktop, getToken, setCompanyToken, downloadText } from '../api';
+import { mergeVoucherResults, splitTallyXml } from '../../core/tallySplit';
 import { Row, Text } from '../components/Field';
 import { isOwner, useKeyBar, useNav, useTitle } from '../nav';
 import { parseDate, shortDate, todayISO } from '../format';
@@ -178,8 +179,12 @@ function ImportSummary({ masters, vouchers, monthErrors }: { masters?: any; vouc
   );
 }
 
+/** Tally messages (vouchers) per request when importing into the cloud. */
+const CLOUD_PART = 400;
+
 export function ImportTally() {
   const nav = useNav();
+  const cloud = nav.meta?.host === 'cloud';
   useTitle('Import from Tally');
   const [url, setUrl] = useState('http://localhost:9000');
   const [found, setFound] = useState<{ name: string; booksFrom: string | null }[] | null>(null);
@@ -240,10 +245,14 @@ export function ImportTally() {
         const texts = await Promise.all(g.files.map(async (f) => ({ f, xml: decodeTally(await f.arrayBuffer()) })));
         texts.sort((a, b) => Number(/<VOUCHER\b/.test(a.xml)) - Number(/<VOUCHER\b/.test(b.xml)));
         for (const t of texts) {
-          row.status = `Reading ${t.f.name}…`; setFileLog([...log]);
-          const r = await api.slow('/api/import/tally', { xml: t.xml }, 15, target);
-          if (r.ledgers || r.items || r.groups || r.skipped?.length) row.masters = r;
-          if (r.vouchers) row.vouchers = row.vouchers ? { ...r.vouchers, vouchers: row.vouchers.vouchers + r.vouchers.vouchers, already: row.vouchers.already + r.vouchers.already, skipped: [...row.vouchers.skipped, ...r.vouchers.skipped] } : r.vouchers;
+          // The cloud takes a big Day Book in parts (each request has a size and time limit); the PC takes it whole.
+          const parts = cloud && /<VOUCHER\b/.test(t.xml) ? splitTallyXml(t.xml, CLOUD_PART) : [t.xml];
+          for (let p = 0; p < parts.length; p++) {
+            row.status = parts.length > 1 ? `Reading ${t.f.name} (part ${p + 1} of ${parts.length})…` : `Reading ${t.f.name}…`; setFileLog([...log]);
+            const r = await api.slow('/api/import/tally', { xml: parts[p] }, 15, target);
+            if (r.ledgers || r.items || r.groups || r.skipped?.length) row.masters = r;
+            if (r.vouchers) row.vouchers = mergeVoucherResults(row.vouchers, r.vouchers);
+          }
         }
         row.status = 'Done';
       } catch (e: any) { row.status = 'Stopped'; row.error = e.message; }
@@ -260,6 +269,9 @@ export function ImportTally() {
       <h2>Bring books across from TallyPrime</h2>
       <p className="hint" style={{ marginTop: 0 }}>Brings everything: groups, ledgers with opening balances and pending bills, stock items with opening stock, batches and godowns, and every voucher (sales, purchases, receipts, payments, journals, notes and stock journals) exactly as in Tally. Each Tally company becomes a Stockwell company in its own folder. Running it again later brings in only new vouchers.</p>
 
+      {cloud ? (
+        <p className="hint" role="note">Bringing books straight from a running TallyPrime works from Stockwell on the office PC. Here, use XML files exported from Tally (below).</p>
+      ) : (<>
       <div className="section-title">Way 1: straight from TallyPrime (best)</div>
       <ol className="steps">
         <li>Open TallyPrime on this PC (or another office PC). Its data folder (for example D:\Tally data) is where it reads the companies from.</li>
@@ -301,8 +313,9 @@ export function ImportTally() {
           {job.state !== 'running' && <div className="subtle" style={{ marginTop: 8 }}>Next: open the company and compare its Trial Balance and Stock Summary with Tally's for the same date.</div>}
         </div>
       )}
+      </>)}
 
-      <div className="section-title" style={{ marginTop: 18 }}>Way 2: from XML files exported from Tally</div>
+      <div className="section-title" style={{ marginTop: 18 }}>{cloud ? 'From XML files exported from Tally' : 'Way 2: from XML files exported from Tally'}</div>
       <ol className="steps">
         <li>In TallyPrime, for each company: Alt+E (Export) → Masters → Format XML → Export, then Alt+E → Transactions → Day Book (period: from the books start to today) → Format XML → Export.</li>
         <li>Keep each company's files in a folder of its own (one folder per company), then choose the folder that holds them.</li>
@@ -318,7 +331,7 @@ export function ImportTally() {
       {onlyTallyData && (
         <div className="panel" style={{ padding: 12, marginTop: 8, borderColor: 'var(--bad)' }} role="alert">
           <b>This is TallyPrime's own data folder.</b> Its files (Company.1800, TranMgr.1800…) are kept in Tally's private format, and only TallyPrime can read them.
-          Use Way 1 above: open TallyPrime with this folder as its data folder, open the companies, and bring them across. Or export XML files from Tally as in Way 2.
+          {cloud ? 'In TallyPrime, export each company as XML files (Alt+E, as below) and choose those files here.' : 'Use Way 1 above: open TallyPrime with this folder as its data folder, open the companies, and bring them across. Or export XML files from Tally as in Way 2.'}
         </div>
       )}
       {groups.length > 0 && !onlyTallyData && (
@@ -365,9 +378,30 @@ export function ExportCompanies() {
   const [done, setDone] = useState<{ dir: string; companies: { id: string; name: string; folder: string; vouchers: number }[] } | null>(null);
   const [main, setMain] = useState(false);
   useEffect(() => { desktop?.connection().then((c) => setMain(c.mode === 'main')).catch(() => {}); }, []);
+  // In the cloud the files download to this computer; on the office network the main PC writes them into a folder.
+  const cloud = nav.meta?.host === 'cloud';
+  const download = async () => {
+    const ids = all ? (await api.get('/api/companies/list')).companies.map((c: any) => c.id as string) : [nav.company.id as string];
+    const out: { id: string; name: string; folder: string; vouchers: number }[] = [];
+    const failed: string[] = [];
+    for (const id of ids) {
+      try {
+        const f = await api.getIn<{ id: string; name: string; masters: string; dayBook: string; vouchers: number }>('/api/export/tally-files', id);
+        const base = `${(f.name || 'Company').replace(/[\\/:*?"<>|]/g, '-').trim()} (${f.id})`;
+        downloadText(`${base} Masters.xml`, f.masters, 'text/xml');
+        downloadText(`${base} DayBook.xml`, f.dayBook, 'text/xml');
+        out.push({ id: f.id, name: f.name, folder: 'Downloads', vouchers: f.vouchers });
+      } catch (e: any) { failed.push(`${id}: ${e.status === 401 ? 'open this company and log in to it first' : e.message}`); }
+    }
+    setDone({ dir: 'Downloads', companies: out });
+    if (failed.length) nav.toast(`Not exported: ${failed.join('; ')}`, true); else nav.toast('Export finished');
+  };
   const run = async () => {
     setBusy(true);
-    try { const r = await api.slow<typeof done>('/api/export/companies', { all, dir: dir || undefined }, 10); setDone(r); nav.toast('Export finished'); } catch (e: any) { nav.toast(e.message, true); } finally { setBusy(false); }
+    try {
+      if (cloud) await download();
+      else { const r = await api.slow<typeof done>('/api/export/companies', { all, dir: dir || undefined }, 10); setDone(r); nav.toast('Export finished'); }
+    } catch (e: any) { nav.toast(e.message, true); } finally { setBusy(false); }
   };
   // Ctrl+A always exports what is chosen on screen now, even when pressed straight after a click.
   const runRef = useRef(run);
@@ -382,7 +416,7 @@ export function ExportCompanies() {
         <label style={{ marginLeft: 16 }}><input type="radio" checked={all} onChange={() => setAll(true)} /> All companies</label>
       </div>
       <Row label="Folder">
-        <span>{dir || (main ? 'Documents\\Stockwell\\Exports (on this PC)' : "Documents\\Stockwell\\Exports on the main PC")}</span>
+        <span>{cloud ? 'Your Downloads folder (two files per company)' : dir || (main ? 'Documents\\Stockwell\\Exports (on this PC)' : "Documents\\Stockwell\\Exports on the main PC")}</span>
         {main && desktop && <button className="btn" style={{ marginLeft: 8 }} onClick={async () => { const d = await desktop!.chooseFolder(); if (d) setDir(d); }}>Browse…</button>}
       </Row>
       <div className="actions" style={{ justifyContent: 'flex-start' }}><button className="btn primary" disabled={busy} onClick={run}>{busy ? 'Exporting…' : 'Export (Ctrl+A)'}</button></div>

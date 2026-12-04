@@ -12,8 +12,12 @@ export function upiLink(upiId: string, payee: string, amountPaise: number, note:
   return `upi://pay?${p.toString()}`;
 }
 
-/** Printable A4 tax invoice. Opened in a window and saved as PDF by the desktop app. */
-export async function invoiceHtml(books: Books, voucherId: number): Promise<string> {
+export type BillPaper = 'a4' | '80mm' | '58mm';
+export const BILL_PAPERS: BillPaper[] = ['a4', '80mm', '58mm'];
+
+/** Printable tax invoice: A4, or a thermal roll (80 mm or 58 mm) as the company chooses (or as asked for this print).
+ *  Opened in a window and printed, or saved as PDF by the desktop app. */
+export async function invoiceHtml(books: Books, voucherId: number, paper?: BillPaper): Promise<string> {
   const v = books.voucher(voucherId) as ReturnType<Books['voucher']> & Record<string, any>;
   const c = books.company();
   const party = v.party_id ? books.ledger(v.party_id) : null;
@@ -54,6 +58,53 @@ export async function invoiceHtml(books: Books, voucherId: number): Promise<stri
     ${intra ? `<td class="r">${formatINR(t.cgst)}</td><td class="r">${formatINR(t.sgst)}</td>` : `<td class="r">${formatINR(t.igst)}</td>`}</tr>`).join('');
   const outstanding = party && books.isBillWise(party.id)
     ? books.pendingBills({ ledgerId: party.id }).reduce((a, b) => a + b.pending, 0) : 0;
+  const size = paper ?? (BILL_PAPERS.includes(c.bill_paper) ? c.bill_paper : 'a4');
+
+  if (size !== 'a4') {
+    // A thermal roll: one narrow column, as counter printers give.
+    const w = size === '80mm' ? 72 : 48; // printable width in mm
+    const itemRows = lines.map((l) => `
+      <div class="it"><div>${esc(l.item_name)}${l.batch_no ? ` <span class="sub">B:${esc(l.batch_no)}</span>` : ''}</div>
+      <div class="row"><span>${esc(l.qty)} ${esc(l.unit)}${l.free_qty ? ` +${esc(l.free_qty)} free` : ''} × ${formatINR(l.rate)}${l.discount_pct ? ` −${esc(l.discount_pct)}%` : ''} · ${esc(l.gst_rate)}%</span><span>${formatINR(l.taxable)}</span></div></div>`).join('')
+      + taxLines.map((t) => `<div class="it"><div class="row"><span>${esc(t.ledger_name)} · ${esc(t.gst_rate)}%</span><span>${formatINR(t.taxable)}</span></div></div>`).join('');
+    const tax = [...byRate.entries()].sort((a, b) => a[0] - b[0]).map(([rate, t]) =>
+      `<div class="row sub"><span>${esc(rate)}% on ${formatINR(t.taxable)}</span><span>${intra ? `C ${formatINR(t.cgst)} S ${formatINR(t.sgst)}` : `I ${formatINR(t.igst)}`}</span></div>`).join('');
+    const line = (label: string, amount: number, cls = '') => `<div class="row ${cls}"><span>${label}</span><span>${formatINR(amount)}</span></div>`;
+    return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(v.number)}</title>
+<style>
+  @page { size: ${size} auto; margin: 2mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Inter', 'Segoe UI', Arial, sans-serif; font-size: ${size === '80mm' ? 11 : 9.5}px; color: #000; margin: 0 auto; width: ${w}mm; }
+  .c { text-align: center; } .b { font-weight: 700; } .sub { font-size: .85em; }
+  .firm { font-size: 1.35em; font-weight: 800; }
+  hr { border: 0; border-top: 1px dashed #000; margin: 4px 0; }
+  .row { display: flex; justify-content: space-between; gap: 6px; } .row span:last-child { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .it { margin: 2px 0; } .grand { font-size: 1.3em; font-weight: 800; border-top: 1px solid #000; padding-top: 2px; }
+  .qr img { width: ${size === '80mm' ? 34 : 28}mm; height: ${size === '80mm' ? 34 : 28}mm; }
+  ${v.cancelled ? '.cancel { font-size: 1.6em; font-weight: 800; border: 2px solid #000; margin: 4px 0; }' : ''}
+</style></head><body>
+  <div class="c"><div class="firm">${esc(c.name)}</div>
+    <div class="sub">${esc(c.address).replace(/\n/g, ', ')}${c.city ? ` ${esc(c.city)} ${esc(c.pincode)}` : ''}</div>
+    ${c.gstin ? `<div class="sub">GSTIN ${esc(c.gstin)}</div>` : ''}${c.phone ? `<div class="sub">Ph ${esc(c.phone)}</div>` : ''}
+    <div class="b" style="margin-top:3px">${title}</div></div>
+  ${v.cancelled ? '<div class="cancel c">CANCELLED</div>' : ''}
+  <div class="row"><span>No. <b>${esc(v.number)}</b></span><span>${ddmmyyyy(v.date)}</span></div>
+  ${party ? `<div>To: <b>${esc(party.name)}</b>${party.gstin ? `<div class="sub">GSTIN ${esc(party.gstin)}</div>` : ''}</div>` : ''}
+  ${v.salesman ? `<div class="sub">Salesman: ${esc(String(v.salesman))}</div>` : ''}
+  <hr>${itemRows}<hr>
+  ${line('Taxable value', v.taxable)}
+  ${intra ? line('CGST', v.cgst) + line('SGST', v.sgst) : line('IGST', v.igst)}
+  ${charges.map((x) => line(esc(x.ledger_name), x.amount)).join('')}
+  ${v.round_off ? line('Round off', v.round_off) : ''}
+  <div class="row grand"><span>TOTAL</span><span>₹${formatINR(v.total)}</span></div>
+  <div class="sub">${esc(amountInWords(v.total))}</div>
+  ${tax ? `<hr>${tax}` : ''}
+  ${outstanding && v.type === 'sales' ? `<hr>${line('Total due (all bills)', outstanding, 'sub')}` : ''}
+  ${qr ? `<div class="c qr" style="margin-top:4px"><img src="${qr}" alt="UPI QR"><div class="sub">Scan to pay by UPI · ${esc(c.upi_id)}</div></div>` : ''}
+  ${c.invoice_terms ? `<hr><div class="sub c">${esc(c.invoice_terms)}</div>` : ''}
+  <div class="c sub" style="margin-top:4px">Thank you</div>
+</body></html>`;
+  }
 
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(v.number)}</title>
 <style>
@@ -137,14 +188,14 @@ export function whatsappNumber(phone: string): string | null {
   return null;
 }
 
-export function billMessage(books: Books, voucherId: number) {
+export function billMessage(books: Books, voucherId: number, link?: string) {
   const v = books.voucher(voucherId) as ReturnType<Books['voucher']> & Record<string, any>;
   const c = books.company();
   const party = books.ledger(v.party_id ?? 0);
   const pending = books.isBillWise(party.id) ? books.pendingBills({ ledgerId: party.id }).reduce((a, b) => a + b.pending, 0) : 0;
   const text = [
     `Namaste ${party.name},`,
-    `Your bill ${v.number} dated ${ddmmyyyy(v.date)} for ₹${formatINR(v.total)} is attached.`,
+    link ? `Your bill ${v.number} dated ${ddmmyyyy(v.date)} for ₹${formatINR(v.total)}: ${link}` : `Your bill ${v.number} dated ${ddmmyyyy(v.date)} for ₹${formatINR(v.total)} is attached.`,
     pending > 0 ? `Total due from you now: ₹${formatINR(pending)}.` : '',
     c.upi_id ? `Pay by UPI to ${c.upi_id}.` : '',
     `Thank you,\n${c.name}${c.phone ? `\n${c.phone}` : ''}`,

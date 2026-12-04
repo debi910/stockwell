@@ -168,6 +168,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
   const r = new Router(host);
   bookRoutes(r, {
     version: VERSION,
+    host: 'pc',
     logError: host.logError,
     tallyFromUrl: true,
     companyExtras: (site) => ({ default_backup_dir: opts.defaultBackupDir ?? '', backup_subfolder: store.multi ? backupFolderName(site as Company) : '' }),

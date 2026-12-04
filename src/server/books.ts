@@ -75,6 +75,7 @@ export interface Company {
   invoice_terms: string; backup_dir: string; allow_negative_stock: number; last_backup: string;
   gst_filing: string; price_levels: string;
   cloud_backup_dir: string; backup_every_hours: number; last_cloud_backup: string; backup_error: string;
+  bill_paper: 'a4' | '80mm' | '58mm';
 }
 
 export interface Group { id: number; name: string; parent_id: number | null; nature: Nature; direct: number; builtin: number }
@@ -220,6 +221,7 @@ export class Books {
       patch.price_levels = String(patch.price_levels ?? '').split(',').map((x) => x.trim()).filter((x) => x && !seen.has(x.toLowerCase()) && !!seen.add(x.toLowerCase())).slice(0, 10).join(', ');
     }
     if (patch.backup_every_hours !== undefined && ![0, 1, 2, 4, 8, 12].includes(Number(patch.backup_every_hours))) fail('Back up every 1, 2, 4, 8 or 12 hours, or 0 for once a day.');
+    if (patch.bill_paper !== undefined && !['a4', '80mm', '58mm'].includes(String(patch.bill_paper))) fail('Bill paper must be A4, 80 mm or 58 mm.');
     for (const k of ['backup_dir', 'cloud_backup_dir'] as const) {
       if (patch[k] !== undefined && typeof patch[k] !== 'string') fail('A backup folder must be a folder path.');
       if (patch[k]) patch[k] = String(patch[k]).trim();

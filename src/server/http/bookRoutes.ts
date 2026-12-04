@@ -3,7 +3,9 @@
 import { BooksError, VOUCHER_TYPES, type Books } from '../books';
 import * as R from '../reports';
 import { gstr1, gstr3b, gstr2bMatch, ewayBillJson, ewayCandidates, periodRange } from '../gstExport';
-import { billMessage, invoiceHtml, reminderMessage } from '../invoice';
+import crypto from 'node:crypto';
+import { billMessage, invoiceHtml, reminderMessage, BILL_PAPERS, type BillPaper } from '../invoice';
+import { tallyDayBookXml, tallyMastersXml } from '../tallyExport';
 import { fetchTallyMasters, importTallyMasters, parseTallyMasters } from '../tally';
 import { importTallyXml } from '../tallyImport';
 import { STATES, GST_RATES } from '../../core/gst';
@@ -18,7 +20,15 @@ export interface BookRouteOptions {
   companyExtras?(site: Site): Record<string, unknown>;
   /** Masters straight from TallyPrime: only where Stockwell runs next to TallyPrime (the main PC). */
   tallyFromUrl?: boolean;
+  /** Where this server runs, for the screens: the PC app, or the cloud. */
+  host: 'pc' | 'cloud';
+  /** Bills can be opened by the customer from a link (only where the server is on the internet). */
+  shareLinks?: boolean;
 }
+
+const LINK_DAYS = 90;
+const linkKey = (t: string) => crypto.createHash('sha256').update(t).digest('hex');
+const BILL_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
 
 type Q = Record<string, string | undefined>;
 
@@ -72,7 +82,7 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
 
   // ----- reference data -----
   r.get('/api/meta', async () => ({
-    states: STATES, gstRates: GST_RATES, voucherTypes: VOUCHER_TYPES, today: todayISO(), version: opts.version, godowns: books.godowns(), priceLevels: books.priceLevels(),
+    states: STATES, gstRates: GST_RATES, voucherTypes: VOUCHER_TYPES, today: todayISO(), version: opts.version, host: opts.host, shareLinks: !!opts.shareLinks, godowns: books.godowns(), priceLevels: books.priceLevels(),
   }));
   // Every change to the books writes an edit-log row, so its newest id tells open screens on any PC that something changed.
   // Each open Stockwell asks every few seconds, which also tells the main PC how many PCs are working now.
@@ -207,13 +217,40 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
     return books.voucher(id);
   });
   r.get('/api/vouchers/:id/print', async (req, reply) => {
+    const paper = (req.query as Q).paper;
+    if (paper !== undefined && !BILL_PAPERS.includes(paper as BillPaper)) throw new BooksError('Bill paper must be a4, 80mm or 58mm.');
     reply.type('text/html; charset=utf-8');
     // The bill page runs no scripts at all, whatever a name or address in it says.
     reply.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
     reply.header('X-Content-Type-Options', 'nosniff');
-    return invoiceHtml(books, Number((req.params as Q).id));
+    return invoiceHtml(books, Number((req.params as Q).id), paper as BillPaper | undefined);
   });
-  r.get('/api/vouchers/:id/whatsapp', async (req) => billMessage(books, Number((req.params as Q).id)));
+  r.get('/api/vouchers/:id/whatsapp', async (req) => {
+    const id = Number((req.params as Q).id);
+    // In the cloud the customer gets a link to the bill (a browser cannot attach a PDF to a WhatsApp chat).
+    if (!opts.shareLinks || (req.query as Q).link !== '1') return billMessage(books, id);
+    const v = books.db.prepare(`SELECT type, cancelled FROM vouchers WHERE id=?`).get(id) as { type: string; cancelled: number } | undefined;
+    if (!v) throw new BooksError('Voucher not found.');
+    const token = crypto.randomBytes(24).toString('hex');
+    books.db.prepare(`DELETE FROM bill_links WHERE expires<?`).run(Date.now());
+    books.db.prepare(`INSERT INTO bill_links (key, voucher_id, expires) VALUES (?, ?, ?)`).run(linkKey(token), id, Date.now() + LINK_DAYS * 86_400_000);
+    return { ...billMessage(books, id, `${req.origin}/api/bill/${req.site.id}/${token}`), linkDays: LINK_DAYS };
+  });
+  // The bill a customer opens from the link: no login, only that one bill, for a limited time.
+  if (opts.shareLinks) {
+    r.get('/api/bill/:company/:token', async (req, reply) => {
+      const p = req.params as Q;
+      const row = /^[0-9a-f]{48}$/.test(p.token ?? '') && p.company === req.site.id
+        ? books.db.prepare(`SELECT voucher_id, expires FROM bill_links WHERE key=?`).get(linkKey(p.token!)) as { voucher_id: number; expires: number } | undefined : undefined;
+      reply.header('Content-Security-Policy', BILL_PAGE_CSP).header('Cache-Control', 'private, no-store');
+      if (!row || row.expires < Date.now()) {
+        reply.status(404).type('text/html; charset=utf-8');
+        return '<!doctype html><meta charset="utf-8"><title>Bill</title><p style="font-family:sans-serif;padding:24px">This bill link has expired or is not right. Please ask the shop to send it again.</p>';
+      }
+      reply.type('text/html; charset=utf-8');
+      return invoiceHtml(books, row.voucher_id);
+    });
+  }
 
   // ----- reports -----
   r.get('/api/reports/trial-balance', async (req) => R.trialBalance(books, asOf(req.query as Q)));
@@ -303,6 +340,11 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
     const m = parseTallyMasters(await fetchTallyMasters(text(body.url) || 'http://localhost:9000'));
     return { ...importTallyMasters(books, m), vouchers: null };
   }, { bodyLimit: 400 * 1024 * 1024 });
+  // One company's Tally XML files, for a browser to download (the PC app writes them into a folder instead).
+  r.get('/api/export/tally-files', async (req) => {
+    const day = tallyDayBookXml(books);
+    return { id: req.site.id, name: books.company().name, masters: tallyMastersXml(books), dayBook: day.xml, vouchers: day.count };
+  });
   r.get('/api/audit', async (req) => books.auditLog(req.query as Q));
   r.post('/api/client-error', async (req) => {
     const b = (req.body ?? {}) as { message?: string; stack?: string };

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement } from 'react';
-import { api, openWhatsApp } from '../api';
+import { api, blankWindow, openWhatsApp } from '../api';
 import { isOwner, useKeyBar, useNav, useScreenKeys, useTitle, useBooksVersion, reportList } from '../nav';
 import { confirmBox } from '../components/Dialog';
 import { VOUCHER_LABEL, addDays, drCr, financialYear, formatINR, parseDate, shortDate } from '../format';
@@ -341,9 +341,11 @@ export function LedgerReport({ id, active, to: asOn, from }: { id: number; activ
   const rows = d?.lines ?? [];
   const { sel, setSel } = useRows(rows, (r: any) => nav.push({ name: 'voucher', props: { type: r.type, id: r.voucher_id } }));
   const remind = async () => {
-    const m = await api.get(`/api/reports/reminder/${id}`);
-    if (!m.total) { nav.toast('Nothing is due from this party'); return; }
-    await openWhatsApp(m.phone, m.text);
+    const win = blankWindow();
+    let m: any;
+    try { m = await api.get(`/api/reports/reminder/${id}`); } catch (e: any) { win?.close(); nav.toast(e.message, true); return; }
+    if (!m.total) { win?.close(); nav.toast('Nothing is due from this party'); return; }
+    await openWhatsApp(m.phone, m.text, win);
   };
   useKeyBar([
     { key: 'Ctrl+Alt+W', label: 'WhatsApp reminder', run: remind, disabled: !d?.ledger || d.closing <= 0 },
@@ -457,8 +459,10 @@ export function Outstanding({ kind, active }: { kind: 'receivable' | 'payable'; 
   const shown: any[] = partyWise ? parties : bills;
   const { sel, setSel } = useRows(shown, (r: any) => nav.push({ name: 'ledger-report', props: { id: r.ledger_id, to: asOn } }));
   const remind = async (ledgerId: number) => {
-    const m = await api.get(`/api/reports/reminder/${ledgerId}`);
-    await openWhatsApp(m.phone, m.text);
+    const win = blankWindow();
+    let m: any;
+    try { m = await api.get(`/api/reports/reminder/${ledgerId}`); } catch (e: any) { win?.close(); nav.toast(e.message, true); return; }
+    await openWhatsApp(m.phone, m.text, win);
     if (!m.phone) nav.toast(`No mobile number saved for ${m.partyName}`, true);
   };
   useKeyBar([{ key: 'Alt+F1', label: partyWise ? 'Bill-wise' : 'Party-wise', run: () => { setPartyWise((x) => !x); setSel(0); } }, ...(kind === 'receivable' ? [
@@ -525,8 +529,10 @@ export function Alerts({ active }: { active: boolean }) {
   useEffect(() => { if (active) api.get(`/api/reports/alerts?asOf=${nav.workDate}`).then(setA); }, [active, useBooksVersion(), nav.workDate]);
   if (!a) return null;
   const remind = async (ledgerId: number) => {
-    const m = await api.get(`/api/reports/reminder/${ledgerId}`);
-    await openWhatsApp(m.phone, m.text);
+    const win = blankWindow();
+    let m: any;
+    try { m = await api.get(`/api/reports/reminder/${ledgerId}`); } catch (e: any) { win?.close(); nav.toast(e.message, true); return; }
+    await openWhatsApp(m.phone, m.text, win);
   };
   const parties = [...new Map(a.overdue.map((b: any) => [b.ledger_id, b])).values()] as any[];
   return (

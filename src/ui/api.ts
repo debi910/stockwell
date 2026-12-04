@@ -89,6 +89,8 @@ export const api = {
   post: <T = any>(url: string, body?: unknown) => request<T>('POST', url, body ?? {}),
   put: <T = any>(url: string, body?: unknown) => request<T>('PUT', url, body ?? {}),
   del: <T = any>(url: string) => request<T>('DELETE', url),
+  /** A read in another company than the one open (an export of all companies). */
+  getIn: <T = any>(url: string, inCompany: string) => request<T>('GET', url, undefined, 120_000, inCompany),
   /** A big upload or a slow job (a Tally file of many years), with more time than a normal save. */
   slow: <T = any>(url: string, body: unknown, minutes = 10, inCompany?: string) => request<T>('POST', url, body, minutes * 60_000, inCompany),
 };
@@ -129,8 +131,12 @@ export async function openExternal(url: string) {
   window.open(url, '_blank');
 }
 
+/** In a browser, a new window may open only straight after a key press or click, before anything is awaited:
+ *  open it blank first, then send it to WhatsApp once the message is ready. The desktop app needs none. */
+export const blankWindow = (): Window | null => (desktop ? null : window.open('about:blank', '_blank'));
+
 /** Opens WhatsApp on the party's chat with the message typed in. */
-export async function openWhatsApp(phone: string | null, text: string) {
+export async function openWhatsApp(phone: string | null, text: string, win?: Window | null) {
   const q = new URLSearchParams({ text });
   if (phone) q.set('phone', phone);
   if (desktop) {
@@ -142,5 +148,7 @@ export async function openWhatsApp(phone: string | null, text: string) {
       /* fall through */
     }
   }
-  await openExternal(`https://wa.me/${phone ?? ''}?text=${encodeURIComponent(text)}`);
+  const url = `https://wa.me/${phone ?? ''}?text=${encodeURIComponent(text)}`;
+  if (win && !win.closed) { win.location.href = url; return; }
+  await openExternal(url);
 }

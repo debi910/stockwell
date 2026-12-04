@@ -4,7 +4,7 @@ import type { Books } from '../books';
 import { todayISO } from '../../core/dates';
 
 /** Requests anyone may make without logging in. */
-export const OPEN_ROUTES = ['/api/meta', '/api/session', '/api/login', '/api/companies/list'];
+export const OPEN_ROUTES = ['/api/meta', '/api/session', '/api/login', '/api/companies/list', '/api/bill/:company/:token'];
 
 export function operatorBlocked(m: string, route: string, params: Record<string, string>, books: Books): string | null {
   const id = Number(params?.id);

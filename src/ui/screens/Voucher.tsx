@@ -1,6 +1,6 @@
 import { flushSync } from 'react-dom';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, desktop, openWhatsApp, printUrl } from '../api';
+import { api, blankWindow, desktop, openWhatsApp, printUrl } from '../api';
 import { Combo } from '../components/Combo';
 import { enterNext } from '../components/Field';
 import { confirmBox } from '../components/Dialog';
@@ -79,15 +79,18 @@ export async function printVoucher(id: number, fileName: string, toast: (m: stri
   return path;
 }
 
-export async function sendBillOnWhatsApp(id: number, toast: (m: string, e?: boolean) => void) {
-  const msg = await api.get(`/api/vouchers/${id}/whatsapp`);
+export async function sendBillOnWhatsApp(id: number, toast: (m: string, e?: boolean) => void, withLink = false) {
+  // In the cloud the message carries a link to the bill (a browser cannot attach the PDF to the chat).
+  const win = blankWindow();
+  let msg: any;
+  try { msg = await api.get(`/api/vouchers/${id}/whatsapp${withLink ? '?link=1' : ''}`); } catch (e) { win?.close(); throw e; }
   if (!msg.phone) toast(`No mobile number for ${msg.partyName}. Add it in the ledger to send directly.`, true);
   if (desktop) {
     const path = await desktop.savePdf(await printUrl(id), msg.fileName);
     await desktop.showInFolder(path);
     toast('Bill PDF is ready in the folder that opened. Drag it into the WhatsApp chat, then press Send.');
   }
-  await openWhatsApp(msg.phone, msg.text);
+  await openWhatsApp(msg.phone, msg.text, win);
 }
 
 export function VoucherForm({ type: initialType, id, copyFrom, active }: { type: string; id?: number; copyFrom?: number; active: boolean }) {
@@ -549,7 +552,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
   };
 
   const print = async (vid: number, no: string) => { try { await printVoucher(vid, `${no.replace(/[\\/:*?"<>|]/g, '-')}.pdf`, nav.toast); } catch (e: any) { nav.toast(e.message, true); } };
-  const whatsapp = async (vid: number) => { try { await sendBillOnWhatsApp(vid, nav.toast); } catch (e: any) { nav.toast(e.message, true); } };
+  const whatsapp = async (vid: number) => { try { await sendBillOnWhatsApp(vid, nav.toast, !desktop && !!nav.meta?.shareLinks); } catch (e: any) { nav.toast(e.message, true); } };
 
   /** Ctrl+R: narration of the last voucher of this type. Alt+R: of this party. */
   const retrieveNarration = async (byParty: boolean) => {

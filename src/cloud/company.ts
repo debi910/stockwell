@@ -94,7 +94,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       },
     };
     const r = new Router(host);
-    bookRoutes(r, { version: CLOUD_VERSION, logError: host.logError, companyExtras: () => ({ default_backup_dir: '', backup_subfolder: '' }) });
+    bookRoutes(r, { version: CLOUD_VERSION, host: 'cloud', shareLinks: true, logError: host.logError, companyExtras: () => ({ default_backup_dir: '', backup_subfolder: '' }) });
 
     // A new company, made by an Owner of this one; this company's logins come along, as on the PC.
     r.post('/api/companies', async (req, reply) => {

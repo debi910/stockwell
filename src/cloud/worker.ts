@@ -58,7 +58,9 @@ export default {
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     try {
       if (url.pathname === '/api/setup' && request.method === 'POST') return await setup(request, env);
-      const asked = request.headers.get('x-stockwell-company') || url.searchParams.get('company');
+      // A customer's bill link names its company in the path.
+      const billLink = /^\/api\/bill\/(\d{6})\//.exec(url.pathname);
+      const asked = billLink ? billLink[1] : request.headers.get('x-stockwell-company') || url.searchParams.get('company');
       if (url.pathname === '/api/companies/list' && request.method === 'GET') return await companyList(env, asked);
       let id = asked;
       if (!id) {

@@ -49,6 +49,8 @@ export interface Req {
   ip: string;
   /** The caller is the main PC itself. */
   isLocal: boolean;
+  /** https://stockwell.example.com: for links back to this server. */
+  origin: string;
   headers: Record<string, string | undefined>;
   site: Site;
   user: CurrentUser;
@@ -244,7 +246,7 @@ export class Router {
           return reply;
         },
       };
-      const req: Req = { method: c.req.method, url: url.pathname + url.search, route: d.path, params, query, body, ip, isLocal: host.isLocal(ip), headers, site, user, token };
+      const req: Req = { method: c.req.method, url: url.pathname + url.search, route: d.path, params, query, body, ip, isLocal: host.isLocal(ip), origin: url.origin, headers, site, user, token };
       const call = () => siteContext.run(site, () => currentUser.run(user, () => d.handler(req, reply)));
       const value = await (host.inSite ? host.inSite(site, call) : call());
 

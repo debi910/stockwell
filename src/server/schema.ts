@@ -290,6 +290,8 @@ function migrate(db: DB) {
   add('company', 'backup_every_hours', 'INTEGER NOT NULL DEFAULT 4'); // 0 = once a day
   add('company', 'last_cloud_backup', "TEXT NOT NULL DEFAULT ''");
   add('company', 'backup_error', "TEXT NOT NULL DEFAULT ''");
+  // ---- v0.5: the cloud ----
+  add('company', 'bill_paper', "TEXT NOT NULL DEFAULT 'a4'"); // a4, 80mm or 58mm (thermal roll)
   // ---- v0.4: brought in from TallyPrime ----
   add('vouchers', 'tally_id', 'TEXT DEFAULT NULL'); // the voucher's GUID in Tally, so importing again skips it
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS vouchers_tally_id ON vouchers(tally_id) WHERE tally_id IS NOT NULL`);
@@ -311,6 +313,10 @@ function migrate(db: DB) {
       kind TEXT NOT NULL CHECK (kind IN ('login','ticket')), last_seen INTEGER NOT NULL, expires INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS sessions_uid ON sessions(uid);
     CREATE TABLE IF NOT EXISTS login_failures (key TEXT PRIMARY KEY, count INTEGER NOT NULL, until INTEGER NOT NULL, at INTEGER NOT NULL);
+    -- v0.5: a link a customer can open to see a bill (cloud), kept as a hash, for a limited time.
+    CREATE TABLE IF NOT EXISTS bill_links (
+      key TEXT PRIMARY KEY, voucher_id INTEGER NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS bill_links_voucher ON bill_links(voucher_id);
   `);
   db.exec(`UPDATE vouchers SET party_gstin=COALESCE((SELECT gstin FROM ledgers WHERE id=vouchers.party_id),''),
     party_state=COALESCE(place_of_supply,'') WHERE party_gstin='' AND party_state='' AND party_id IS NOT NULL`);
