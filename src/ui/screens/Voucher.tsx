@@ -823,7 +823,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
             )}
             {(type === 'credit_note' || type === 'debit_note') && (
               <div className="row"><label>Against bill</label>
-                <Combo name="Against bill" title="Pending bills" value={againstRef || null} onChange={(v) => setAgainstRef(v)} onEmptyEnter={() => focusNext(document.activeElement as HTMLElement)}
+                <Combo name="Against bill" title="Pending bills" pickOnEmptyEnter value={againstRef || null} onChange={(v) => setAgainstRef(v)} onEmptyEnter={() => focusNext(document.activeElement as HTMLElement)}
                   options={(partyId ? pending[partyId] ?? [] : []).map((b: any) => ({ id: b.ref, label: b.ref, meta: `${shortDate(b.bill_date)} · ${drCr(b.pending)}` }))} />
               </div>
             )}

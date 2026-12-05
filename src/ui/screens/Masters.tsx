@@ -216,7 +216,12 @@ export function LedgerForm({ id, name: initialName, groupHint, onSaved }: { id?:
               options={Object.entries(nav.meta.states).map(([code, n]) => ({ id: code, label: n as string, meta: code }))} />
           </Row>
           <Row label="GSTIN">
-            <Text name="GSTIN" upper value={l.gstin} onChange={set('gstin')} placeholder="Leave blank if unregistered" />
+            <Text name="GSTIN" upper value={l.gstin} placeholder="Leave blank if unregistered"
+              onChange={(v: string) => setL((x: any) => {
+                // A valid GSTIN names the state in its first two digits: fill it in where it shows.
+                const g = String(v ?? '').trim().toUpperCase();
+                return isValidGstin(g) ? { ...x, gstin: v, state_code: g.slice(0, 2) } : { ...x, gstin: v };
+              })} />
             {!gstOk && <div className="hint" style={{ color: 'var(--danger)' }}>This GSTIN is not valid</div>}
           </Row>
           <Row label="Mobile (WhatsApp)"><Text name="Mobile" value={l.phone} onChange={set('phone')} /></Row>

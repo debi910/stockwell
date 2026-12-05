@@ -23,6 +23,8 @@ interface Props {
   disabled?: boolean;
   /** Ctrl+Enter: alter the chosen master (Tally's "alter master on the fly"). */
   onAlter?: (id: any) => void;
+  /** Enter on the empty field picks the highlighted entry (a list of pending bills), instead of onEmptyEnter. */
+  pickOnEmptyEnter?: boolean;
 }
 
 /**
@@ -30,13 +32,16 @@ interface Props {
  * Typing filters, arrows move, Enter picks, Alt+C creates a new master.
  */
 export const Combo = forwardRef<HTMLInputElement, Props>(function Combo(
-  { value, options, onChange, title, placeholder, onCreate, autoFocus, name, onEnterDone, onEmptyEnter, disabled, onAlter },
+  { value, options, onChange, title, placeholder, onCreate, autoFocus, name, onEnterDone, onEmptyEnter, disabled, onAlter, pickOnEmptyEnter },
   ref,
 ) {
   const current = options.find((o) => String(o.id) === String(value ?? ''));
   const [text, setText] = useState(current?.label ?? '');
   const [open, setOpen] = useState(false);
+  const [notInList, setNotInList] = useState(false);
   const [sel, setSel] = useState(0);
+  // Arrows were used in the open list: Enter then picks the highlighted entry even on an empty field.
+  const [moved, setMoved] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const setRefs = (el: HTMLInputElement | null) => {
@@ -55,7 +60,10 @@ export const Combo = forwardRef<HTMLInputElement, Props>(function Combo(
     if (!open || !t || t === current?.label.toLowerCase()) return options;
     const starts = options.filter((o) => o.label.toLowerCase().startsWith(t));
     const has = options.filter((o) => !o.label.toLowerCase().startsWith(t) && o.label.toLowerCase().includes(t));
-    return [...starts, ...has];
+    // Then names holding every typed word in any order ("dant 100" finds "Patanjali Dant Kanti Natural 100g").
+    const words = t.split(/\s+/).filter(Boolean);
+    const all = words.length > 1 ? options.filter((o) => { const l = o.label.toLowerCase(); return !l.includes(t) && words.every((w) => l.includes(w)); }) : [];
+    return [...starts, ...has, ...all];
   }, [text, options, open, current?.label]);
 
   useEffect(() => {
@@ -72,6 +80,10 @@ export const Combo = forwardRef<HTMLInputElement, Props>(function Combo(
     else setTimeout(() => focusNext(inputRef.current), 0);
   };
 
+  // An empty optional field (batch "Auto", no bill) shows no highlight until the arrows are used.
+  const emptyDefault = !!onEmptyEnter && !pickOnEmptyEnter && !text.trim() && (value === null || value === undefined || value === '');
+  const showSel = !(emptyDefault && !moved);
+
   return (
     <div className="combo">
       <input
@@ -84,7 +96,7 @@ export const Combo = forwardRef<HTMLInputElement, Props>(function Combo(
         placeholder={placeholder}
         autoFocus={autoFocus}
         autoComplete="off"
-        onFocus={(e) => { typed.current = false; setOpen(true); e.currentTarget.select(); const i = options.findIndex((o) => o.id === current?.id); setSel(i >= 0 ? i : 0); }}
+        onFocus={(e) => { typed.current = false; setMoved(false); setNotInList(false); setOpen(true); e.currentTarget.select(); const i = options.findIndex((o) => o.id === current?.id); setSel(i >= 0 ? i : 0); }}
         onBlur={() => {
           // Typed a whole name (or narrowed the list to one) and left with Tab: take it, as Enter would.
           const t = text.trim().toLowerCase();
@@ -94,7 +106,7 @@ export const Combo = forwardRef<HTMLInputElement, Props>(function Combo(
           }
           setTimeout(() => setOpen(false), 120);
         }}
-        onChange={(e) => { typed.current = true; setText(e.target.value); setOpen(true); setSel(0); }}
+        onChange={(e) => { typed.current = true; setNotInList(false); setText(e.target.value); setOpen(true); setSel(0); }}
         onKeyDown={(e) => {
           if (e.ctrlKey && e.key === 'Enter' && onAlter) {
             e.preventDefault(); e.stopPropagation();
@@ -107,13 +119,14 @@ export const Combo = forwardRef<HTMLInputElement, Props>(function Combo(
             if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (!text.trim() && onEmptyEnter) onEmptyEnter(); else focusNext(inputRef.current); }
             return;
           }
-          if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); setSel((s) => Math.min(s + 1, filtered.length - 1)); }
-          else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); setSel((s) => Math.max(s - 1, 0)); }
+          if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); setMoved(true); setSel((s) => (moved || !emptyDefault ? Math.min(s + 1, filtered.length - 1) : s)); }
+          else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); setMoved(true); setSel((s) => Math.max(s - 1, 0)); }
           else if (e.key === 'Enter') {
             e.preventDefault(); e.stopPropagation();
-            if (!text.trim() && onEmptyEnter) { setOpen(false); onEmptyEnter(); return; }
+            if (!text.trim() && onEmptyEnter && !moved && !pickOnEmptyEnter) { setOpen(false); onEmptyEnter(); return; }
             if (filtered.length) pick(filtered[sel]);
-            else if (onCreate && text.trim()) { setOpen(false); onCreate(text.trim()); }
+            // Not in the list: as in Tally, a new master is made only with Alt+C, never by a typo and Enter.
+            else if (text.trim()) setNotInList(true);
             // Nothing to pick from and nothing typed (an optional field with an empty list): move on.
             else if (!text.trim()) { setOpen(false); focusNext(inputRef.current); }
           } else if (e.key === 'Escape' && text !== (current?.label ?? '')) {
@@ -125,13 +138,13 @@ export const Combo = forwardRef<HTMLInputElement, Props>(function Combo(
         <div className="picker" ref={listRef} role="listbox" aria-label={title}>
           <div className="ph"><span>{title}</span><span>{onCreate ? 'Alt+C Create' : ''}{onCreate && onAlter ? ' · ' : ''}{onAlter ? 'Ctrl+Enter Alter' : ''}</span></div>
           {filtered.slice(0, 300).map((o, i) => (
-            <div key={o.id} role="option" aria-selected={i === sel} className={`opt ${i === sel ? 'sel' : ''}`} onMouseDown={(e) => { e.preventDefault(); pick(o); }}>
+            <div key={o.id} role="option" aria-selected={showSel && i === sel} className={`opt ${showSel && i === sel ? 'sel' : ''}`} onMouseDown={(e) => { e.preventDefault(); pick(o); }}>
               <span>{o.label}</span>{o.meta && <span className="meta">{o.meta}</span>}
             </div>
           ))}
           {!filtered.length && (
             <div className="opt create" onMouseDown={(e) => { e.preventDefault(); if (onCreate) onCreate(text.trim()); }}>
-              {onCreate ? `+ Create "${text.trim()}" (Enter)` : 'Nothing matches'}
+              {onCreate ? `Not in list. Alt+C creates "${text.trim()}"` : notInList ? 'Not in list' : 'Nothing matches'}
             </div>
           )}
         </div>

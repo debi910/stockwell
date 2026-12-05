@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { DB } from './db';
-import { computeBill, isIntraState, isValidGstin, schemeFreeQty, stateFromGstin } from '../core/gst';
+import { STATES, computeBill, isIntraState, isValidGstin, schemeFreeQty, stateFromGstin } from '../core/gst';
 import { addDays, daysBetween, financialYear, parseDate, shortDate, todayISO } from '../core/dates';
 import { lastSeq, monthOf, openBills, stockBefore } from './totals';
 import { formatINR } from '../core/money';
@@ -388,7 +388,10 @@ export class Books {
     if (l.gstin) {
       l.gstin = l.gstin.trim().toUpperCase();
       if (!isValidGstin(l.gstin)) fail(`GSTIN ${l.gstin} is not valid. Check the 15 characters.`);
-      l.state_code = stateFromGstin(l.gstin) ?? l.state_code;
+      const fromGstin = stateFromGstin(l.gstin);
+      // Never change a state the user picked behind their back: say which one is wrong.
+      if (fromGstin && l.state_code && l.state_code !== fromGstin) fail(stateMismatch(l.gstin, fromGstin, l.state_code));
+      l.state_code = fromGstin ?? l.state_code;
     }
     if (l.phone) l.phone = l.phone.replace(/[^\d+]/g, '');
     if (l.opening !== undefined) {
@@ -472,6 +475,10 @@ export class Books {
     this.checkRev('ledger', id, before.name, patch);
     if (['cgst', 'sgst', 'igst', 'roundoff'].includes(before.tax_kind ?? '')) { patch = { ...patch }; delete patch.tax_kind; }
     const l = this.cleanLedger(patch);
+    if (l.state_code && !('gstin' in patch) && before.gstin) {
+      const fromGstin = stateFromGstin(before.gstin);
+      if (fromGstin && fromGstin !== l.state_code) fail(stateMismatch(before.gstin, fromGstin, l.state_code));
+    }
     if (l.name && l.name.toLowerCase() !== before.name.toLowerCase() && this.ledgerByName(l.name)) fail(`A ledger named "${l.name}" already exists.`);
     const keys = Object.keys(l).filter((k) => (LEDGER_COLS as readonly string[]).includes(k) && !(k === 'tax_kind' && ['cgst', 'sgst', 'igst', 'roundoff'].includes(before.tax_kind ?? '')));
     this.checkOpening(l.group_id ?? before.group_id, l.opening ?? before.opening);
@@ -2018,4 +2025,8 @@ export class Books {
       return { id: r.id, at: r.at, user_name: r.user_name, entity: r.entity, entity_id: r.entity_id, action: r.action, what, detail, voucher };
     });
   }
+}
+
+function stateMismatch(gstin: string, fromGstin: string, chosen: string): string {
+  return `GSTIN ${gstin} belongs to ${STATES[fromGstin] ?? fromGstin} (${fromGstin}), but the State is set to ${STATES[chosen] ?? chosen} (${chosen}). Correct the State or the GSTIN.`;
 }

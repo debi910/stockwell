@@ -94,3 +94,20 @@ describe('a bill raised in a journal', () => {
     expect(b.overdue_days).toBe(0);
   });
 });
+
+describe('a party whose GSTIN is from another state', () => {
+  it('refuses a State that the GSTIN contradicts instead of changing it silently', async () => {
+    const debtors = (await ctx.call('GET', '/api/groups')).find((g: any) => g.name === 'Sundry Debtors').id;
+    // Howrah GSTIN (19) but Odisha picked: say so, keep nothing.
+    await expect(ctx.call('POST', '/api/ledgers', { name: 'Howrah Traders', group_id: debtors, opening: 0, state_code: '21', gstin: '19AABCH1234K1ZO' }))
+      .rejects.toThrow('belongs to West Bengal (19), but the State is set to Odisha (21)');
+    // State left blank: filled from the GSTIN.
+    const h = await ctx.call('POST', '/api/ledgers', { name: 'Howrah Traders', group_id: debtors, opening: 0, gstin: '19AABCH1234K1ZO' });
+    expect(h.state_code).toBe('19');
+    // Changing only the State later is checked against the GSTIN already saved.
+    await expect(ctx.call('PUT', `/api/ledgers/${h.id}`, { state_code: '21' })).rejects.toThrow('belongs to West Bengal');
+    // Changing both together is fine.
+    const u = await ctx.call('PUT', `/api/ledgers/${h.id}`, { state_code: '37', gstin: '37AABCH1234K1ZQ' });
+    expect(u.state_code).toBe('37');
+  });
+});

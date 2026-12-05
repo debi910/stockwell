@@ -57,6 +57,23 @@ describe('the clerk at the counter', () => {
     await gateway();
   });
 
+  it('does not make a new master from a typo and Enter; Alt+C still makes one', async () => {
+    await page.keyboard.press('F8');
+    await field('Party').fill('Pnda Tea Stal');
+    await page.keyboard.press('Enter');
+    await page.getByText('Not in list. Alt+C creates "Pnda Tea Stal"').waitFor();
+    expect(await focused()).toBe('Party');
+    expect(await page.locator('h2, .title').filter({ hasText: /Ledger Creation/i }).count()).toBe(0);
+    // Words in any order still find the party.
+    await field('Party').fill('stall panda');
+    await page.locator('.picker .opt.sel').filter({ hasText: 'Panda Tea Stall' }).first().waitFor();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => field('Party').inputValue()).toContain('Panda Tea Stall');
+    await page.keyboard.press('Control+q');
+    await page.getByRole('alertdialog').waitFor(); await page.keyboard.press('y');
+    await gateway();
+  });
+
   it('asks before Ctrl+Q throws away a filled voucher', async () => {
     await page.keyboard.press('F8');
     await pick('Party', 'Panda');
