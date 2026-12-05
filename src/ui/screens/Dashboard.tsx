@@ -6,6 +6,7 @@ import { formatINR } from '../../core/money';
 import { useBooksVersion, useKeyBar, useNav, useTitle } from '../nav';
 
 const rs = (p: number) => `₹${formatINR(p)}`;
+const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
 
 export function Dashboard({ active }: { active: boolean }) {
   const nav = useNav();
@@ -25,6 +26,10 @@ export function Dashboard({ active }: { active: boolean }) {
   if (!d) return <div className="empty-state">Loading…</div>;
   return (
     <div className="report dashboard">
+      <div className="dash-hello">
+        <h2>{greeting()}{nav.user?.name ? `, ${nav.user.name}` : ''}</h2>
+        <span className="subtle">{new Date(`${nav.workDate}T00:00:00`).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</span>
+      </div>
       <h3 style={{ marginTop: 0 }}>Today</h3>
       <div className="cards">
         <div className="card"><div className="subtle">Sales</div><div className="v">{rs(d.today.sales.amount)}</div><div className="subtle">{d.today.sales.n} {d.today.sales.n === 1 ? 'bill' : 'bills'}</div></div>

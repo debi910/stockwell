@@ -64,6 +64,7 @@ export class Directory extends DurableObject<CloudEnv> {
     sql.exec(`CREATE TABLE IF NOT EXISTS copy_keys (
         id INTEGER PRIMARY KEY, customer TEXT NOT NULL REFERENCES customers(id), label TEXT NOT NULL,
         hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used TEXT NOT NULL DEFAULT '')`);
+    if (!sql.exec(`PRAGMA table_info(copy_keys)`).toArray().some((r) => r.name === 'made_by')) sql.exec(`ALTER TABLE copy_keys ADD COLUMN made_by TEXT NOT NULL DEFAULT ''`);
     // The firm's own settings made from the screens: the Google Drive connection, the backup key made at setup.
     sql.exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
   }
@@ -108,6 +109,16 @@ export class Directory extends DurableObject<CloudEnv> {
     if (!v) return null;
     const x = JSON.parse(v) as { companyId: string; user: string; until: number };
     return x.until >= Date.now() ? { companyId: x.companyId, user: x.user } : null;
+  }
+
+  /** Who sets up the firm's backups: the Owner, or a Manager the Owner handed the job to. */
+  backupSetup(customer: string): { handed: 'manager' | null; by: string; at: string } {
+    const v = this.setting(`backup_setup:${customer}`);
+    return v ? JSON.parse(v) : { handed: null, by: '', at: '' };
+  }
+
+  setBackupSetup(customer: string, handed: 'manager' | null, by: string) {
+    this.setSetting(`backup_setup:${customer}`, JSON.stringify({ handed, by, at: new Date().toISOString() }));
   }
 
   /** The Google Drive connection: the refresh token stays here and is never sent to a screen. */
@@ -198,17 +209,17 @@ export class Directory extends DurableObject<CloudEnv> {
 
   // ----- keys for the office PC's copies -----
 
-  async addCopyKey(customer: string, label: string): Promise<{ id: number; key: string }> {
+  async addCopyKey(customer: string, label: string, by = ''): Promise<{ id: number; key: string }> {
     const name = (typeof label === 'string' ? label.trim() : '').slice(0, 60) || 'Office PC';
     if ((this.sql.exec(`SELECT COUNT(*) AS n FROM copy_keys WHERE customer=?`, customer).one() as { n: number }).n >= 10) fail('There are already 10 PC copy keys. Remove one first.');
     const key = `swc_${[...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
-    this.sql.exec(`INSERT INTO copy_keys (customer, label, hash, created_at) VALUES (?, ?, ?, ?)`, customer, name, await sha256(key), new Date().toISOString());
+    this.sql.exec(`INSERT INTO copy_keys (customer, label, hash, created_at, made_by) VALUES (?, ?, ?, ?, ?)`, customer, name, await sha256(key), new Date().toISOString(), String(by).slice(0, 60));
     const id = (this.sql.exec(`SELECT last_insert_rowid() AS id`).one() as { id: number }).id;
     return { id, key };
   }
 
-  copyKeys(customer: string): { id: number; label: string; created_at: string; last_used: string }[] {
-    return this.sql.exec(`SELECT id, label, created_at, last_used FROM copy_keys WHERE customer=? ORDER BY id`, customer).toArray() as never;
+  copyKeys(customer: string): { id: number; label: string; created_at: string; last_used: string; made_by: string }[] {
+    return this.sql.exec(`SELECT id, label, created_at, last_used, made_by FROM copy_keys WHERE customer=? ORDER BY id`, customer).toArray() as never;
   }
 
   removeCopyKey(customer: string, id: number) {

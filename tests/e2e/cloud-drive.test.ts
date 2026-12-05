@@ -65,7 +65,7 @@ describe.runIf(onCloud)('Connect Google Drive', () => {
 
   it('connects with one click and one Google sign-in, from the screen', async () => {
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } });
-    await ctx.addInitScript(() => { try { localStorage.setItem('stockwell-owner-start', 'gateway'); } catch { /* */ } });
+    await ctx.addInitScript(() => { try { localStorage.setItem('stockwell-owner-start', 'gateway'); localStorage.setItem('stockwell-backup-setup-later', '9999-12-31'); } catch { /* */ } });
     await ctx.addCookies([{ name: owner.split('=')[0], value: owner.split('=')[1], url: srv.base, httpOnly: true, secure: true, sameSite: 'Strict' }]);
     const page = await ctx.newPage();
     page.setDefaultTimeout(8000);

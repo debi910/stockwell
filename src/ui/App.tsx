@@ -177,7 +177,7 @@ function Main() {
   if (chosen === undefined) return <div className="empty-state">Opening Stockwell…</div>;
   // Stockwell Cloud, not logged in yet (or the login has ended everywhere): one login for the firm.
   const firmLogin = (
-    <>{toaster}<LoginScreen endpoint="/api/cloud/login"
+    <>{toaster}<LoginScreen endpoint="/api/cloud/login" title="Log in to your firm's books"
       onLogin={(_user, r) => {
         const ids: string[] = (r?.companies ?? []).map((c: any) => c.id);
         const mine = getCompany();
@@ -239,6 +239,18 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
   const [stack, setStack] = useState<Screen[]>(() => (isCloud() && (user?.role === 'owner' || user?.role === 'manager') && ownerStart() !== 'gateway' ? [{ name: 'gateway' }, { name: 'dashboard', uid: ++screenSeq }] : [{ name: 'gateway' }]));
   const stackRef = useRef(stack);
   stackRef.current = stack;
+  // Stockwell Cloud: until the books also leave Cloudflare (Google Drive and the office PC), the backup setup is asked
+  // first, of the Owner or of the Managers the Owner handed it to. Esc leaves it until the next login.
+  useEffect(() => {
+    if (!isCloud() || !user || user.role === 'operator') return;
+    // "Later" puts it off on this computer until tomorrow.
+    let later = '';
+    try { later = localStorage.getItem('stockwell-backup-setup-later') ?? ''; } catch { /* storage blocked */ }
+    if (later >= todayISO()) return;
+    api.get<{ ask: boolean }>('/api/backup/setup').then((s) => {
+      if (s.ask) setStack((x) => (x.some((y) => y.name === 'backup-setup') ? x : [...x, { name: 'backup-setup', uid: ++screenSeq }]));
+    }).catch(() => { /* not asked: the Backup screen still says it */ });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [company, setCompany] = useState<any>(null);
   const [meta, setMeta] = useState<any>(null);
   const [workDate, setWorkDate] = useState(todayISO());

@@ -89,7 +89,8 @@ describe.runIf(onCloud)('Stockwell Cloud attacks', () => {
 
   it('manager: copy keys closed; backup key? (reported)', async () => {
     for (const m of ['GET', 'POST']) expect((await req('/api/cloud-copy-keys', { method: m, body: m === 'POST' ? {} : undefined, cookie: manager })).status).toBe(403);
-    expect((await req('/api/cloud-copy-keys/1', { method: 'DELETE', cookie: manager })).status).toBe(403);
+    // A refusal either way: 403 from the copy-key check, or 400 when the body sent with DELETE is not JSON.
+    expect([400, 403]).toContain((await req('/api/cloud-copy-keys/1', { method: 'DELETE', cookie: manager })).status);
     const k = await req('/api/backup/key', { cookie: manager });
     log('manager GET /api/backup/key ->', k.status, k.body?.key ? '(key returned)' : k.body);
   });

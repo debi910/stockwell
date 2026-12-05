@@ -550,11 +550,46 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     });
     // Keys for the office PC's hourly copy of every company of this customer (Owner only; shown once).
     const customerOf = async (id: string) => (this.customer ??= await directoryOf(env).customerOf(id)) ?? (() => { throw new BooksError('This company is not in the directory.'); })();
-    r.get('/api/cloud-copy-keys', async (req) => directoryOf(env).copyKeys(await customerOf(req.site.id)));
+    // A Manager makes and removes them only while the Owner has handed the backup setup to the Managers.
+    const keysAllowed = async (req: { site: { id: string }; user?: { role: string } | null }) => {
+      if (req.user?.role !== 'manager') return;
+      if ((await directoryOf(env).backupSetup(await customerOf(req.site.id))).handed !== 'manager') {
+        const e = new BooksError('Only an Owner can make or remove copy keys, unless the Owner hands the backup setup to the Managers.');
+        e.status = 403;
+        throw e;
+      }
+    };
+    r.get('/api/cloud-copy-keys', async (req) => { await keysAllowed(req); return directoryOf(env).copyKeys(await customerOf(req.site.id)); });
     r.post('/api/cloud-copy-keys', async (req) => {
-      try { return await directoryOf(env).addCopyKey(await customerOf(req.site.id), String((req.body as { label?: unknown } | null)?.label ?? '')); } catch (e) { throw new BooksError((e as Error).message); }
+      await keysAllowed(req);
+      try { return await directoryOf(env).addCopyKey(await customerOf(req.site.id), String((req.body as { label?: unknown } | null)?.label ?? ''), req.user?.name ?? ''); } catch (e) { throw new BooksError((e as Error).message); }
     });
-    r.delete('/api/cloud-copy-keys/:id', async (req) => { await directoryOf(env).removeCopyKey(await customerOf(req.site.id), Number(req.params.id)); return { ok: true }; });
+    r.delete('/api/cloud-copy-keys/:id', async (req) => { await keysAllowed(req); await directoryOf(env).removeCopyKey(await customerOf(req.site.id), Number(req.params.id)); return { ok: true }; });
+    // The backup setup asked for on opening: Google Drive and the office PC's copy, until both are done.
+    r.get('/api/backup/setup', async (req) => {
+      const dir = directoryOf(env);
+      const cust = await customerOf(req.site.id);
+      const own = cust === MAIN_CUSTOMER;
+      const [drive, keys, who] = await Promise.all([own ? dir.drive() : null, dir.copyKeys(cust), dir.backupSetup(cust)]);
+      const role = req.user?.role ?? 'owner';
+      const copied = keys.filter((k) => k.last_used).sort((a, b) => b.last_used.localeCompare(a.last_used))[0];
+      const done = !!drive && !!copied;
+      const mine = role === 'owner' ? who.handed !== 'manager' : role === 'manager' && who.handed === 'manager';
+      return {
+        drive: { available: own && driveAvailable(env), connected: !!drive, email: drive?.email ?? '' },
+        pc: { keys: keys.length, copied: !!copied, last: copied?.last_used ?? '', label: copied?.label ?? '' },
+        handed: who.handed, handed_by: who.by, done, ask: !done && mine,
+        can_keys: role === 'owner' || who.handed === 'manager',
+      };
+    });
+    r.post('/api/backup/setup', async (req) => {
+      if (req.user && req.user.role !== 'owner') { const e = new BooksError('Only an Owner can hand the backup setup over.'); e.status = 403; throw e; }
+      const hand = (req.body as { hand?: unknown } | null)?.hand === 'manager' ? 'manager' : null;
+      const cust = await customerOf(req.site.id);
+      await directoryOf(env).setBackupSetup(cust, hand, req.user?.name ?? '');
+      req.site.books.audit('backup', null, hand ? 'setup-handed-to-managers' : 'setup-taken-back', { by: req.user?.name ?? '' });
+      return { ok: true, handed: hand };
+    });
     // The usage meter for all of this customer's companies, against Cloudflare's free allowance.
     r.get('/api/usage', async (req) => {
       const list = await directoryOf(env).list(await customerOf(req.site.id));

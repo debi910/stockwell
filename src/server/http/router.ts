@@ -85,7 +85,7 @@ class HttpError extends Error {
 /** The answer for an error, the same on the PC and on Cloudflare. */
 export function errorAnswer(err: unknown, where: string, logError: Host['logError']): { status: number; body: Record<string, unknown> } {
   const e = err as Error & { statusCode?: number; code?: string };
-  if (err instanceof BooksError) return { status: 400, body: { error: err.message, ...(err.code ? { code: err.code } : {}) } };
+  if (err instanceof BooksError) return { status: err.status || 400, body: { error: err.message, ...(err.code ? { code: err.code } : {}) } };
   if (e?.code === 'SQLITE_CONSTRAINT_UNIQUE') return { status: 400, body: { error: 'That name is already used.' } };
   if (e?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') return { status: 400, body: { error: 'This is used in other entries, so it cannot be removed or changed this way.' } };
   if (e?.code === 'SQLITE_BUSY' || e?.code === 'SQLITE_LOCKED') return { status: 503, body: { error: 'The books are busy with another save. Please press Ctrl+A again.' } };

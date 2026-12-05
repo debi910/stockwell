@@ -41,7 +41,7 @@ export function operatorBlocked(m: string, route: string, params: Record<string,
 
 /** What a Manager may not do: Owners' and Managers' logins, and the keys that copy every company's books. */
 export function managerBlocked(m: string, route: string, params: Record<string, string>, books: Books, self?: number): string | null {
-  if (route.startsWith('/api/cloud-copy-keys')) return 'Only an Owner can make or remove copy keys.';
+  // Copy keys: Stockwell Cloud checks these itself (a Manager may when the Owner hands the backup setup over).
   if (route === '/api/backup/key') return 'Only an Owner can see the backup key.';
   if (m !== 'GET' && route === '/api/users/:id') {
     const target = books.db.prepare(`SELECT role, manager FROM users WHERE id=?`).get(Number(params?.id)) as { role: string; manager: number } | undefined;

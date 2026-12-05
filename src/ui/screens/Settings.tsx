@@ -770,6 +770,7 @@ function CloudBackup() {
         <p className="hint">Google Drive is not switched on for this Stockwell yet: whoever set it up adds Google's sign-in keys once. Until then, use "Download the books" below now and then.</p>
       )}
       {st && !st.set_up && <p className="tag warn" style={{ display: 'block', padding: 8 }}>No nightly copy leaves Cloudflare yet. Connect Google Drive above, and download a copy now and then.</p>}
+      <div><button className="btn small" onClick={() => nav.push({ name: 'backup-setup' })}>Backup setup steps (Google Drive and the office PC)</button></div>
       {(st?.problems ?? []).map((p: string) => <p key={p} className="tag bad" style={{ display: 'block', padding: 8 }}>{p}</p>)}
       <Row label="Last good backup">{nav.company.last_cloud_backup ? <b>{new Date(nav.company.last_cloud_backup).toLocaleString('en-IN')}</b> : <span className="tag warn">Never</span>}</Row>
       {nav.company.backup_error && <p className="tag bad" style={{ display: 'block', padding: 8 }}>Last backup problem: {nav.company.backup_error}</p>}

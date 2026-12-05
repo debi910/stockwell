@@ -126,7 +126,9 @@ async function startCloud(dir: string, company: string, vars: Record<string, str
     async newPage(browser, opts) {
       const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } });
       // These tests start from the Gateway; the Owner's Sales Overview on opening has its own test.
-      if (!opts?.ownerStart) await ctx.addInitScript(() => { try { localStorage.setItem('stockwell-owner-start', 'gateway'); } catch { /* */ } });
+      // The backup setup asked on opening has its own test (cloud-backup-setup).
+      if (opts?.ownerStart) await ctx.addInitScript(() => { try { localStorage.setItem('stockwell-backup-setup-later', '9999-12-31'); } catch { /* */ } });
+      if (!opts?.ownerStart) await ctx.addInitScript(() => { try { localStorage.setItem('stockwell-owner-start', 'gateway'); localStorage.setItem('stockwell-backup-setup-later', '9999-12-31'); } catch { /* */ } });
       await ctx.addCookies([...jar].map(([name, value]) => ({ name, value, url: base, httpOnly: true, secure: true, sameSite: 'Strict' as const })));
       return ctx.newPage();
     },

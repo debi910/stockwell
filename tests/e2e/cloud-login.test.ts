@@ -26,6 +26,8 @@ const cookieOf = (cookies: string[]) => cookies.map((c) => c.split(';')[0]).join
 /** A fresh browser with no login at all, as a member of staff opening the address for the first time. */
 async function freshPage(): Promise<Page> {
   const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+  // The backup setup asked of an Owner on opening has its own test (cloud-backup-setup).
+  await ctx.addInitScript(() => { try { localStorage.setItem('stockwell-backup-setup-later', '9999-12-31'); } catch { /* */ } });
   const page = await ctx.newPage();
   page.setDefaultTimeout(6000);
   page.on('pageerror', (e) => { throw e; });
@@ -151,7 +153,9 @@ describe.runIf(onCloud)('a new Stockwell Cloud', () => {
   afterAll(async () => { await b?.close(); await fresh?.close(); });
 
   it('asks for the setup key, the firm and its Owner once, then opens on the login', async () => {
-    const page = await (await b.newContext({ viewport: { width: 1366, height: 768 } })).newPage();
+    const sctx = await b.newContext({ viewport: { width: 1366, height: 768 } });
+    await sctx.addInitScript(() => { try { localStorage.setItem('stockwell-backup-setup-later', '9999-12-31'); } catch { /* */ } });
+    const page = await sctx.newPage();
     page.setDefaultTimeout(6000);
     page.on('pageerror', (e) => { throw e; });
     await page.goto(fresh.base);
