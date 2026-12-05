@@ -30,10 +30,12 @@ Built for a distributor in Bhubaneswar, Odisha, that handles Patanjali, Parag Mi
 
 The books live on the firm's own free Cloudflare account and open in any browser. The Windows app on the office PC keeps an hourly copy and goes on billing when the internet is down.
 
-1. **Put Stockwell on Cloudflare.** This is done once, today by whoever looks after the firm's computers: `npm install`, `npx wrangler login`, `npm run cloud:deploy`, then `npx wrangler secret put SETUP_KEY` with a password of at least 16 letters. A setup page that does this without a terminal is planned.
-2. **Open the address Cloudflare shows** (like `https://stockwell.yourfirm.workers.dev`). Type the setup key, the firm's name and the Owner's name and password. You are logged in straight away.
+1. **Install it with the setup wizard.** Open `/install` on an existing Stockwell Cloud (the site that gave you the link). It walks you through making a free Cloudflare account and an install code, then puts Stockwell on your account in under a minute. No terminal and no GitHub.
+2. **Press "Open Stockwell"** at the end of the wizard. Type the firm's name and the Owner's name and password. You are logged in straight away.
 3. **Link the office PC.** In the browser, the backup screen shows **Link an office PC** with an 8-digit code. On the office PC, install the Windows app, choose **Use Stockwell Cloud → I have an 8-digit code instead**, type the web address and the code, and press **Link this PC**.
 4. **Add staff** from F3 → Users and passwords, and give them the web address.
+
+For developers: `npm run cloud:deploy` still deploys from this folder, and also builds the wizard's install package (`npm run build:install`). `tests/live/install-trial.ts` tries the installer on a real account under a throwaway name and deletes it again.
 
 Google Drive backup is optional. It needs Google sign-in keys added once (`GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`); without them the office PC's copy and "Download the books" keep the books safe.
 

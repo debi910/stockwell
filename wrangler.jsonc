@@ -1,4 +1,5 @@
-// Stockwell Cloud on Cloudflare. `npm run cloud:dev` runs it on this computer; `npm run cloud:deploy` publishes it.
+// Stockwell Cloud on Cloudflare. `npm run cloud:dev` runs it on this computer; `npm run cloud:deploy` publishes it (with the
+// setup wizard's install package, see scripts/build-install.mjs).
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "stockwell",
@@ -9,7 +10,7 @@
     "directory": "dist/ui",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/_install/*"]
   },
   "durable_objects": {
     "bindings": [
