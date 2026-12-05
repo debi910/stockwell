@@ -235,7 +235,8 @@ export function alerts(books: Books, asOf = todayISO(), host: 'pc' | 'cloud' = '
   const msmeBills = books.db.prepare(`
     SELECT b.ledger_id, l.name AS ledger_name, l.phone, l.credit_days, b.ref, b.date AS bill_date, b.amount AS bill_amount
     FROM ledgers l CROSS JOIN bills b ON b.ledger_id=l.id -- the few MSME buyers first, then only their bills
-    WHERE l.msme_buyer=1 AND b.kind='new' AND b.voucher_id IS NOT NULL AND b.amount>0 AND b.date<=?`).all(asOf) as
+    -- bills of the old books typed one by one count too; the leftover "Opening" has no real date, so it does not
+    WHERE l.msme_buyer=1 AND b.kind='new' AND (b.voucher_id IS NOT NULL OR b.ref<>'Opening') AND b.amount>0 AND b.date<=?`).all(asOf) as
     { ledger_id: number; ledger_name: string; phone: string; credit_days: number; ref: string; bill_date: string; bill_amount: number }[];
   const paymentsQ = books.db.prepare(`SELECT date, -amount AS paid FROM bills WHERE ledger_id=? AND ref=? AND kind='agst' AND date<=? ORDER BY date`);
   const msmeReceivables = msmeBills.map((b) => {
@@ -378,8 +379,11 @@ export function salesBy(books: Books, by: string, from: string, to: string, f: S
     due = new Map();
     const keyOf = (b: { beat: string; salesman: string; ledger_name: string }) =>
       by === 'beat' ? b.beat || '(no area)' : by === 'salesman' ? b.salesman || '(no salesman)' : b.ledger_name;
+    // What customers still owe, as on the Outstandings screen: an advance or on-account receipt lowers it.
+    const debtorGroups = groupsUnder(books, ['Sundry Debtors']);
+    const debtors = new Set((books.db.prepare(`SELECT id, group_id FROM ledgers`).all() as { id: number; group_id: number }[]).filter((l) => debtorGroups.has(l.group_id)).map((l) => l.id));
     for (const b of books.pendingBills({ asOf: to })) {
-      if (!(b.pending > 0)) continue;
+      if (!debtors.has(b.ledger_id) || !b.pending) continue;
       if (f.salesman && (b.salesman || '').toLowerCase() !== f.salesman.toLowerCase()) continue;
       if (f.beat && (b.beat || '(no area)').toLowerCase() !== f.beat.toLowerCase()) continue;
       if (f.partyId && b.ledger_id !== f.partyId) continue;

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { DB } from './db';
-import { computeBill, isIntraState, isValidGstin, schemeFreeQty, stateFromGstin } from '../core/gst';
+import { STATES, computeBill, isIntraState, isValidGstin, schemeFreeQty, stateFromGstin } from '../core/gst';
 import { addDays, daysBetween, financialYear, parseDate, shortDate, todayISO } from '../core/dates';
 import { lastSeq, monthOf, openBills, stockBefore } from './totals';
 import { formatINR } from '../core/money';
@@ -77,6 +77,8 @@ export interface Company {
   gst_filing: string; price_levels: string;
   cloud_backup_dir: string; backup_every_hours: number; last_cloud_backup: string; backup_error: string;
   bill_paper: 'a4' | '80mm' | '58mm';
+  /** Books locked up to this date ('' = not locked), e.g. once that month's GST returns are filed. */
+  lock_upto: string;
 }
 
 export interface Group { id: number; name: string; parent_id: number | null; nature: Nature; direct: number; builtin: number }
@@ -215,6 +217,12 @@ export class Books {
     }
     for (const k of ['ewb_threshold', 'expiry_alert_days'] as const) {
       if (patch[k] !== undefined && !(Number(patch[k]) >= 0)) fail('Amounts and days in settings cannot be negative.');
+    }
+    if (patch.lock_upto !== undefined) {
+      const t = String(patch.lock_upto ?? '').trim();
+      patch.lock_upto = t ? (/^\d{4}-\d{2}-\d{2}$/.test(t) ? t : parseDate(t) ?? '') : '';
+      if (t && !isoDate(patch.lock_upto, 'The lock date')) fail('Enter the date the books are locked up to, like 30-11-26, or leave it blank.');
+      if (patch.lock_upto && patch.lock_upto > todayISO()) fail('The books cannot be locked beyond today.');
     }
     if (patch.gst_filing !== undefined && !['monthly', 'quarterly'].includes(String(patch.gst_filing))) fail('GST filing must be monthly or quarterly.');
     if (patch.price_levels !== undefined) {
@@ -380,7 +388,10 @@ export class Books {
     if (l.gstin) {
       l.gstin = l.gstin.trim().toUpperCase();
       if (!isValidGstin(l.gstin)) fail(`GSTIN ${l.gstin} is not valid. Check the 15 characters.`);
-      l.state_code = stateFromGstin(l.gstin) ?? l.state_code;
+      const fromGstin = stateFromGstin(l.gstin);
+      // Never change a state the user picked behind their back: say which one is wrong.
+      if (fromGstin && l.state_code && l.state_code !== fromGstin) fail(stateMismatch(l.gstin, fromGstin, l.state_code));
+      l.state_code = fromGstin ?? l.state_code;
     }
     if (l.phone) l.phone = l.phone.replace(/[^\d+]/g, '');
     if (l.opening !== undefined) {
@@ -424,7 +435,7 @@ export class Books {
     if (nature === 'income' || nature === 'expense') fail('Income and expense ledgers cannot have an opening balance. Put last year\'s figures into Capital or the Profit & Loss A/c instead.');
   }
 
-  createLedger(input: Partial<Ledger> & { name: string; group_id: number }) {
+  createLedger(input: Partial<Ledger> & { name: string; group_id: number; opening_bills?: unknown }) {
     const l = this.cleanLedger(input);
     if (l.group_id === undefined || l.group_id === null) fail('Choose the group this ledger comes under.');
     this.group(l.group_id!);
@@ -440,6 +451,7 @@ export class Books {
       row.salesman = this.ensureSalesman(row.salesman as string);
       const r = this.db.prepare(`INSERT INTO ledgers (${cols.join(',')}) VALUES (${cols.map((c) => '@' + c).join(',')})`).run(row);
       const id = Number(r.lastInsertRowid);
+      if (input.opening_bills !== undefined) this.writeOpeningBills(id, input.opening_bills);
       this.syncOpeningBill(id);
       this.audit('ledger', id, 'create', row);
       return this.ledger(id);
@@ -458,11 +470,15 @@ export class Books {
     }
   }
 
-  updateLedger(id: number, patch: Partial<Ledger>) {
+  updateLedger(id: number, patch: Partial<Ledger> & { opening_bills?: unknown }) {
     const before = this.ledger(id);
     this.checkRev('ledger', id, before.name, patch);
     if (['cgst', 'sgst', 'igst', 'roundoff'].includes(before.tax_kind ?? '')) { patch = { ...patch }; delete patch.tax_kind; }
     const l = this.cleanLedger(patch);
+    if (l.state_code && !('gstin' in patch) && before.gstin) {
+      const fromGstin = stateFromGstin(before.gstin);
+      if (fromGstin && fromGstin !== l.state_code) fail(stateMismatch(before.gstin, fromGstin, l.state_code));
+    }
     if (l.name && l.name.toLowerCase() !== before.name.toLowerCase() && this.ledgerByName(l.name)) fail(`A ledger named "${l.name}" already exists.`);
     const keys = Object.keys(l).filter((k) => (LEDGER_COLS as readonly string[]).includes(k) && !(k === 'tax_kind' && ['cgst', 'sgst', 'igst', 'roundoff'].includes(before.tax_kind ?? '')));
     this.checkOpening(l.group_id ?? before.group_id, l.opening ?? before.opening);
@@ -476,7 +492,10 @@ export class Books {
         if ('salesman' in row) row.salesman = this.ensureSalesman(row.salesman as string);
         this.db.prepare(`UPDATE ledgers SET ${keys.map((k) => `${k}=@${k}`).join(', ')} WHERE id=@id`).run(row);
       }
+      const refsBefore = this.openingRefs(id);
+      if (patch.opening_bills !== undefined) this.writeOpeningBills(id, patch.opening_bills);
       this.syncOpeningBill(id);
+      this.assertOpeningNotOverSettled(id, [...new Set([...refsBefore, ...this.openingRefs(id)])]);
       this.audit('ledger', id, 'update', { before, patch });
       return this.ledger(id);
     })();
@@ -574,6 +593,70 @@ export class Books {
       this.db.prepare(`DELETE FROM ledgers WHERE id=?`).run(id);
       this.audit('ledger', id, 'delete', l);
     })();
+  }
+
+  /** The bills a party owed (or was owed) when the books started, one by one, as typed on the ledger (not the
+   *  leftover bill named "Opening"). Amounts are positive, on the side of the opening balance. */
+  openingBills(ledgerId: number) {
+    return this.db.prepare(`SELECT ref, date, due_date, ABS(amount) AS amount FROM bills
+      WHERE ledger_id=? AND voucher_id IS NULL AND kind='new' AND ref<>'Opening' ORDER BY date, id`).all(ledgerId) as { ref: string; date: string; due_date: string; amount: number }[];
+  }
+
+  /** Checks a typed list of opening bills: a bill number, a date before the books start and an amount each,
+   *  together no more than the opening balance. */
+  cleanOpeningBills(ledgerId: number, input: unknown, opening: number) {
+    if (input === null) return [];
+    if (!Array.isArray(input)) fail('The opening bills must be a list.');
+    const list = input as unknown[];
+    if (list.length > 1000) fail('A ledger can have at most 1,000 opening bills. Put older small ones together.');
+    if (list.length && !this.isBillWise(ledgerId)) fail('Only customers and suppliers (Sundry Debtors and Creditors) keep opening bills.');
+    if (list.length && !opening) fail('Enter the opening balance first; the opening bills make it up.');
+    const from = this.company().books_from;
+    const seen = new Set<string>();
+    const out = list.map((x, i) => {
+      if (!x || typeof x !== 'object') fail(`Opening bill ${i + 1} is empty.`);
+      const b = x as { ref?: unknown; date?: unknown; amount?: unknown };
+      const ref = String(b.ref ?? '').trim().replace(/\s+/g, ' ');
+      if (!ref) fail(`Enter the bill number of opening bill ${i + 1}.`);
+      if (ref.length > 40) fail(`Bill number "${ref.slice(0, 20)}…" is too long (40 letters at most).`);
+      if (ref.toLowerCase() === 'opening') fail('"Opening" is kept for the part of the balance not in any bill. Use the bill\'s own number.');
+      if (seen.has(ref.toLowerCase())) fail(`Bill ${ref} is typed twice.`);
+      seen.add(ref.toLowerCase());
+      const date = isoDate(b.date, `The date of bill ${ref}`) ?? fail(`Enter the date of bill ${ref}.`);
+      if (date >= from) fail(`Bill ${ref} is dated ${shortDate(date)}, on or after the books start (${shortDate(from)}). Enter it as a sales or purchase voucher instead.`);
+      const amount = num(b.amount, `amount of bill ${ref}`);
+      if (!Number.isInteger(amount) || amount <= 0 || amount > 1e13) fail(`Enter the pending amount of bill ${ref}.`);
+      return { ref, date, amount: Math.sign(opening) * amount };
+    });
+    const sum = out.reduce((a, b) => a + Math.abs(b.amount), 0);
+    if (sum > Math.abs(opening)) fail(`The opening bills add up to ₹${formatINR(sum)}, more than the opening balance of ₹${formatINR(Math.abs(opening))}.`);
+    return out;
+  }
+
+  private writeOpeningBills(ledgerId: number, input: unknown) {
+    const l = this.ledger(ledgerId);
+    const bills = this.cleanOpeningBills(ledgerId, input, l.opening);
+    this.db.prepare(`DELETE FROM bills WHERE ledger_id=? AND voucher_id IS NULL`).run(ledgerId);
+    const ins = this.db.prepare(`INSERT INTO bills (voucher_id, ledger_id, ref, kind, amount, date, due_date) VALUES (NULL, ?, ?, 'new', ?, ?, ?)`);
+    for (const b of bills) ins.run(ledgerId, b.ref, b.amount, b.date, addDays(b.date, l.credit_days || 0));
+  }
+
+  private openingRefs(ledgerId: number): string[] {
+    return (this.db.prepare(`SELECT ref FROM bills WHERE ledger_id=? AND voucher_id IS NULL AND kind='new'`).all(ledgerId) as { ref: string }[]).map((r) => r.ref);
+  }
+
+  /** A receipt or payment already set against an opening bill must still fit it after the opening is changed. */
+  private assertOpeningNotOverSettled(ledgerId: number, refs: string[]) {
+    for (const ref of refs) {
+      const r = this.db.prepare(`SELECT COALESCE(SUM(CASE WHEN voucher_id IS NULL AND kind='new' THEN amount END),0) AS bill,
+          COALESCE(SUM(CASE WHEN kind='agst' THEN amount END),0) AS settled,
+          (SELECT GROUP_CONCAT(DISTINCT v.number) FROM bills b2 JOIN vouchers v ON v.id=b2.voucher_id WHERE b2.ledger_id=? AND b2.ref=? AND b2.kind='agst' AND v.cancelled=0) AS used
+        FROM bills WHERE ledger_id=? AND ref=?`).get(ledgerId, ref, ledgerId, ref) as { bill: number; settled: number; used: string | null };
+      if (!r.settled) continue;
+      if (!r.bill || Math.abs(r.settled) > Math.abs(r.bill) || Math.sign(r.settled) === Math.sign(r.bill)) {
+        fail(`${r.used ?? 'A voucher'} is set against opening bill ${ref} (₹${formatINR(Math.abs(r.settled))}), so the bill cannot be ${r.bill ? `less than that` : 'removed'}. Alter ${r.used ?? 'that voucher'} first.`);
+      }
+    }
   }
 
   /** Opening balance of a party shows in outstandings: as the pending bills brought from Tally, and whatever
@@ -961,7 +1044,18 @@ export class Books {
     return { number: make(seq), seq };
   }
 
+  /** Vouchers on or before the lock date (a month whose GST returns are filed) are not made, changed or removed. */
+  private assertOpen(date: unknown, what: string) {
+    const lock = this.company().lock_upto;
+    if (lock && typeof date === 'string' && date <= lock) {
+      const e = new BooksError(`The books are locked up to ${shortDate(lock)}, as the GST returns for that period are filed, so ${what} dated ${shortDate(date)} cannot be made or changed. An Owner or Manager can move the lock date in Company settings (F3) if a correction is really needed.`);
+      e.code = 'locked';
+      throw e;
+    }
+  }
+
   createVoucher(input: VoucherInput) {
+    this.assertOpen(input?.date, 'a voucher');
     return this.db.transaction(() => {
       const key = typeof input?.clientKey === 'string' ? input.clientKey.slice(0, 64) : '';
       if (key) {
@@ -982,6 +1076,8 @@ export class Books {
     return this.db.transaction(() => {
       if (!this.db.prepare(`SELECT 1 FROM vouchers WHERE id=?`).get(id)) fail('This voucher is no longer in the books: someone else deleted it. Press Esc to leave it.');
       const before = this.voucher(id);
+      this.assertOpen(before.date, before.number);
+      this.assertOpen(input?.date, before.number);
       if (before.cancelled) fail('A cancelled voucher cannot be changed.');
       // Two PCs with the same voucher open: the second save must not quietly undo the first.
       if (input.rev !== undefined && input.rev !== null && Number(input.rev) !== before.rev) {
@@ -1012,6 +1108,7 @@ export class Books {
   cancelVoucher(id: number) {
     return this.db.transaction(() => {
       const v = this.voucher(id);
+      this.assertOpen(v.date, v.number);
       if (v.cancelled) fail(`${v.number} is already cancelled.`);
       const dep = this.dependants(v);
       if (dep.found.length) {
@@ -1035,6 +1132,7 @@ export class Books {
   deleteVoucher(id: number) {
     return this.db.transaction(() => {
       const v = this.voucher(id);
+      this.assertOpen(v.date, v.number);
       const dep = this.dependants(v);
       if (dep.found.length) {
         fail(`${v.number} cannot be deleted: ${[...new Set(dep.found.map((d) => d.number))].join(', ')} ${dep.found.length > 1 ? 'are' : 'is'} set against it. Alter or delete ${dep.found.length > 1 ? 'those' : 'that'} first.`);
@@ -1075,6 +1173,7 @@ export class Books {
       if (r.bounced_by) fail(`${r.number} is already marked as bounced.`);
       const date = isoDate(input.date, 'The bounce date') ?? r.date;
       if (date < r.date) fail('The bounce date cannot be before the receipt.');
+      this.assertOpen(date, 'the bounce entry');
       const entries = (r.entries as { ledger_id: number; amount: number }[]).map((e) => ({ ledger_id: e.ledger_id, amount: -e.amount }));
       const no = this.nextNumber('journal', date);
       const text = String(input.narration ?? '').slice(0, 500) || `Cheque ${r.cheque_no || ''} in ${r.number} bounced`.replace('  ', ' ');
@@ -1673,7 +1772,8 @@ export class Books {
             usedHere.set(b.ref, already + Math.abs(amt));
           }
           if (Math.abs(amt) > Math.abs(left)) fail('The bill allocations add up to more than the line amount.');
-          bills.push({ ledgerId: e.ledgerId, ref: b.ref.trim(), kind, amount: amt, due: input.date });
+          // A new bill raised in a journal (a transporter's freight bill) falls due after the party's credit days, like an invoice.
+          bills.push({ ledgerId: e.ledgerId, ref: b.ref.trim(), kind, amount: amt, due: kind === 'new' ? addDays(input.date, this.ledger(e.ledgerId).credit_days || 0) : input.date });
           left -= amt;
         }
         if (left) bills.push({ ledgerId: e.ledgerId, ref: numbering.number, kind: 'onacc', amount: left, due: input.date });
@@ -1758,7 +1858,8 @@ export class Books {
     for (const c of chargeRows) insC.run({ ...c, voucher_id: id });
     const insB = this.db.prepare(`INSERT INTO bills (voucher_id, ledger_id, ref, kind, amount, date, due_date) VALUES (?, ?, ?, ?, ?, ?, ?)`);
     for (const b of bills) insB.run(id, b.ledgerId, b.ref, b.kind, b.amount, input.date, b.due);
-    this.audit('voucher', id, existing ? 'update' : 'create', existing ? { before: existing, after: input } : input);
+    // The total after this change is kept with it: the log must say what this edit did, not what a later one did.
+    this.audit('voucher', id, existing ? 'update' : 'create', existing ? { before: existing, after: input, after_total: header.total } : input);
     return this.voucher(id);
   }
 
@@ -1880,6 +1981,23 @@ export class Books {
   }
 
   // ---------- helpers ----------
+  /** Notes a payment reminder sent to a party (the WhatsApp button), with what was due then. */
+  noteReminder(ledgerId: number, due: number, how = 'whatsapp') {
+    this.ledger(ledgerId);
+    this.db.prepare(`INSERT INTO reminders (ledger_id, at, user_name, due, how) VALUES (?, ?, ?, ?, ?)`)
+      .run(ledgerId, new Date().toISOString(), currentUser.getStore()?.name ?? null, Math.round(Number(due) || 0), how);
+  }
+
+  /** The last reminder of each party (or of one party), newest first. */
+  lastReminders(ledgerId?: number) {
+    return this.db.prepare(`
+      SELECT r.ledger_id, l.name AS party, r.at, r.user_name, r.due, r.how, c.n AS times
+      FROM reminders r JOIN ledgers l ON l.id=r.ledger_id
+      JOIN (SELECT ledger_id, MAX(id) AS last, COUNT(*) AS n FROM reminders GROUP BY ledger_id) c ON c.last=r.id
+      WHERE (? IS NULL OR r.ledger_id=?) ORDER BY r.at DESC`).all(ledgerId ?? null, ledgerId ?? null) as
+      { ledger_id: number; party: string; at: string; user_name: string | null; due: number; how: string; times: number }[];
+  }
+
   audit(entity: string, id: number | null, action: string, data: unknown) {
     this.db.prepare(`INSERT INTO audit (entity, entity_id, action, data, user_name) VALUES (?, ?, ?, ?, ?)`)
       .run(entity, id, action, JSON.stringify(data), currentUser.getStore()?.name ?? null);
@@ -1909,7 +2027,9 @@ export class Books {
         if (r.action === 'update' && d.before && d.after) {
           const bits: string[] = [];
           if (d.before.date !== d.after.date && d.after.date) bits.push(`date ${d.before.date} to ${d.after.date}`);
-          if (typeof d.before.total === 'number') bits.push(`was ₹${(d.before.total / 100).toFixed(2)}${v ? `, now ₹${((this.db.prepare(`SELECT total FROM vouchers WHERE id=?`).get(r.entity_id) as { total: number }).total / 100).toFixed(2)}` : ''}`);
+          // Older log rows have no total of their own: those show the voucher's total as it is now.
+          const after = typeof d.after_total === 'number' ? d.after_total : v ? (this.db.prepare(`SELECT total FROM vouchers WHERE id=?`).get(r.entity_id) as { total: number }).total : null;
+          if (typeof d.before.total === 'number') bits.push(`was ₹${(d.before.total / 100).toFixed(2)}${after !== null ? `, now ₹${(after / 100).toFixed(2)}` : ''}`);
           detail = bits.join('; ');
         } else if (typeof old.total === 'number') detail = `₹${(old.total / 100).toFixed(2)}`;
       } else if (TABLE[r.entity]) {
@@ -1922,4 +2042,8 @@ export class Books {
       return { id: r.id, at: r.at, user_name: r.user_name, entity: r.entity, entity_id: r.entity_id, action: r.action, what, detail, voucher };
     });
   }
+}
+
+function stateMismatch(gstin: string, fromGstin: string, chosen: string): string {
+  return `GSTIN ${gstin} belongs to ${STATES[fromGstin] ?? fromGstin} (${fromGstin}), but the State is set to ${STATES[chosen] ?? chosen} (${chosen}). Correct the State or the GSTIN.`;
 }

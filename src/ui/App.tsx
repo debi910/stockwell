@@ -40,12 +40,19 @@ export function App() {
 /** A new Stockwell Cloud, before its first company: the firm's name and its Owner's login, with the setup key that
  *  was made when Stockwell was put on Cloudflare. Works only once; after that the address opens on the login. */
 function FirstSetup({ onDone }: { onDone: () => void }) {
-  const [f, setF] = useState({ key: '', firm: '', from: '', owner: '', password: '', again: '' });
+  // Opened from the setup wizard: the setup key comes in the part of the link after #, which never leaves the browser.
+  const [fromLink] = useState(() => {
+    const m = /(?:^#|&)setup=([A-Za-z0-9_-]{16,100})/.exec(location.hash);
+    if (m) history.replaceState(null, '', location.pathname + location.search);
+    return m ? m[1] : '';
+  });
+  const [f, setF] = useState({ key: fromLink, firm: '', from: '', owner: '', password: '', again: '' });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
   const submit = async () => {
     setErr('');
+    if (!f.key.trim()) return setErr('Type the setup key.');
     const from = f.from.trim() ? parseDate(f.from.trim()) : undefined;
     if (!f.firm.trim()) return setErr('Type the name of the firm.');
     if (f.from.trim() && !from) return setErr(`"${f.from}" is not a date. Type it like 1-4-26.`);
@@ -55,7 +62,9 @@ function FirstSetup({ onDone }: { onDone: () => void }) {
     setBusy(true);
     try {
       await api.post('/api/setup', { key: f.key.trim(), company: { name: f.firm.trim(), ...(from ? { books_from: from } : {}) }, owner: { name: f.owner.trim(), password: f.password } });
-      toast.success('Stockwell is ready. Log in with the Owner name and password.');
+      // Log the Owner in straight away: they have just typed the name and password.
+      const loggedIn = await api.post('/api/cloud/login', { name: f.owner.trim(), password: f.password }).then(() => true, () => false);
+      if (!loggedIn) toast.success('Stockwell is ready. Log in with the Owner name and password.');
       onDone();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
@@ -65,15 +74,17 @@ function FirstSetup({ onDone }: { onDone: () => void }) {
       <form className="login-card" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <div className="brand-big"><img src="./logo.svg" alt="" />Stockwell</div>
         <p className="login-title">Set up Stockwell for your firm</p>
-        <label>Setup key<input className="f" autoFocus value={f.key} onChange={set('key')} aria-label="Setup key" autoComplete="off" /></label>
-        <label>Name of the firm<input className="f" value={f.firm} onChange={set('firm')} aria-label="Name of the firm" /></label>
+        {fromLink
+          ? <p className="hint">Installed. Now the firm's name and the Owner's login.</p>
+          : <label>Setup key<input className="f" autoFocus value={f.key} onChange={set('key')} aria-label="Setup key" autoComplete="off" /></label>}
+        <label>Name of the firm<input className="f" autoFocus={!!fromLink} value={f.firm} onChange={set('firm')} aria-label="Name of the firm" /></label>
         <label>Books begin from (optional)<input className="f" value={f.from} onChange={set('from')} aria-label="Books begin from" placeholder="1-4-26" /></label>
         <label>Owner's name for logging in<input className="f" value={f.owner} onChange={set('owner')} aria-label="Owner name" autoComplete="username" /></label>
         <label>Owner's password<input className="f" type="password" value={f.password} onChange={set('password')} aria-label="Owner password" autoComplete="new-password" /></label>
         <label>Password again<input className="f" type="password" value={f.again} onChange={set('again')} aria-label="Password again" autoComplete="new-password" /></label>
         <div className="err" role="alert">{err}</div>
         <button className="btn primary" type="submit" disabled={busy}>{busy ? 'Setting up…' : 'Set up'}</button>
-        <p className="hint">The setup key was made when Stockwell was put on Cloudflare. This page shows only once, before the first company exists.</p>
+        {!fromLink && <p className="hint">The setup key was shown by the setup wizard when Stockwell was installed. This page shows only once, before the first company exists.</p>}
       </form>
     </div>
   );

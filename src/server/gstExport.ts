@@ -394,13 +394,19 @@ export function ewayBillJson(books: Books, voucherIds: number[]) {
   return { version: '1.0.0621', billLists };
 }
 
-/** Sales invoices in a date range that need an e-Way Bill (value over the threshold) and do not have one yet. */
+/**
+ * Sales invoices in a date range that need an e-Way Bill and do not have one yet. Rule 138: the consignment value
+ * (taxable value and tax) is compared with the limit, leaving out exempt and nil-rated goods on the same bill
+ * (milk, paneer), which need no e-Way Bill.
+ */
 export function ewayCandidates(books: Books, from: string, to: string, includeDone = false) {
   const t = books.company().ewb_threshold;
   return books.db.prepare(`
-    SELECT v.id, v.number, v.date, v.total, v.vehicle_no, v.distance_km, v.ewb_no, p.name AS party_name
+    SELECT * FROM (SELECT v.id, v.number, v.date, v.total, v.vehicle_no, v.distance_km, v.ewb_no, p.name AS party_name, v.seq,
+      v.total - COALESCE((SELECT SUM(g.taxable) FROM gst_lines g WHERE g.voucher_id=v.id AND g.gst_rate=0), 0) AS ewb_value
     FROM vouchers v JOIN ledgers p ON p.id=v.party_id
-    WHERE v.type='sales' AND v.cancelled=0 AND v.optional=0 AND (? OR COALESCE(v.ewb_no,'')='') AND v.date BETWEEN ? AND ? AND v.total>? ORDER BY v.date, v.seq`).all(includeDone ? 1 : 0, from, to, t);
+    WHERE v.type='sales' AND v.cancelled=0 AND v.optional=0 AND (? OR COALESCE(v.ewb_no,'')='') AND v.date BETWEEN ? AND ?)
+    WHERE ewb_value>? ORDER BY date, seq`).all(includeDone ? 1 : 0, from, to, t);
 }
 
 /** Invoice numbers as suppliers type them vary ("INV/007" vs "inv-7"): compare letters and numbers only. */

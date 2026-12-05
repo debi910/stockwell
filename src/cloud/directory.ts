@@ -277,6 +277,9 @@ export class Directory extends DurableObject<CloudEnv> {
       return { error: 'That code is not right, or it is more than 15 minutes old. Make a new one in Stockwell Cloud (Backup → Link an office PC).' };
     }
     this.setSetting(`link:${code}`, null);
+    // The same Windows PC linked again (named after the computer) replaces its old key instead of adding a row.
+    const name = String(label ?? '').trim().slice(0, 60);
+    if (/ \(Windows app\)$/.test(name)) this.sql.exec(`DELETE FROM copy_keys WHERE customer=? AND label=?`, x.customer, name);
     const made = await this.addCopyKey(x.customer, label, x.by);
     return { key: made.key };
   }

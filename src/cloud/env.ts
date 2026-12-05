@@ -22,6 +22,10 @@ export interface CloudEnv extends BackupSettings {
   AI_MODELS?: string;
   /** Questions a day for each customer (default 150), so one firm cannot use up the account's free allowance. */
   ASK_DAILY_LIMIT?: string;
+  /** Tests only: a stand-in for Cloudflare's API, for the setup wizard (install.ts). */
+  CF_API_BASE?: string;
+  /** Tests only: the new copy's address the wizard may ask "are you up?" (normally https://stockwell.*.workers.dev). */
+  INSTALL_READY_HOST?: string;
 }
 
 /** The single directory object. */

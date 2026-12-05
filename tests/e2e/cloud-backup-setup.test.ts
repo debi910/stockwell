@@ -133,6 +133,12 @@ describe.runIf(onCloud)('Set up backups first', () => {
     expect(first.status).toBe(200);
     expect((await first.json()).key).toMatch(/^swc_[0-9a-f]{48}$/);
     expect((await claim(made.code)).status).toBe(403);
+    // The same Windows PC linked twice keeps one row, with the newest key.
+    const relink = async () => fetch(`${srv.base}/api/copy/link`, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: (await req('/api/copy-link', { body: {}, cookie: owner })).body.code, label: 'SHOP-PC (Windows app)' }) });
+    expect((await relink()).status).toBe(200);
+    expect((await relink()).status).toBe(200);
+    expect((await req('/api/cloud-copy-keys', { cookie: owner })).body.filter((k: any) => k.label === 'SHOP-PC (Windows app)')).toHaveLength(1);
     // A Billing operator cannot make one.
     const op = await cookieFor('Ravi', 'ravi-pass-1');
     expect((await req('/api/copy-link', { body: {}, cookie: op })).status).toBe(403);
@@ -142,7 +148,7 @@ describe.runIf(onCloud)('Set up backups first', () => {
     expect((await claim(waiting)).status).toBe(403);
     // Each linked PC is listed with who linked it, and can be unlinked.
     const keys = (await req('/api/cloud-copy-keys', { cookie: owner })).body as any[];
-    expect(keys.map((k) => k.label)).toEqual(['Office main PC', 'PC 2']);
+    expect(keys.map((k) => k.label)).toEqual(['Office main PC', 'PC 2', 'SHOP-PC (Windows app)']);
   });
 
   it('once done, nobody is asked', async () => {

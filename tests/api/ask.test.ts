@@ -105,6 +105,58 @@ describe('Ask Stockwell', () => {
     expect((await answer('ramesh', [], deps(null, '{"do":"balance","party":"ramesh"}'))).text).toMatch(/cannot see this|Stockwell could not/);
   });
 
+  it('knows the rest of the books: salesman and area, purchases, collections, profit, expenses, cash and bank, GST', async () => {
+    await ctx.call('POST', '/api/salesmen', { name: 'Ravi Kumar', area: 'Saheed Nagar' });
+    await ctx.call('PUT', `/api/ledgers/${m.ramesh.id}`, { salesman: 'Ravi Kumar' });
+    await ctx.call('POST', '/api/vouchers', { type: 'receipt', date: today, accountId: m.bank.id, entries: [{ ledgerId: m.ramesh.id, amount: 300000 }] });
+    const rent = await ctx.call('POST', '/api/ledgers', { name: 'Godown Rent', group_id: m.g('Indirect Expenses') });
+    await ctx.call('POST', '/api/vouchers', { type: 'payment', date: today, accountId: m.bank.id, entries: [{ ledgerId: rent.id, amount: 1500000 }] });
+    // One salesman's sales, typed loosely; by area with what was collected and is still due.
+    const ravi = await answer('ravi sales', [], deps(null, '{"do":"sales","period":"this_year","by":"total","salesman":"ravi"}'));
+    expect(ravi.text).toMatch(/^Sales by Ravi Kumar this year .*: ₹8,064 from 1 bill\./);
+    const areas = await answer('area wise', [], deps(null, '{"do":"sales","period":"this_year","by":"beat"}'));
+    expect(areas.table?.head).toEqual(['Area', 'Sales', 'Bills', 'Collected', 'Due now']);
+    expect(areas.table?.rows[0]).toEqual(['Saheed Nagar', '₹8,064', '1', '₹3,000', '₹5,064']);
+    expect((await answer('x', [], deps(null, '{"do":"sales","period":"this_year","area":"old town"}'))).text).toMatch(/^Sales in Old Town this year .*: ₹473/);
+    // How much billing a party has done.
+    expect((await answer('ramesh billing', [], deps(null, '{"do":"sales","period":"this_year","by":"total","party":"ramesh"}'))).text).toMatch(/^Sales to Ramesh Stores this year .*: ₹8,064/);
+    const buys = await answer('purchases', [], deps(null, '{"do":"purchases","period":"this_year","by":"party"}'));
+    expect(buys.text).toMatch(/^Purchases this year .*: ₹9,464 from 1 bill\./);
+    expect(buys.table?.rows).toEqual([['Parag Milk Foods Ltd', '₹9,464', '1']]);
+    const coll = await answer('collection by salesman', [], deps(null, '{"do":"collections","period":"this_month","by":"salesman"}'));
+    expect(coll.text).toBe('Received this month: ₹3,000.');
+    expect(coll.table?.rows).toEqual([['Ravi Kumar', '₹3,000', '₹5,064']]);
+    const profit = await answer('profit', [], deps(null, '{"do":"profit","period":"this_year"}'));
+    expect(profit.text).toMatch(/net loss of ₹/);
+    expect(profit.text).toMatch(/Gross profit ₹100 \(1.3% of sales of ₹7,650 before GST\), less running expenses of ₹15,000/);
+    const exp = await answer('expenses', [], deps(null, '{"do":"expenses","period":"this_month"}'));
+    expect(exp.table?.rows).toEqual([['Godown Rent', '₹15,000']]);
+    const cash = await answer('bank balance', [], deps(null, '{"do":"cash_bank"}'));
+    expect(cash.table?.rows).toContainEqual(['SBI Current A/c', '₹4,88,000']);
+    const tax = await answer('gst', [], deps(null, '{"do":"gst","period":"this_month"}'));
+    expect(tax.text).toMatch(/^GST for .*: tax on sales ₹864 \(on ₹7,200 of taxable sales\)/);
+    // A Billing operator is not told the profit.
+    await ctx.call('POST', '/api/users', { name: 'Papa', role: 'owner', password: 'secret1' });
+    const owner = (await ctx.call('POST', '/api/login', { name: 'Papa', password: 'secret1' })).token as string;
+    await ctx.app.inject({ method: 'POST', url: '/api/users', headers: { 'x-stockwell-token': owner }, payload: { name: 'Sonu', role: 'operator', password: 'bill123' } });
+    const op = (await ctx.call('POST', '/api/login', { name: 'Sonu', password: 'bill123' })).token as string;
+    expect((await answer('profit', [], deps(op, '{"do":"profit","period":"this_year"}', 'operator'))).text).toMatch(/cannot see this/);
+    expect((await answer('cash', [], deps(op, '{"do":"cash_bank"}', 'operator'))).text).toMatch(/cannot see this/);
+  });
+
+  it('says when a party was last sent a payment reminder, and which late parties were not reminded', async () => {
+    expect((await answer('last reminder kalpana', [], deps(null, '{"do":"reminder","party":"kalpana"}'))).text).toBe('No payment reminder has been sent to Kalpana Kirana from Stockwell yet.');
+    const none = await answer('reminders', [], deps(null, '{"do":"reminder","party":""}'));
+    expect(none.text).toMatch(/^1 late party had no reminder in the last 7 days \(₹473 overdue\)\./);
+    // The WhatsApp button notes each reminder with what was due then.
+    await ctx.call('POST', `/api/reports/reminder/${m.kalpana.id}/sent`, {});
+    const one = await answer('last reminder kalpana', [], deps(null, '{"do":"reminder","party":"kalpana"}'));
+    expect(one.text).toMatch(/^Kalpana Kirana was last reminded on WhatsApp today \(.*\), when ₹473 was due\. 1 reminder sent in all\.$/);
+    const all = await answer('reminders', [], deps(null, '{"do":"reminder","party":""}'));
+    expect(all.text).toMatch(/^Every late party was reminded in the last 7 days\. Latest reminders:/);
+    expect(all.table?.rows[0][0]).toBe('Kalpana Kirana');
+  });
+
   it('copes with an AI that does not answer in JSON', async () => {
     expect((await answer('hello', [], deps(null, 'Hello! How can I help?'))).text).toBe('Hello! How can I help?');
     expect((await answer('how to make receipt', [], deps(null, '{"broken'))).text).toMatch(/Receipt/);

@@ -405,7 +405,7 @@ export function importTallyMasters(books: Books, m: TallyMasters) {
       }
       named('Ledger', name, () => books.createLedger({
         name, group_id: group.id, opening: l.opening,
-        gstin: isValidGstin(l.gstin) ? l.gstin : '', state_code: stateCode(l.state), address: l.address,
+        gstin: isValidGstin(l.gstin) ? l.gstin : '', state_code: isValidGstin(l.gstin) ? '' : stateCode(l.state), address: l.address,
         pincode: l.pincode, phone: l.phone, credit_days: l.creditDays,
       }));
       result.ledgers++;

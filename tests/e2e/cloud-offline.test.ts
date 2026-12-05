@@ -47,6 +47,8 @@ describe.runIf(onCloud)('Windows app without internet', () => {
     // A Billing operator cannot link a PC.
     await expect(pc.cloudCopy!.linkWithLogin({ url: srv.base, name: 'Ravi', password: 'ravi-pass-1' })).rejects.toThrow(/Ravi cannot link an office PC/);
     await expect(pc.cloudCopy!.linkWithLogin({ url: srv.base, name: CLOUD_OWNER.name, password: 'wrong-pass' })).rejects.toThrow(/Wrong user name or password/);
+    // An address copied from the browser with a page after it still reaches Stockwell Cloud.
+    await expect(pc.cloudCopy!.linkWithLogin({ url: srv.base + '/#/gateway', name: CLOUD_OWNER.name, password: 'wrong-pass' })).rejects.toThrow(/Wrong user name or password/);
     const v = await pc.cloudCopy!.linkWithLogin({ url: srv.base, name: CLOUD_OWNER.name, password: CLOUD_OWNER.password, label: 'Office PC' });
     expect(v).toMatchObject({ hasKey: true, last: { ok: true } });
     expect((await srv.call('/api/cloud-copy-keys', undefined, 'GET'))[0]).toMatchObject({ label: 'Office PC', made_by: CLOUD_OWNER.name });

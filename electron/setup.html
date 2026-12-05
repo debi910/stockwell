@@ -43,7 +43,7 @@
       <button class="choice" id="other"><b>Connect to the main PC</b><span>For the second PC. Needs the main PC's address, shown at the bottom of Stockwell on the main PC.</span></button>
     </div>
     <div id="cloudform">
-      <div class="row"><label for="curl">Web address</label><input id="curl" placeholder="https://stockwell.yourfirm.workers.dev" /></div>
+      <div class="row"><label for="curl">Web address</label><input id="curl" placeholder="The address you open Stockwell at in the browser" /></div>
       <div id="bylogin">
         <div class="row"><label for="cname">Owner's name</label><input id="cname" autocomplete="username" /></div>
         <div class="row"><label for="cpass">Password</label><input id="cpass" type="password" autocomplete="current-password" /></div>
@@ -91,7 +91,7 @@
     document.getElementById('bylogin').style.display = byCode ? 'none' : 'block';
     document.getElementById('bycode').style.display = byCode ? 'block' : 'none';
     document.getElementById('swap').textContent = byCode ? 'Use the Owner\'s name and password instead' : 'I have an 8-digit code instead';
-    cstatus.textContent = byCode ? 'In Stockwell Cloud (in the browser), the Owner opens Backup and presses "Link an office PC" to see the code.' : '';
+    cstatus.textContent = byCode ? 'In Stockwell Cloud (in the browser), the Owner opens Backup and presses "Link an office PC" to see the code. It works once, for 15 minutes.' : '';
   };
   const linkCloud = async () => {
     const o = { url: curl.value.trim() };

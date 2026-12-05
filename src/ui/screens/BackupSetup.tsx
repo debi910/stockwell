@@ -65,7 +65,7 @@ export function BackupSetup({ active }: { active: boolean }) {
               <button className="btn primary" disabled={!!busy} onClick={connectDrive}>{busy === 'drive' ? 'Opening Google…' : 'Connect Google Drive'}</button>
             </>
           ) : (
-            <p className="tag warn" style={{ display: 'block', padding: 8 }}>Waiting for Google's sign-in keys to be added to this Stockwell (a one-time step by whoever set it up). Until then, step 2 keeps the books safe.</p>
+            <p className="hint">Optional, and not switched on for this Stockwell yet. Skip it: the office PC's copy in step 2 keeps the books safe.</p>
           )}
         </div>
       </section>
@@ -115,10 +115,11 @@ export function LinkOfficePc({ onCheck, primary = true }: { onCheck: () => void;
   }, [code, onCheck]);
   if (!code) return <button className={`btn ${primary ? 'primary' : ''}`} onClick={make}>Link an office PC</button>;
   return (
-    <div className="panel link-code" role="status">
+    <div className="panel link-code" role="status" ref={(el) => el?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })}>
       <ol className="steps">
-        <li>On the office PC, open Stockwell → <b>Backup</b> → <b>Copy from Stockwell Cloud</b>.</li>
-        <li>Type this web address and the code, then press <b>Link</b>.</li>
+        <li>On the office PC, install the Stockwell Windows app (Stockwell-Setup.exe) and open it.</li>
+        <li>Choose <b>Use Stockwell Cloud</b> → <b>I have an 8-digit code instead</b>. Type this web address and the code, then press <b>Link this PC</b>.</li>
+        <li className="hint">Stockwell already on that PC? Open <b>Backup</b> → <b>Copy from Stockwell Cloud</b> and press <b>Link</b>.</li>
       </ol>
       <div className="link-pair">
         <div><div className="hint">Web address</div><div className="link-addr" aria-label="Web address">{location.origin}</div></div>

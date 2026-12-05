@@ -272,6 +272,11 @@ function migrate(db: DB) {
       item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, level TEXT NOT NULL COLLATE NOCASE, rate INTEGER NOT NULL,
       PRIMARY KEY (item_id, level));
     CREATE INDEX IF NOT EXISTS vouchers_against ON vouchers(against_id);
+    -- Payment reminders sent from Stockwell (the WhatsApp button), so "when was this party last reminded?" has an answer.
+    CREATE TABLE IF NOT EXISTS reminders (
+      id INTEGER PRIMARY KEY, ledger_id INTEGER NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE, at TEXT NOT NULL,
+      user_name TEXT, due INTEGER NOT NULL DEFAULT 0, how TEXT NOT NULL DEFAULT 'whatsapp');
+    CREATE INDEX IF NOT EXISTS reminders_ledger ON reminders(ledger_id, at);
     DROP VIEW IF EXISTS gst_lines;
     CREATE VIEW gst_lines AS
       SELECT iv.voucher_id, iv.line_no, iv.item_id, COALESCE(iv.hsn, i.hsn) AS hsn, i.name AS item_name, COALESCE(iv.uqc, u.uqc) AS uqc, iv.qty, iv.free_qty, iv.gst_rate,
@@ -292,6 +297,8 @@ function migrate(db: DB) {
   add('company', 'backup_error', "TEXT NOT NULL DEFAULT ''");
   // ---- v0.5: the cloud ----
   add('company', 'bill_paper', "TEXT NOT NULL DEFAULT 'a4'"); // a4, 80mm or 58mm (thermal roll)
+  // Books locked up to this date (GST returns filed): no voucher on or before it is made, changed or removed.
+  add('company', 'lock_upto', "TEXT NOT NULL DEFAULT ''");
   // Two-step login: the phone app's secret (empty = off), one waiting to be confirmed, the last code's time step
   // (so a code works once), and the one-use recovery codes (hashes, as JSON).
   add('users', 'totp_secret', "TEXT NOT NULL DEFAULT ''");

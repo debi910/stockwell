@@ -8,6 +8,7 @@ import { MAIN_CUSTOMER, type Customer } from './directory';
 import { cookieName } from '../server/http/router';
 import type { CompanyInfo } from './company';
 import { driveAvailable, driveFinishSignIn } from './drive';
+import { handleInstall, InstallError } from './install';
 
 export { CompanyBooks } from './company';
 export { Directory } from './directory';
@@ -26,7 +27,7 @@ const sameSecret = (a: string, b: string) => {
 
 /** The very first company and its Owner. Needs the setup key, and works only while no company exists. */
 async function setup(req: Request, env: CloudEnv): Promise<Response> {
-  if (!env.SETUP_KEY || env.SETUP_KEY.length < 16) return json(403, { error: 'Setup is switched off on this server.' });
+  if (!env.SETUP_KEY || env.SETUP_KEY.length < 16) return json(403, { error: 'This Stockwell has no setup key yet, so it cannot be set up from here. Whoever put it on Cloudflare adds the setup key (SETUP_KEY, at least 16 letters) and then opens this page again.' });
   let b: { key?: unknown; company?: { name?: unknown; books_from?: unknown }; owner?: { name?: unknown; password?: unknown } };
   try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood. Please try again.' }); }
   if (typeof b.key !== 'string' || !sameSecret(b.key, env.SETUP_KEY)) return json(403, { error: 'Wrong setup key.' });
@@ -264,13 +265,38 @@ async function nightly(env: CloudEnv) {
   }
 }
 
+/** The setup wizard's steps (install.ts): a new firm's own Stockwell Cloud, put on its own Cloudflare account. */
+async function install(request: Request, url: URL, env: CloudEnv): Promise<Response> {
+  const origin = request.headers.get('origin');
+  if (origin && origin !== url.origin) return json(403, { error: 'This request did not come from Stockwell\'s own page.' });
+  let body: Record<string, unknown>;
+  try { body = await request.json() as Record<string, unknown>; } catch { return json(400, { error: 'The request was not understood. Please try again.' }); }
+  if (!body || typeof body !== 'object') return json(400, { error: 'The request was not understood. Please try again.' });
+  const ctx = {
+    readFile: (p: string) => env.ASSETS.fetch(new Request(new URL(p, url.origin))),
+    fetch: (u: string, init?: RequestInit) => fetch(u, init),
+    apiBase: env.CF_API_BASE,
+  };
+  const readyHost = env.INSTALL_READY_HOST ? new RegExp(`^${env.INSTALL_READY_HOST.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) : undefined;
+  try {
+    return json(200, await handleInstall(url.pathname.slice('/api/install/'.length), body, ctx, readyHost));
+  } catch (e) {
+    if (e instanceof InstallError) return json(e.status, { error: e.message });
+    console.error('install', e);
+    return json(500, { error: 'Something went wrong while installing. Try again; nothing is half-done that cannot be redone.' });
+  }
+}
+
 export default {
   async scheduled(_event: ScheduledController, env: CloudEnv, ctx: ExecutionContext) {
     ctx.waitUntil(nightly(env));
   },
   async fetch(request: Request, env: CloudEnv): Promise<Response> {
     const url = new URL(request.url);
+    // The install package is read only by the setup wizard below, never handed out.
+    if (url.pathname.startsWith('/_install/')) return json(404, { error: 'Not found.' });
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    if (url.pathname.startsWith('/api/install/') && request.method === 'POST') return install(request, url, env);
     try {
       if (url.pathname === '/api/setup' && request.method === 'POST') return await setup(request, env);
       // The screens ask this first: an answer means "this is Stockwell Cloud", so they show the login straight away.
