@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, desktop, downloadFile, openExternal, saveTextFile, setToken, getToken, getCompany } from '../api';
 import { Row, Select, Text } from '../components/Field';
 import { confirmBox, promptBox } from '../components/Dialog';
+import { LinkOfficePc } from './BackupSetup';
 import { isRealOwner, ROLE_LABEL, useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle } from '../nav';
 import { formatINR, rupeesText, shortDate, paiseOf } from '../format';
 
@@ -644,13 +645,13 @@ function PcCopyKeys() {
     try { const r = await api.post('/api/cloud-copy-keys', { label }); setShown(r.key); load(); } catch (e: any) { nav.toast(e.message, true); }
   };
   const remove = async (k: any) => {
-    if (!(await confirmBox(`Remove the key "${k.label}"? That PC stops getting copies until it is given a new key.`, { yes: 'Remove', danger: true }))) return;
-    try { await api.del(`/api/cloud-copy-keys/${k.id}`); load(); nav.toast('Key removed'); } catch (e: any) { nav.toast(e.message, true); }
+    if (!(await confirmBox(`Unlink "${k.label}"? That PC stops getting copies until it is linked again.`, { yes: 'Remove', danger: true }))) return;
+    try { await api.del(`/api/cloud-copy-keys/${k.id}`); load(); nav.toast('PC unlinked'); } catch (e: any) { nav.toast(e.message, true); }
   };
   return (
     <div style={{ marginTop: 18 }} data-pc-copy>
-      <div className="section-title" style={{ gridColumn: 'auto' }}>Copies on office PCs</div>
-      <p className="hint">Stockwell on the office PC can keep a copy of every company, fetched every hour, so the books are there even without the internet. Make a key here and type it in the office PC's Stockwell: Backup → Copy from Stockwell Cloud. A key can only read copies, and can be removed at any time.</p>
+      <div className="section-title" style={{ gridColumn: 'auto' }}>Office PCs (a copy every hour)</div>
+      <p className="hint">Stockwell on the office PC can keep a copy of every company, fetched every hour, so the books are there even without the internet. Press <b>Link an office PC</b> and type the code it shows in the office PC's Stockwell. Each linked PC can only read copies, and can be removed here at any time.</p>
       {shown && (
         <div className="panel" style={{ padding: 10, marginBottom: 8 }} role="status">
           <b>The new key, shown only now:</b> <code aria-label="PC copy key" style={{ userSelect: 'all', wordBreak: 'break-all' }}>{shown}</code>{' '}
@@ -660,14 +661,17 @@ function PcCopyKeys() {
       )}
       {keys.length > 0 && (
         <table className="r" aria-label="PC copy keys" style={{ marginBottom: 8 }}>
-          <thead><tr><th>For</th><th>Made</th><th>Last copy</th><th /></tr></thead>
+          <thead><tr><th>PC</th><th>Linked</th><th>Last copy</th><th /></tr></thead>
           <tbody>{keys.map((k) => (
-            <tr key={k.id}><td>{k.label}</td><td>{shortDate(k.created_at.slice(0, 10))}</td><td>{k.last_used ? new Date(k.last_used).toLocaleString('en-IN') : <span className="subtle">Not yet</span>}</td>
-              <td className="num"><button className="btn small" onClick={() => remove(k)}>Remove</button></td></tr>
+            <tr key={k.id}><td>{k.label}</td><td>{shortDate(k.created_at.slice(0, 10))}{k.made_by ? <span className="subtle"> by {k.made_by}</span> : null}</td><td>{k.last_used ? new Date(k.last_used).toLocaleString('en-IN') : <span className="subtle">Not yet</span>}</td>
+              <td className="num"><button className="btn small" onClick={() => remove(k)}>Unlink</button></td></tr>
           ))}</tbody>
         </table>
       )}
-      <button className="btn" onClick={make}>Make a key for an office PC</button>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <LinkOfficePc onCheck={load} />
+        <button className="btn small linkish" onClick={make}>Make a key instead</button>
+      </div>
     </div>
   );
 }
@@ -678,11 +682,21 @@ function CopyFromCloud() {
   const [v, setV] = useState<any>(null);
   const [f, setF] = useState({ url: '', key: '', dir: '', on: true });
   const [busy, setBusy] = useState(false);
+  const [code, setCode] = useState('');
+  const [useKey, setUseKey] = useState(false);
   const load = useCallback(() => api.get('/api/cloud-copy').then((x) => { setV(x); setF({ url: x.url, key: '', dir: x.dir, on: x.on || !x.url }); }).catch(() => setV(null)), []);
   useEffect(() => { load(); }, [load]);
   if (!v) return null; // a second PC: the copy is kept by the main PC
   const save = async () => {
     try { await api.put('/api/cloud-copy', f); nav.toast(f.on ? 'Saved. The first copy comes within a minute, then every hour.' : 'Saved. Copies are off.'); load(); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  const link = async () => {
+    setBusy(true);
+    try {
+      const r = await api.slow('/api/cloud-copy/link', { url: f.url, code }, 15);
+      setCode('');
+      nav.toast(r.last?.ok ? 'Linked. The first copy is here; it comes every hour now.' : 'Linked. Copies come every hour.');
+    } catch (e: any) { nav.toast(e.message, true); } finally { setBusy(false); load(); }
   };
   const now = async () => {
     setBusy(true);
@@ -695,11 +709,24 @@ function CopyFromCloud() {
   return (
     <div data-copy-from-cloud>
       <div className="section-title" style={{ gridColumn: 'auto', marginTop: 16 }}>Copy from Stockwell Cloud</div>
-      <p className="hint">If the books are kept in Stockwell Cloud, this PC can fetch a copy of every company each hour and keep the last 48, plus one a day for 60 days. If the internet is down, open one with Select Company → Bring in a Stockwell backup.</p>
+      <p className="hint">In Stockwell Cloud open Backup → <b>Link an office PC</b>; type its web address and the 8-digit code it shows here, then press Link. This PC then fetches a copy of every company each hour and keeps the last 48, plus one a day for 60 days. If the internet is down, open one with Select Company → Bring in a Stockwell backup.</p>
       <div className="form" data-form style={{ margin: 0 }}>
         <Row label="Copy every hour"><Select name="Copy every hour" value={f.on ? 'yes' : 'no'} onChange={(x) => setF({ ...f, on: x === 'yes' })} options={[{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]} /></Row>
         <Row label="Cloud address"><Text name="Cloud address" value={f.url} onChange={(x) => setF({ ...f, url: x })} /></Row>
-        <Row label="PC copy key"><input className="f" type="password" aria-label="PC copy key" value={f.key} placeholder={v.hasKey ? 'Saved (type a new one to change it)' : 'swc_…'} autoComplete="off" onChange={(e) => setF({ ...f, key: e.target.value })} /></Row>
+        {v.hasKey && !useKey ? (
+          <Row label="Linked"><span className="tag good">Yes</span> <button className="btn small" onClick={() => setV({ ...v, hasKey: false })}>Link again with a new code</button></Row>
+        ) : !useKey ? (
+          <Row label="Link code">
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input className="f" aria-label="Link code" inputMode="numeric" placeholder="8 digits from Stockwell Cloud" value={code} style={{ width: 200, letterSpacing: '.15em' }}
+                onChange={(e) => setCode(e.target.value.replace(/[^\d ]/g, '').slice(0, 9))} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); link(); } }} />
+              <button className="btn primary" disabled={busy || code.replace(/\D/g, '').length !== 8 || !f.url.trim()} onClick={link}>{busy ? 'Linking…' : 'Link'}</button>
+              <button className="btn small linkish" onClick={() => setUseKey(true)}>Use a key instead</button>
+            </div>
+          </Row>
+        ) : (
+          <Row label="PC copy key"><input className="f" type="password" aria-label="PC copy key" value={f.key} placeholder={v.hasKey ? 'Saved (type a new one to change it)' : 'swc_…'} autoComplete="off" onChange={(e) => setF({ ...f, key: e.target.value })} /></Row>
+        )}
         <Row label="Folder"><span>{f.dir || v.folder}</span>{desktop && <> <button className="btn small" onClick={async () => { const d = await desktop?.chooseFolder(); if (d) setF({ ...f, dir: d }); }}>Choose…</button></>}</Row>
         <div className="actions" style={{ justifyContent: 'flex-start' }}>
           <button className="btn primary" onClick={save}>Save</button>

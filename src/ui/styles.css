@@ -265,3 +265,8 @@ ol.codes { columns: 2; max-width: 360px; font-size: 15px; letter-spacing: .04em;
 .setup-key { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; align-self: stretch; }
 .setup-key code { user-select: all; word-break: break-all; font-size: 13px; background: var(--navy-soft); padding: 6px 8px; border-radius: 6px; }
 .setup-foot { display: flex; align-items: center; gap: 8px; }
+.link-code { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; align-self: stretch; }
+.link-code .steps { margin: 0; }
+.link-pair { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-end; }
+.link-addr { font-size: 15px; font-weight: 600; color: var(--navy); user-select: all; }
+.link-digits { font-size: 28px; font-weight: 700; letter-spacing: .12em; font-variant-numeric: tabular-nums; color: var(--navy); background: var(--navy-soft); padding: 4px 12px; border-radius: 8px; user-select: all; }

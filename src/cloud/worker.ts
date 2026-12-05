@@ -147,6 +147,15 @@ async function pcCopy(req: Request, url: URL, env: CloudEnv): Promise<Response> 
   return new Response(bytes as BodyInit, { status: 200, headers: h });
 }
 
+/** The office PC brings the short code shown in Stockwell Cloud, and gets its own copy key for the hourly copy. */
+async function copyLink(req: Request, env: CloudEnv): Promise<Response> {
+  let b: { code?: unknown; label?: unknown };
+  try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood. Please try again.' }); }
+  const label = typeof b.label === 'string' && b.label.trim() ? b.label.trim().slice(0, 60) : 'Office PC';
+  const got = await directoryOf(env).claimLinkCode(typeof b.code === 'string' ? b.code : String(b.code ?? ''), label);
+  return 'key' in got ? json(200, { key: got.key }) : json(403, { error: got.error });
+}
+
 async function companyList(req: Request, env: CloudEnv, asked: string | null): Promise<Response> {
   const dir = directoryOf(env);
   const customer = (asked && COMPANY_ID.test(asked) ? await dir.customerOf(asked) : null) ?? MAIN_CUSTOMER;
@@ -260,6 +269,7 @@ export default {
         const origin = request.headers.get('origin');
         if (origin && origin !== url.origin) return json(403, { error: 'This request did not come from Stockwell\'s own page.' });
       }
+      if (url.pathname === '/api/copy/link' && request.method === 'POST') return await copyLink(request, env);
       if (url.pathname === '/api/cloud/login' && request.method === 'POST') return await cloudLogin(request, env);
       if (url.pathname === '/api/cloud/logout' && request.method === 'POST') return await cloudLogout(request, env);
       // A customer's bill link names its company in the path.

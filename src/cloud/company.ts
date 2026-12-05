@@ -552,6 +552,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     const customerOf = async (id: string) => (this.customer ??= await directoryOf(env).customerOf(id)) ?? (() => { throw new BooksError('This company is not in the directory.'); })();
     // A Manager makes and removes them only while the Owner has handed the backup setup to the Managers.
     const keysAllowed = async (req: { site: { id: string }; user?: { role: string } | null }) => {
+      if (req.user?.role === 'operator') { const e = new BooksError('Only an Owner or Manager can link an office PC.'); e.status = 403; throw e; }
       if (req.user?.role !== 'manager') return;
       if ((await directoryOf(env).backupSetup(await customerOf(req.site.id))).handed !== 'manager') {
         const e = new BooksError('Only an Owner can make or remove copy keys, unless the Owner hands the backup setup to the Managers.');
@@ -565,6 +566,11 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       try { return await directoryOf(env).addCopyKey(await customerOf(req.site.id), String((req.body as { label?: unknown } | null)?.label ?? ''), req.user?.name ?? ''); } catch (e) { throw new BooksError((e as Error).message); }
     });
     r.delete('/api/cloud-copy-keys/:id', async (req) => { await keysAllowed(req); await directoryOf(env).removeCopyKey(await customerOf(req.site.id), Number(req.params.id)); return { ok: true }; });
+    // Linking an office PC: a short code to type there, instead of a key to copy.
+    r.post('/api/copy-link', async (req) => {
+      await keysAllowed(req);
+      return directoryOf(env).newLinkCode(await customerOf(req.site.id), req.user?.name ?? '');
+    });
     // The backup setup asked for on opening: Google Drive and the office PC's copy, until both are done.
     r.get('/api/backup/setup', async (req) => {
       const dir = directoryOf(env);

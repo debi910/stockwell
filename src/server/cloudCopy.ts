@@ -92,6 +92,27 @@ export class CloudCopy {
     return this.view();
   }
 
+  /**
+   * Links this PC with the short code shown in Stockwell Cloud (Backup → Link an office PC): the cloud gives this PC
+   * its own copy key, kept here and never shown, and the hourly copy starts at once.
+   */
+  async link(input: { url?: unknown; code?: unknown; label?: unknown }) {
+    const url = checkCopySettings({ on: true, url: String(input.url ?? ''), key: `swc_${'0'.repeat(48)}` }).url;
+    const code = String(input.code ?? '').replace(/\D/g, '');
+    if (code.length !== 8) fail('Type the 8-digit code shown in Stockwell Cloud.');
+    let r: Response;
+    try {
+      r = await this.fetchImpl(`${url}/api/copy/link`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, label: String(input.label ?? '').trim() || 'Office PC' }), signal: AbortSignal.timeout(30_000) });
+    } catch (e) { return fail(`Cannot reach Stockwell Cloud at ${url} (${(e as Error).message}). Check the address and the internet on this PC.`); }
+    let data: { key?: string; error?: string } = {};
+    try { data = await r.json(); } catch { /* not JSON */ }
+    if (!r.ok || !data.key) fail(data.error ?? `Stockwell Cloud answered ${r.status}. Check the address.`);
+    const before = this.state();
+    this.save({ ...before, ...checkCopySettings({ on: true, url, key: data.key, dir: before.dir }) });
+    this.schedule();
+    return this.run().then(() => this.view(), () => this.view());
+  }
+
   /** Starts the hourly timer (and a first copy a minute after the app opens). */
   schedule(everyMs = 60 * 60_000) {
     if (this.timer) clearInterval(this.timer);

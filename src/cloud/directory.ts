@@ -226,6 +226,45 @@ export class Directory extends DurableObject<CloudEnv> {
     this.sql.exec(`DELETE FROM copy_keys WHERE customer=? AND id=?`, customer, id);
   }
 
+  // ----- linking an office PC with a short code (instead of copying a key by hand) -----
+
+  /** A one-use code, good for 15 minutes, that an office PC trades for its own copy key. */
+  newLinkCode(customer: string, by: string): { code: string; until: string } {
+    const now = Date.now();
+    this.sql.exec(`DELETE FROM settings WHERE key LIKE 'link:%' AND CAST(json_extract(value, '$.until') AS INTEGER) < ?`, now);
+    let code = '';
+    do {
+      const b = new Uint32Array(2);
+      crypto.getRandomValues(b);
+      code = String(b[0] % 100_000_000).padStart(8, '0');
+    } while (this.setting(`link:${code}`));
+    const until = now + 15 * 60_000;
+    this.setSetting(`link:${code}`, JSON.stringify({ customer, by, until }));
+    return { code, until: new Date(until).toISOString() };
+  }
+
+  /**
+   * The office PC brings the code: a right one gives that PC its copy key (once). Wrong codes are counted for the
+   * whole service: after 20 in 15 minutes every waiting code is cancelled, so guessing one is hopeless.
+   */
+  async claimLinkCode(raw: string, label: string): Promise<{ key: string } | { error: string }> {
+    const code = String(raw ?? '').replace(/\D/g, '');
+    const now = Date.now();
+    const fails = JSON.parse(this.setting('link_fails') ?? '{"n":0,"since":0}') as { n: number; since: number };
+    if (now - fails.since > 15 * 60_000) { fails.n = 0; fails.since = now; }
+    const v = code.length === 8 ? this.setting(`link:${code}`) : null;
+    const x = v ? (JSON.parse(v) as { customer: string; by: string; until: number }) : null;
+    if (!x || x.until < now) {
+      fails.n++;
+      this.setSetting('link_fails', JSON.stringify(fails));
+      if (fails.n >= 20) this.sql.exec(`DELETE FROM settings WHERE key LIKE 'link:%'`);
+      return { error: 'That code is not right, or it is more than 15 minutes old. Make a new one in Stockwell Cloud (Backup → Link an office PC).' };
+    }
+    this.setSetting(`link:${code}`, null);
+    const made = await this.addCopyKey(x.customer, label, x.by);
+    return { key: made.key };
+  }
+
   /** The customer a PC copy key belongs to (and notes its use), or null. A paused customer gets nothing. */
   async copyKeyCustomer(key: string): Promise<string | null> {
     if (typeof key !== 'string' || !/^swc_[0-9a-f]{48}$/.test(key)) return null;

@@ -7,7 +7,7 @@ import { todayISO } from '../format';
 
 /** Puts the question off on this computer until tomorrow. */
 const putOff = () => { try { localStorage.setItem('stockwell-backup-setup-later', todayISO()); } catch { /* storage blocked */ } };
-import { confirmBox, promptBox } from '../components/Dialog';
+import { confirmBox } from '../components/Dialog';
 import { isRealOwner, useNav, useTitle } from '../nav';
 
 interface SetupState {
@@ -22,7 +22,6 @@ export function BackupSetup({ active }: { active: boolean }) {
   const owner = isRealOwner(nav);
   const [st, setSt] = useState<SetupState | null>(null);
   const [err, setErr] = useState('');
-  const [key, setKey] = useState<string | null>(null);
   const [busy, setBusy] = useState('');
   const load = useCallback(() => api.get<SetupState>('/api/backup/setup').then((x) => { setSt(x); setErr(''); }).catch((e) => setErr(e.message)), []);
   useEffect(() => { if (active) load(); }, [active, load]);
@@ -31,13 +30,8 @@ export function BackupSetup({ active }: { active: boolean }) {
     setBusy('drive');
     try { const r = await api.post('/api/drive/start'); window.location.href = r.url; } catch (e: any) { nav.toast(e.message, true); setBusy(''); }
   };
-  const makeKey = async () => {
-    const label = await promptBox('Which PC is this key for?', { value: 'Office main PC' });
-    if (label === null) return;
-    try { const r = await api.post('/api/cloud-copy-keys', { label }); setKey(r.key); load(); } catch (e: any) { nav.toast(e.message, true); }
-  };
   const hand = async (to: 'manager' | null) => {
-    if (to && !(await confirmBox('Hand the backup setup to the Managers? They are asked to do it when they log in, and may make the office PC\'s copy key. You can take it back here at any time.', { yes: 'Hand it over' }))) return;
+    if (to && !(await confirmBox('Hand the backup setup to the Managers? They are asked to do it when they log in, and may link the office PC. You can take it back here at any time.', { yes: 'Hand it over' }))) return;
     try {
       await api.post('/api/backup/setup', { hand: to });
       nav.toast(to ? 'Handed to the Managers. They are asked when they log in.' : 'You are doing the backup setup again.');
@@ -83,26 +77,10 @@ export function BackupSetup({ active }: { active: boolean }) {
           {st.pc.copied ? (
             <p><b>{st.pc.label}</b> has a copy, last fetched {new Date(st.pc.last).toLocaleString('en-IN')}.</p>
           ) : !st.can_keys ? (
-            <p className="hint">The Owner makes the office PC's key, or hands this setup to the Managers.</p>
+            <p className="hint">The Owner links the office PC, or hands this setup to the Managers.</p>
           ) : (
             <>
-              <ol className="steps">
-                <li>Install Stockwell on the office PC (the same installer as before).</li>
-                <li>Make a key here, then in the office PC's Stockwell open <b>Backup → Copy from Stockwell Cloud</b>.</li>
-                <li>Type this web address and paste the key there, then press <b>Copy now</b>.</li>
-              </ol>
-              {key ? (
-                <div className="panel setup-key" role="status">
-                  <div className="hint">The key, shown only now:</div>
-                  <code aria-label="PC copy key">{key}</code>
-                  <div className="hint">Web address: <code>{location.origin}</code></div>
-                  <button className="btn small" onClick={() => navigator.clipboard?.writeText(key).then(() => nav.toast('Key copied'))}>Copy the key</button>{' '}
-                  <button className="btn small" onClick={load}>The PC has copied: check again</button>
-                </div>
-              ) : (
-                <button className={`btn ${st.drive.connected || !st.drive.available ? 'primary' : ''}`} onClick={makeKey}>{st.pc.keys ? 'Make another key' : 'Make the office PC\'s key'}</button>
-              )}
-              {st.pc.keys > 0 && !key && <p className="hint">A key is made; waiting for the office PC's first copy. <button className="btn small" onClick={load}>Check again</button></p>}
+              <LinkOfficePc onCheck={load} primary={st.drive.connected || !st.drive.available} />
             </>
           )}
         </div>
@@ -115,6 +93,38 @@ export function BackupSetup({ active }: { active: boolean }) {
         <span style={{ flex: 1 }} />
         <button className="btn" onClick={() => { if (!st.done) putOff(); nav.pop(); }}>{st.done ? 'Done' : 'Remind me tomorrow'}</button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Linking an office PC: an 8-digit code, good for 15 minutes and for one PC, to type in the office PC's Stockwell with
+ * this web address. The PC gets its own copy key by itself; nobody copies a key. Checks every few seconds for the PC.
+ */
+export function LinkOfficePc({ onCheck, primary = true }: { onCheck: () => void; primary?: boolean }) {
+  const nav = useNav();
+  const [code, setCode] = useState<{ code: string; until: string } | null>(null);
+  const make = async () => {
+    try { setCode(await api.post('/api/copy-link')); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  useEffect(() => {
+    if (!code) return;
+    const t = setInterval(onCheck, 4000);
+    const end = setTimeout(() => setCode(null), Date.parse(code.until) - Date.now());
+    return () => { clearInterval(t); clearTimeout(end); };
+  }, [code, onCheck]);
+  if (!code) return <button className={`btn ${primary ? 'primary' : ''}`} onClick={make}>Link an office PC</button>;
+  return (
+    <div className="panel link-code" role="status">
+      <ol className="steps">
+        <li>On the office PC, open Stockwell → <b>Backup</b> → <b>Copy from Stockwell Cloud</b>.</li>
+        <li>Type this web address and the code, then press <b>Link</b>.</li>
+      </ol>
+      <div className="link-pair">
+        <div><div className="hint">Web address</div><div className="link-addr" aria-label="Web address">{location.origin}</div></div>
+        <div><div className="hint">Code</div><div className="link-digits" aria-label="Link code">{code.code.slice(0, 4)} {code.code.slice(4)}</div></div>
+      </div>
+      <div className="hint">Good for 15 minutes and one PC. Waiting for the office PC… this ticks by itself.</div>
     </div>
   );
 }

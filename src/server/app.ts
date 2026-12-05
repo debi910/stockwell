@@ -212,6 +212,10 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
     return needCopy().set({ on: b.on !== false, url: String(b.url ?? ''), key: typeof b.key === 'string' ? b.key : '', keepKey: true, dir: typeof b.dir === 'string' ? b.dir : '' });
   });
   r.post('/api/cloud-copy/now', async () => needCopy().run());
+  r.post('/api/cloud-copy/link', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    return needCopy().link({ url: b.url, code: b.code, label: b.label ?? os.hostname() });
+  });
   if (cloudCopy && opts.cloudCopyTimer) cloudCopy.schedule();
 
   // ----- TallyPrime, export folders and backups: the PC only -----
