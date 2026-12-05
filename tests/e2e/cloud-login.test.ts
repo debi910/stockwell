@@ -152,7 +152,7 @@ describe.runIf(onCloud)('a new Stockwell Cloud', () => {
   }, 90_000);
   afterAll(async () => { await b?.close(); await fresh?.close(); });
 
-  it('asks for the setup key, the firm and its Owner once, then opens on the login', async () => {
+  it('asks for the setup key, the firm and its Owner once, then opens logged in', async () => {
     const sctx = await b.newContext({ viewport: { width: 1366, height: 768 } });
     await sctx.addInitScript(() => { try { localStorage.setItem('stockwell-backup-setup-later', '9999-12-31'); } catch { /* */ } });
     const page = await sctx.newPage();
@@ -161,6 +161,8 @@ describe.runIf(onCloud)('a new Stockwell Cloud', () => {
     await page.goto(fresh.base);
     await page.getByText('Set up Stockwell for your firm').waitFor();
     const fill = async (label: string, v: string) => page.locator(`[aria-label="${label}"]`).fill(v);
+    await page.keyboard.press('Enter');
+    await page.getByRole('alert').filter({ hasText: 'Type the setup key' }).waitFor();
     await fill('Setup key', 'wrong-key-wrong-key');
     await fill('Name of the firm', 'Mahanadi Traders');
     await fill('Owner name', 'Debasish');
@@ -170,8 +172,7 @@ describe.runIf(onCloud)('a new Stockwell Cloud', () => {
     await page.getByRole('alert').filter({ hasText: 'Wrong setup key' }).waitFor();
     await fill('Setup key', fresh.setupKey!);
     await page.keyboard.press('Enter');
-    await page.locator('[aria-label="Name of user"]').waitFor();
-    await logInOn(page, 'Debasish', 'firm-pass-123');
+    // The Owner has just typed the name and password: no second login.
     await page.getByRole('heading', { name: 'Today' }).waitFor();
     expect(await page.locator('.topbar .company').innerText()).toBe('Mahanadi Traders');
     // Only once.
@@ -180,5 +181,4 @@ describe.runIf(onCloud)('a new Stockwell Cloud', () => {
   });
 });
 
-async function logInOn(page: Page, name: string, password: string) { await logIn(page, name, password); }
 

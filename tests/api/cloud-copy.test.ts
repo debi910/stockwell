@@ -40,10 +40,14 @@ describe('the copy settings', () => {
     expect(checkCopySettings({ url: 'https://stockwell.samal.workers.dev/', key: KEY })).toEqual({ on: true, url: 'https://stockwell.samal.workers.dev', key: KEY, dir: '' });
     expect(checkCopySettings({ url: 'http://localhost:8787', key: KEY }).url).toBe('http://localhost:8787');
     expect(checkCopySettings({ on: false })).toEqual({ on: false, url: '', key: '', dir: '' });
+    // Typed without https://, or copied from the browser with a page after it: only the address is kept.
+    expect(checkCopySettings({ url: 'stockwell.samal.workers.dev', key: KEY }).url).toBe('https://stockwell.samal.workers.dev');
+    expect(checkCopySettings({ url: 'https://x.workers.dev/#/gateway', key: KEY }).url).toBe('https://x.workers.dev');
+    expect(checkCopySettings({ url: 'https://x.workers.dev/api/ledgers?a=1', key: KEY }).url).toBe('https://x.workers.dev');
+    expect(checkCopySettings({ url: 'localhost:8787', key: KEY }).url).toBe('http://localhost:8787');
     for (const [s, why] of [
       [{ url: 'http://stockwell.samal.workers.dev', key: KEY }, /https/],
-      [{ url: 'stockwell.samal.workers.dev', key: KEY }, /address/],
-      [{ url: 'https://x.workers.dev/api/ledgers', key: KEY }, /only the address/],
+      [{ url: 'not an address', key: KEY }, /address/],
       [{ url: 'https://user:pw@x.workers.dev', key: KEY }, /only the address/],
       [{ url: 'https://x.workers.dev', key: 'swc_123' }, /whole PC copy key/],
       [{ url: 'https://x.workers.dev', key: KEY, dir: 'relative\\folder' }, /Browse/],

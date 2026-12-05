@@ -26,7 +26,7 @@ const sameSecret = (a: string, b: string) => {
 
 /** The very first company and its Owner. Needs the setup key, and works only while no company exists. */
 async function setup(req: Request, env: CloudEnv): Promise<Response> {
-  if (!env.SETUP_KEY || env.SETUP_KEY.length < 16) return json(403, { error: 'Setup is switched off on this server.' });
+  if (!env.SETUP_KEY || env.SETUP_KEY.length < 16) return json(403, { error: 'This Stockwell has no setup key yet, so it cannot be set up from here. Whoever put it on Cloudflare adds the setup key (SETUP_KEY, at least 16 letters) and then opens this page again.' });
   let b: { key?: unknown; company?: { name?: unknown; books_from?: unknown }; owner?: { name?: unknown; password?: unknown } };
   try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood. Please try again.' }); }
   if (typeof b.key !== 'string' || !sameSecret(b.key, env.SETUP_KEY)) return json(403, { error: 'Wrong setup key.' });

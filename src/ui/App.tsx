@@ -46,6 +46,7 @@ function FirstSetup({ onDone }: { onDone: () => void }) {
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
   const submit = async () => {
     setErr('');
+    if (!f.key.trim()) return setErr('Type the setup key.');
     const from = f.from.trim() ? parseDate(f.from.trim()) : undefined;
     if (!f.firm.trim()) return setErr('Type the name of the firm.');
     if (f.from.trim() && !from) return setErr(`"${f.from}" is not a date. Type it like 1-4-26.`);
@@ -55,7 +56,9 @@ function FirstSetup({ onDone }: { onDone: () => void }) {
     setBusy(true);
     try {
       await api.post('/api/setup', { key: f.key.trim(), company: { name: f.firm.trim(), ...(from ? { books_from: from } : {}) }, owner: { name: f.owner.trim(), password: f.password } });
-      toast.success('Stockwell is ready. Log in with the Owner name and password.');
+      // Log the Owner in straight away: they have just typed the name and password.
+      const loggedIn = await api.post('/api/cloud/login', { name: f.owner.trim(), password: f.password }).then(() => true, () => false);
+      if (!loggedIn) toast.success('Stockwell is ready. Log in with the Owner name and password.');
       onDone();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
@@ -73,7 +76,7 @@ function FirstSetup({ onDone }: { onDone: () => void }) {
         <label>Password again<input className="f" type="password" value={f.again} onChange={set('again')} aria-label="Password again" autoComplete="new-password" /></label>
         <div className="err" role="alert">{err}</div>
         <button className="btn primary" type="submit" disabled={busy}>{busy ? 'Setting up…' : 'Set up'}</button>
-        <p className="hint">The setup key was made when Stockwell was put on Cloudflare. This page shows only once, before the first company exists.</p>
+        <p className="hint">The setup key is the password chosen when this Stockwell was put on Cloudflare. This page shows only once, before the first company exists.</p>
       </form>
     </div>
   );

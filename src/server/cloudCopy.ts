@@ -25,7 +25,10 @@ export const KEEP_DAYS = 60;
 const fail = (m: string): never => { throw new BooksError(m); };
 
 export function checkCopySettings(s: Partial<CloudCopySettings>): CloudCopySettings {
-  const url = String(s.url ?? '').trim().replace(/\/+$/, '');
+  let url = String(s.url ?? '').trim().replace(/\/+$/, '');
+  // Take the address however it is pasted: without https://, or copied from the browser with a page after it.
+  if (url && !/^[a-z]+:\/\//i.test(url)) url = (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(url) ? 'http://' : 'https://') + url;
+  try { if (url && !new URL(url).username) url = new URL(url).origin; } catch { /* reported below */ }
   const key = String(s.key ?? '').trim();
   const dir = String(s.dir ?? '').trim();
   const on = s.on !== false;
@@ -135,7 +138,8 @@ export class CloudCopy {
           body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
         });
       } catch (e) { return fail(`Cannot reach Stockwell Cloud at ${url} (${(e as Error).message}). Check the address and the internet on this PC.`); }
-      const data = await r.json().catch(() => ({})) as any;
+      const data = await r.json().catch(() => null) as any;
+      if (data === null || typeof data !== 'object') return fail(`${url} is not a Stockwell Cloud. Check the address: it is the one you open Stockwell at in the browser.`);
       return { r, data };
     };
     const login = await call('/api/cloud/login', { name, password: String(input.password), code: input.code ? String(input.code) : undefined });

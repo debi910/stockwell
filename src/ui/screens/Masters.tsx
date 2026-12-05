@@ -213,7 +213,7 @@ export function LedgerForm({ id, name: initialName, groupHint, onSaved }: { id?:
           <Row label="Pincode"><Text name="Pincode" value={l.pincode} onChange={set('pincode')} /></Row>
           <Row label="State">
             <Combo name="State" title="States" value={l.state_code || null} onChange={set('state_code')}
-              options={Object.entries(nav.meta.states).map(([code, n]) => ({ id: code, label: n as string, meta: code }))} />
+              options={Object.entries(nav.meta.states).sort(([a], [b]) => a.localeCompare(b)).map(([code, n]) => ({ id: code, label: n as string, meta: code }))} />
           </Row>
           <Row label="GSTIN">
             <Text name="GSTIN" upper value={l.gstin} placeholder="Leave blank if unregistered"

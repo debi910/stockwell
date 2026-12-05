@@ -66,7 +66,7 @@ export function CompanySettings() {
         <div className="section-title">GST and MSME</div>
         <Row label="GSTIN"><Text name="GSTIN" value={c.gstin} onChange={set('gstin')} upper /></Row>
         <Row label="State">
-          <Select name="State" value={c.state_code} onChange={set('state_code')} options={Object.entries(nav.meta.states as Record<string, string>).map(([code, n]) => ({ value: code, label: `${code} ${n}` }))} />
+          <Select name="State" value={c.state_code} onChange={set('state_code')} options={Object.entries(nav.meta.states as Record<string, string>).sort(([a], [b]) => a.localeCompare(b)).map(([code, n]) => ({ value: code, label: `${code} ${n}` }))} />
         </Row>
         <Row label="Udyam number"><Text name="Udyam number" value={c.udyam_no} onChange={set('udyam_no')} upper /></Row>
         <Row label="MSME interest % a year"><Text name="MSME interest" num value={c.msme_interest_rate} onChange={set('msme_interest_rate')} /></Row>
@@ -753,7 +753,11 @@ function CloudBackup() {
   const nav = useNav();
   const [st, setSt] = useState<any>(null);
   const [busy, setBusy] = useState('');
-  const load = useCallback(() => api.get('/api/backup/status').then(setSt).catch((e) => nav.toast(e.message, true)), []);
+  const [pc, setPc] = useState<{ copied: boolean; last: string; label: string } | null>(null);
+  const load = useCallback(() => {
+    api.get('/api/backup/setup').then((r) => setPc(r.pc)).catch(() => setPc(null));
+    return api.get('/api/backup/status').then(setSt).catch((e) => nav.toast(e.message, true));
+  }, []);
   useEffect(() => { load(); }, [load]);
   const run = async (drill: boolean) => {
     setBusy(drill ? 'drill' : 'now');
@@ -798,12 +802,13 @@ function CloudBackup() {
           <div className="actions" style={{ justifyContent: 'flex-start' }}><button className="btn primary" disabled={!!busy} onClick={connectDrive}>{busy === 'drive' ? 'Opening Google…' : 'Connect Google Drive'}</button></div>
         </>
       ) : st && (
-        <p className="hint">Google Drive is not switched on for this Stockwell yet: whoever set it up adds Google's sign-in keys once. Until then, use "Download the books" below now and then.</p>
+        <p className="hint">Google Drive is optional and is not switched on for this Stockwell. The office PC's hourly copy keeps the books safe; "Download the books" below gives a copy at any time.</p>
       )}
-      {st && !st.set_up && <p className="tag warn" style={{ display: 'block', padding: 8 }}>No nightly copy leaves Cloudflare yet. Connect Google Drive above, and download a copy now and then.</p>}
+      {st && !st.set_up && !pc?.copied && <p className="tag warn" style={{ display: 'block', padding: 8 }}>No copy of the books is kept outside Cloudflare yet. {st?.drive?.available ? 'Connect Google Drive above, or link' : 'Link'} the office PC (Backup setup steps below).</p>}
       <div><button className="btn small" onClick={() => nav.push({ name: 'backup-setup' })}>Backup setup steps (Google Drive and the office PC)</button></div>
       {(st?.problems ?? []).map((p: string) => <p key={p} className="tag bad" style={{ display: 'block', padding: 8 }}>{p}</p>)}
-      <Row label="Last good backup">{nav.company.last_cloud_backup ? <b>{new Date(nav.company.last_cloud_backup).toLocaleString('en-IN')}</b> : <span className="tag warn">Never</span>}</Row>
+      <Row label="Last nightly backup">{nav.company.last_cloud_backup ? <b>{new Date(nav.company.last_cloud_backup).toLocaleString('en-IN')}</b> : <span className={`tag ${pc?.copied ? '' : 'warn'}`}>None yet</span>}</Row>
+      <Row label="Office PC copy">{pc?.copied ? <span><b>{new Date(pc.last).toLocaleString('en-IN')}</b> <span className="subtle">on {pc.label}</span></span> : <span className="tag warn">Not linked yet</span>}</Row>
       {nav.company.backup_error && <p className="tag bad" style={{ display: 'block', padding: 8 }}>Last backup problem: {nav.company.backup_error}</p>}
       <div className="actions" style={{ justifyContent: 'flex-start' }}>
         <button className="btn primary go" disabled={!!busy || !st?.set_up} onClick={() => run(false)} autoFocus>{busy === 'now' ? 'Backing up…' : 'Back up now'}</button>
@@ -811,6 +816,7 @@ function CloudBackup() {
         <button className="btn" onClick={() => downloadFile('/api/backup/download', 'Stockwell books.swbk').then((n) => nav.toast(`Downloaded ${n}`)).catch((e) => nav.toast(e.message, true))}>Download the books (.swbk)</button>
         {isRealOwner(nav) && <button className="btn" onClick={showKey}>Show the backup key</button>}
       </div>
+      {st && !st.set_up && <p className="hint">"Back up now" and the restore drill send a copy to Google Drive, so they work once Google Drive is connected.</p>}
       <p className="hint">The download is the whole company in one file, not locked: keep it safe. Stockwell on the office PC can open it (Companies → Bring in a Stockwell Cloud backup).</p>
       {st?.runs?.length > 0 && (
         <table className="r" style={{ marginTop: 12 }} aria-label="Recent backups">

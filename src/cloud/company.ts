@@ -627,7 +627,8 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       const [drive, keys, who] = await Promise.all([own ? dir.drive() : null, dir.copyKeys(cust), dir.backupSetup(cust)]);
       const role = req.user?.role ?? 'owner';
       const copied = keys.filter((k) => k.last_used).sort((a, b) => b.last_used.localeCompare(a.last_used))[0];
-      const done = !!drive && !!copied;
+      // Without Google sign-in keys on this copy, Drive cannot be asked for: the office PC's copy is enough then.
+      const done = (!!drive || !(own && driveAvailable(env))) && !!copied;
       const mine = role === 'owner' ? who.handed !== 'manager' : role === 'manager' && who.handed === 'manager';
       return {
         drive: { available: own && driveAvailable(env), connected: !!drive, email: drive?.email ?? '' },
