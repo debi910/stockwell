@@ -274,7 +274,8 @@ async function outstanding(d: AskDeps, i: Intent, onlyLate = false): Promise<Ask
   for (const b of r.body as any[]) {
     const e = by.get(b.ledger_name) ?? { amount: 0, late: 0, days: 0 };
     e.amount += sign * b.pending;
-    if (b.overdue_days > 0) { e.late += sign * b.pending; e.days = Math.max(e.days, b.overdue_days); }
+    // An advance or on-account amount lowers what is owed, but is never "late".
+    if (b.overdue_days > 0 && sign * b.pending > 0) { e.late += sign * b.pending; e.days = Math.max(e.days, b.overdue_days); }
     by.set(b.ledger_name, e);
   }
   const rows = [...by.entries()].filter(([, e]) => (onlyLate ? e.late > 0 : e.amount > 0)).sort((a, b) => (onlyLate ? b[1].late - a[1].late : b[1].amount - a[1].amount));

@@ -60,6 +60,9 @@ describe('Ask Stockwell', () => {
     const all = await answer('who owes', [], deps(null, '{"do":"outstanding","kind":"receivable"}'));
     expect(all.text).toBe('2 parties owe you ₹8,537, ₹473 of it past the due date.');
     expect(all.table?.rows.map((r) => r[0])).toEqual(['Ramesh Stores', 'Kalpana Kirana']);
+    // An old advance lowers what is owed, but is never counted as late.
+    await ctx.call('POST', '/api/vouchers', { type: 'receipt', date: addDays(today, -60), accountId: m.bank.id, entries: [{ ledgerId: m.ramesh.id, amount: 100000 }] });
+    expect((await answer('who owes', [], deps(null, '{"do":"outstanding","kind":"receivable"}'))).text).toBe('2 parties owe you ₹7,537, ₹473 of it past the due date.');
     const late = await answer('overdue', [], deps(null, '{"do":"overdue"}'));
     expect(late.table?.rows).toEqual([['Kalpana Kirana', '₹473', '33 days']]);
     expect((await answer('payables', [], deps(null, '{"do":"outstanding","kind":"payable"}'))).text).toBe('You owe ₹9,464 to 1 supplier, ₹9,464 of it past the due date.');
