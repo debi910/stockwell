@@ -109,10 +109,11 @@ export async function check(ctx: Ctx, b: { token?: unknown; account?: unknown; f
   const subdomain = sub?.subdomain || '';
   // Already installed? Then say where, rather than overwrite a firm's books' program.
   const existing = await ctx.fetch(`${ctx.apiBase || API}/accounts/${chosen.id}/workers/scripts/${scriptOf(ctx)}/settings`, { headers: { authorization: `Bearer ${t}` } });
+  const account = { id: chosen.id, name: chosen.name };
   if (existing.ok) {
-    return { account: chosen, subdomain, installed: true, url: subdomain ? copyUrl(subdomain, scriptOf(ctx)) : '' };
+    return { account, subdomain, installed: true, url: subdomain ? copyUrl(subdomain, scriptOf(ctx)) : '' };
   }
-  return { account: chosen, subdomain, installed: false, suggested: subdomain ? '' : suggestName(String(b.firm ?? '')) };
+  return { account, subdomain, installed: false, suggested: subdomain ? '' : suggestName(String(b.firm ?? '')) };
 }
 
 /** Step 2: make the account's workers.dev name if it has none, then tell Cloudflare which screen files are coming. */
