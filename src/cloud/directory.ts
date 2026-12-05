@@ -64,6 +64,87 @@ export class Directory extends DurableObject<CloudEnv> {
     sql.exec(`CREATE TABLE IF NOT EXISTS copy_keys (
         id INTEGER PRIMARY KEY, customer TEXT NOT NULL REFERENCES customers(id), label TEXT NOT NULL,
         hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used TEXT NOT NULL DEFAULT '')`);
+    if (!sql.exec(`PRAGMA table_info(copy_keys)`).toArray().some((r) => r.name === 'made_by')) sql.exec(`ALTER TABLE copy_keys ADD COLUMN made_by TEXT NOT NULL DEFAULT ''`);
+    // The firm's own settings made from the screens: the Google Drive connection, the backup key made at setup.
+    sql.exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+  }
+
+  setting(key: string): string | null {
+    const r = this.sql.exec(`SELECT value FROM settings WHERE key=?`, key).toArray()[0];
+    return r ? String(r.value) : null;
+  }
+
+  setSetting(key: string, value: string | null) {
+    if (value === null) this.sql.exec(`DELETE FROM settings WHERE key=?`, key);
+    else this.sql.exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value);
+  }
+
+  /** The backup key: the one set on Cloudflare if any, else one made here the first time it is needed and kept. */
+  backupKey(fromEnv?: string): string {
+    if (fromEnv) return fromEnv;
+    let k = this.setting('backup_key');
+    if (!k) {
+      const b = new Uint8Array(32);
+      crypto.getRandomValues(b);
+      k = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+      this.setSetting('backup_key', k);
+    }
+    return k;
+  }
+
+  /** A one-use, 15-minute pass for the Google sign-in to come back with. */
+  newDriveState(companyId: string, user: string): string {
+    const b = new Uint8Array(24);
+    crypto.getRandomValues(b);
+    const state = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    this.sql.exec(`DELETE FROM settings WHERE key LIKE 'drive_state:%' AND CAST(json_extract(value, '$.until') AS INTEGER) < ?`, Date.now());
+    this.setSetting(`drive_state:${state}`, JSON.stringify({ companyId, user, until: Date.now() + 15 * 60_000 }));
+    return state;
+  }
+
+  takeDriveState(state: string): { companyId: string; user: string } | null {
+    if (!/^[0-9a-f]{48}$/.test(state)) return null;
+    const v = this.setting(`drive_state:${state}`);
+    this.setSetting(`drive_state:${state}`, null);
+    if (!v) return null;
+    const x = JSON.parse(v) as { companyId: string; user: string; until: number };
+    return x.until >= Date.now() ? { companyId: x.companyId, user: x.user } : null;
+  }
+
+  /** Who sets up the firm's backups: the Owner, or a Manager the Owner handed the job to. */
+  backupSetup(customer: string): { handed: 'manager' | null; by: string; at: string } {
+    const v = this.setting(`backup_setup:${customer}`);
+    return v ? JSON.parse(v) : { handed: null, by: '', at: '' };
+  }
+
+  setBackupSetup(customer: string, handed: 'manager' | null, by: string) {
+    this.setSetting(`backup_setup:${customer}`, JSON.stringify({ handed, by, at: new Date().toISOString() }));
+  }
+
+  /** The Google Drive connection: the refresh token stays here and is never sent to a screen. */
+  /**
+   * Ask Stockwell: counts one question for this customer today (India's date) and says whether it is within the day's
+   * allowance. Only the count is kept, never the question; yesterday's counts are cleared.
+   */
+  askToday(customer: string, day: string, limit: number): { ok: boolean; used: number } {
+    this.sql.exec(`DELETE FROM settings WHERE key LIKE 'ask_count:%' AND key NOT LIKE ?`, `ask_count:${day}:%`);
+    const key = `ask_count:${day}:${customer}`;
+    const used = Number(this.setting(key) ?? 0);
+    if (used >= limit) return { ok: false, used };
+    this.setSetting(key, String(used + 1));
+    return { ok: true, used: used + 1 };
+  }
+  /** The AI model that answered last, tried first next time (some models are not on Cloudflare's free plan). */
+  askModel(): string { return this.setting('ask_model') ?? ''; }
+  setAskModel(model: string) { if (this.setting('ask_model') !== model) this.setSetting('ask_model', model); }
+
+  drive(): { refresh: string; email: string; at: string; by: string } | null {
+    const v = this.setting('drive');
+    return v ? JSON.parse(v) : null;
+  }
+
+  setDrive(d: { refresh: string; email: string; at: string; by: string } | null) {
+    this.setSetting('drive', d ? JSON.stringify(d) : null);
   }
 
   private get sql() { return this.ctx.storage.sql; }
@@ -144,21 +225,60 @@ export class Directory extends DurableObject<CloudEnv> {
 
   // ----- keys for the office PC's copies -----
 
-  async addCopyKey(customer: string, label: string): Promise<{ id: number; key: string }> {
+  async addCopyKey(customer: string, label: string, by = ''): Promise<{ id: number; key: string }> {
     const name = (typeof label === 'string' ? label.trim() : '').slice(0, 60) || 'Office PC';
     if ((this.sql.exec(`SELECT COUNT(*) AS n FROM copy_keys WHERE customer=?`, customer).one() as { n: number }).n >= 10) fail('There are already 10 PC copy keys. Remove one first.');
     const key = `swc_${[...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
-    this.sql.exec(`INSERT INTO copy_keys (customer, label, hash, created_at) VALUES (?, ?, ?, ?)`, customer, name, await sha256(key), new Date().toISOString());
+    this.sql.exec(`INSERT INTO copy_keys (customer, label, hash, created_at, made_by) VALUES (?, ?, ?, ?, ?)`, customer, name, await sha256(key), new Date().toISOString(), String(by).slice(0, 60));
     const id = (this.sql.exec(`SELECT last_insert_rowid() AS id`).one() as { id: number }).id;
     return { id, key };
   }
 
-  copyKeys(customer: string): { id: number; label: string; created_at: string; last_used: string }[] {
-    return this.sql.exec(`SELECT id, label, created_at, last_used FROM copy_keys WHERE customer=? ORDER BY id`, customer).toArray() as never;
+  copyKeys(customer: string): { id: number; label: string; created_at: string; last_used: string; made_by: string }[] {
+    return this.sql.exec(`SELECT id, label, created_at, last_used, made_by FROM copy_keys WHERE customer=? ORDER BY id`, customer).toArray() as never;
   }
 
   removeCopyKey(customer: string, id: number) {
     this.sql.exec(`DELETE FROM copy_keys WHERE customer=? AND id=?`, customer, id);
+  }
+
+  // ----- linking an office PC with a short code (instead of copying a key by hand) -----
+
+  /** A one-use code, good for 15 minutes, that an office PC trades for its own copy key. */
+  newLinkCode(customer: string, by: string): { code: string; until: string } {
+    const now = Date.now();
+    this.sql.exec(`DELETE FROM settings WHERE key LIKE 'link:%' AND CAST(json_extract(value, '$.until') AS INTEGER) < ?`, now);
+    let code = '';
+    do {
+      const b = new Uint32Array(2);
+      crypto.getRandomValues(b);
+      code = String(b[0] % 100_000_000).padStart(8, '0');
+    } while (this.setting(`link:${code}`));
+    const until = now + 15 * 60_000;
+    this.setSetting(`link:${code}`, JSON.stringify({ customer, by, until }));
+    return { code, until: new Date(until).toISOString() };
+  }
+
+  /**
+   * The office PC brings the code: a right one gives that PC its copy key (once). Wrong codes are counted for the
+   * whole service: after 20 in 15 minutes every waiting code is cancelled, so guessing one is hopeless.
+   */
+  async claimLinkCode(raw: string, label: string): Promise<{ key: string } | { error: string }> {
+    const code = String(raw ?? '').replace(/\D/g, '');
+    const now = Date.now();
+    const fails = JSON.parse(this.setting('link_fails') ?? '{"n":0,"since":0}') as { n: number; since: number };
+    if (now - fails.since > 15 * 60_000) { fails.n = 0; fails.since = now; }
+    const v = code.length === 8 ? this.setting(`link:${code}`) : null;
+    const x = v ? (JSON.parse(v) as { customer: string; by: string; until: number }) : null;
+    if (!x || x.until < now) {
+      fails.n++;
+      this.setSetting('link_fails', JSON.stringify(fails));
+      if (fails.n >= 20) this.sql.exec(`DELETE FROM settings WHERE key LIKE 'link:%'`);
+      return { error: 'That code is not right, or it is more than 15 minutes old. Make a new one in Stockwell Cloud (Backup → Link an office PC).' };
+    }
+    this.setSetting(`link:${code}`, null);
+    const made = await this.addCopyKey(x.customer, label, x.by);
+    return { key: made.key };
   }
 
   /** The customer a PC copy key belongs to (and notes its use), or null. A paused customer gets nothing. */

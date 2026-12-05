@@ -2,10 +2,15 @@ import crypto from 'node:crypto';
 import { Books, BooksError } from './books';
 import { base32Encode, matchStep, newSecret, otpauthUri } from './totp';
 
-export type Role = 'owner' | 'operator';
+/** owner: everything. manager: everything except Owners' and Managers' logins. operator: Billing operator. */
+export type Role = 'owner' | 'manager' | 'operator';
+const ROLES: Role[] = ['owner', 'manager', 'operator'];
+const ROLE_MSG = 'Role must be Owner, Manager or Billing operator.';
+/** How a role is kept in the books: a Manager is role "operator" with manager=1 (see schema.ts). */
+const stored = (r: Role) => ({ role: r === 'owner' ? 'owner' : 'operator', manager: r === 'manager' ? 1 : 0 });
 /** two_step: 1 when the user's login also asks for a code from a phone app. */
 export interface User { id: number; name: string; role: Role; active: number; two_step: number }
-const USER_COLS = `id, name, role, active, (totp_secret<>'') AS two_step`;
+const USER_COLS = `id, name, CASE WHEN manager=1 THEN 'manager' ELSE role END AS role, active, (totp_secret<>'') AS two_step`;
 const RECOVERY_CODES = 8;
 /** A recovery code as typed: letters and digits, any case, dashes and spaces ignored. */
 /** Codes use base32 (no 0, 1, 8 or 9), so a 0 typed for O, or 1 for I, is read as meant. */
@@ -42,7 +47,7 @@ export class Users {
   }
 
   list(): User[] {
-    return this.db.prepare(`SELECT ${USER_COLS} FROM users ORDER BY role, name`).all() as User[];
+    return this.db.prepare(`SELECT ${USER_COLS} FROM users ORDER BY CASE WHEN role='owner' THEN 0 WHEN manager=1 THEN 1 ELSE 2 END, name`).all() as User[];
   }
 
   get(id: number): User {
@@ -58,12 +63,13 @@ export class Users {
     if (!u || typeof u !== 'object') fail('User details are missing.');
     const name = (typeof u.name === 'string' ? u.name.trim() : '') || fail('User name is required.');
     if (name.length > 60) fail('User name is too long.');
-    if (!['owner', 'operator'].includes(u.role)) fail('Role must be Owner or Billing operator.');
+    if (!ROLES.includes(u.role)) fail(ROLE_MSG);
     if (!this.enabled() && u.role !== 'owner') fail('The first user must be an Owner, so someone can always manage the others.');
     this.checkPassword(u.password);
     const salt = crypto.randomBytes(16).toString('hex');
     return this.db.transaction(() => {
-      const r = this.db.prepare(`INSERT INTO users (name, role, salt, hash) VALUES (?, ?, ?, ?)`).run(name, u.role, salt, hashOf(u.password, salt));
+      const s = stored(u.role);
+      const r = this.db.prepare(`INSERT INTO users (name, role, manager, salt, hash) VALUES (?, ?, ?, ?, ?)`).run(name, s.role, s.manager, salt, hashOf(u.password, salt));
       const user = this.get(Number(r.lastInsertRowid));
       this.books.audit('user', user.id, 'create', { name: user.name, role: user.role });
       return user;
@@ -74,7 +80,7 @@ export class Users {
     if (!patch || typeof patch !== 'object') fail('Nothing to change.');
     const before = this.get(id);
     const role = patch.role ?? before.role;
-    if (!['owner', 'operator'].includes(role)) fail('Role must be Owner or Billing operator.');
+    if (!ROLES.includes(role)) fail(ROLE_MSG);
     const active = patch.active === undefined ? before.active : patch.active ? 1 : 0;
     if (patch.password !== undefined) this.checkPassword(patch.password);
     // An Owner can only switch someone's two-step login off (for a lost phone); each user turns it on for themselves.
@@ -85,7 +91,8 @@ export class Users {
       if (owners.n <= 1) fail('Keep at least one active Owner.');
     }
     this.db.transaction(() => {
-      this.db.prepare(`UPDATE users SET role=?, active=? WHERE id=?`).run(role, active, id);
+      const s = stored(role);
+      this.db.prepare(`UPDATE users SET role=?, manager=?, active=? WHERE id=?`).run(s.role, s.manager, active, id);
       if (patch.password !== undefined) {
         const salt = crypto.randomBytes(16).toString('hex');
         this.db.prepare(`UPDATE users SET salt=?, hash=? WHERE id=?`).run(salt, hashOf(patch.password, salt), id);

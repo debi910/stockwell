@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, desktop, downloadFile, openExternal, saveTextFile, setToken, getToken, getCompany } from '../api';
 import { Row, Select, Text } from '../components/Field';
 import { confirmBox, promptBox } from '../components/Dialog';
-import { useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle } from '../nav';
+import { LinkOfficePc } from './BackupSetup';
+import { isRealOwner, ROLE_LABEL, useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle } from '../nav';
 import { formatINR, rupeesText, shortDate, paiseOf } from '../format';
 
 function useSave(save: () => void | Promise<void>) {
@@ -37,7 +38,7 @@ export function CompanySettings() {
   }, [c, nav]);
   useSave(save);
   // Backups are made by the main PC, so folders are picked there (a folder on this PC means nothing to the main PC).
-  const [mode, setMode] = useState<'main' | 'client' | ''>('');
+  const [mode, setMode] = useState<'main' | 'client' | 'cloud' | ''>('');
   useEffect(() => { desktop?.connection().then((x) => setMode(x.mode)).catch(() => {}); }, []);
   const onMain = !desktop || mode === 'main';
   const pickFolder = (k: string) => async () => { const d = await desktop?.chooseFolder(); if (d) set(k)(d); };
@@ -110,7 +111,7 @@ export function CompanySettings() {
         {desktop && (
           <Row label="This PC">
             <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-              <b>{mode === 'main' ? 'Main PC (keeps the books)' : mode === 'client' ? 'Connected to the main PC' : ''}</b>
+              <b>{mode === 'main' ? 'Main PC (keeps the books)' : mode === 'client' ? 'Connected to the main PC' : mode === 'cloud' ? 'Copy of Stockwell Cloud, for working without internet' : ''}</b>
               <button className="btn small" onClick={changePc}>Change…</button>
             </div>
           </Row>
@@ -182,13 +183,22 @@ export function UsersScreen({ active }: { active: boolean }) {
             {users.map((u) => (
               <tr key={u.id}>
                 <td>{u.name}</td>
-                <td>{u.role === 'owner' ? 'Owner' : 'Billing operator'}</td>
+                <td>{ROLE_LABEL[u.role] ?? u.role}</td>
                 <td>{u.active ? <span className="tag good">Active</span> : <span className="tag bad">Disabled</span>}</td>
                 <td>{u.two_step ? <span className="tag good">On</span> : <span className="subtle">Off</span>}</td>
                 <td className="num">
+                  {/* A Manager looks after Billing operators (and their own password); Owners' and other Managers' logins are the Owner's. */}
+                  {(isRealOwner(nav) || u.role === 'operator' || u.id === nav.user?.id) && <>
                   <button className="btn small" onClick={() => resetPassword(u)}>Change password</button>{' '}
                   {!!u.two_step && <><button className="btn small" onClick={() => switchOffTwoStep(u)}>Switch off two-step</button>{' '}</>}
-                  <button className="btn small" onClick={() => update(u.id, { active: !u.active })}>{u.active ? 'Disable' : 'Enable'}</button>
+                  {u.id !== nav.user?.id && <button className="btn small" onClick={() => update(u.id, { active: !u.active })}>{u.active ? 'Disable' : 'Enable'}</button>}
+                  {isRealOwner(nav) && u.id !== nav.user?.id && (
+                    <select className="f small" aria-label={`Role of ${u.name}`} value={u.role} style={{ marginLeft: 6, width: 'auto' }}
+                      onChange={async (e) => { if (await confirmBox(`Make ${u.name} ${ROLE_LABEL[e.target.value]}? They are logged out and log in again with the new role.`)) update(u.id, { role: e.target.value }); }}>
+                      {Object.entries(ROLE_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                    </select>
+                  )}
+                  </>}
                 </td>
               </tr>
             ))}
@@ -201,13 +211,14 @@ export function UsersScreen({ active }: { active: boolean }) {
         {!first && (
           <Row label="Role">
             <Select name="Role" value={n.role} onChange={(v) => setN({ ...n, role: v })}
-              options={[{ value: 'operator', label: 'Billing operator' }, { value: 'owner', label: 'Owner' }]} />
+              options={isRealOwner(nav) ? [{ value: 'operator', label: 'Billing operator' }, { value: 'manager', label: 'Manager' }, { value: 'owner', label: 'Owner' }] : [{ value: 'operator', label: 'Billing operator' }]} />
           </Row>
         )}
         <Row label="Password"><PasswordField value={n.password} onChange={(v) => setN({ ...n, password: v })} /></Row>
         <ul className="steps">
-          <li><b>Owner</b> can do everything: alter or cancel any voucher, see profit, balance sheet and the edit log, change settings.</li>
-          <li><b>Billing operator</b> can make bills, receipts and payments, and create parties and items, but cannot delete, cancel, change entries from earlier days, or see profit reports.</li>
+          <li><b>Owner</b> can do everything, including making Owners and Managers.</li>
+          <li><b>Manager</b> sees and manages everything in the books (every voucher, report, setting, import and backup) and adds Billing operators, but cannot change an Owner's or another Manager's login.</li>
+          <li><b>Billing operator</b> does the day's work: sales, purchases, receipts, payments, notes and orders (today and the 3 days before), creates and alters parties and items, sets rates, marks cheques, and sees stock, outstandings, GST and sales reports. Cannot delete or cancel, enter older dates, change opening balances, or see profit, balance sheet, trial balance and the edit log.</li>
         </ul>
         <div className="actions"><button className="btn primary go" onClick={create}>Accept (Ctrl+A)</button></div>
       </div>
@@ -287,7 +298,7 @@ function PasswordField({ value, onChange, name = 'Password' }: { value: string; 
 }
 
 // ---------------- Login ----------------
-export function LoginScreen({ onLogin, note }: { onLogin: (user: any) => void; note?: string }) {
+export function LoginScreen({ onLogin, note, endpoint = '/api/login', title }: { onLogin: (user: any, reply: any) => void; note?: string; endpoint?: string; title?: string }) {
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -296,9 +307,9 @@ export function LoginScreen({ onLogin, note }: { onLogin: (user: any) => void; n
   const [err, setErr] = useState('');
   const submit = async () => {
     try {
-      const r = await api.post('/api/login', { name, password, ...(needCode ? { code } : {}) });
-      setToken(r.token);
-      onLogin(r.user);
+      const r = await api.post(endpoint, { name, password, ...(needCode ? { code } : {}) });
+      setToken(r.token ?? null);
+      onLogin(r.user, r);
     } catch (e: any) {
       if (e.code === 'two-step') {
         // The first time this only means "now the code"; after that the code was wrong.
@@ -318,6 +329,7 @@ export function LoginScreen({ onLogin, note }: { onLogin: (user: any) => void; n
     <div className="login">
       <form className="login-card" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <div className="brand-big"><img src="./logo.svg" alt="" />Stockwell</div>
+        {title && <p className="login-title">{title}</p>}
         {note && <p className="hint" role="status">{note}</p>}
         <label>Name of user<input className="f" autoFocus value={name} onChange={(e) => { setName(e.target.value); setNeedCode(false); }} aria-label="Name of user" autoComplete="username" /></label>
         <label>Password<input className="f" type="password" value={password} onChange={(e) => { setPassword(e.target.value); setNeedCode(false); }} aria-label="Password" autoComplete="current-password" /></label>
@@ -633,13 +645,13 @@ function PcCopyKeys() {
     try { const r = await api.post('/api/cloud-copy-keys', { label }); setShown(r.key); load(); } catch (e: any) { nav.toast(e.message, true); }
   };
   const remove = async (k: any) => {
-    if (!(await confirmBox(`Remove the key "${k.label}"? That PC stops getting copies until it is given a new key.`, { yes: 'Remove', danger: true }))) return;
-    try { await api.del(`/api/cloud-copy-keys/${k.id}`); load(); nav.toast('Key removed'); } catch (e: any) { nav.toast(e.message, true); }
+    if (!(await confirmBox(`Unlink "${k.label}"? That PC stops getting copies until it is linked again.`, { yes: 'Remove', danger: true }))) return;
+    try { await api.del(`/api/cloud-copy-keys/${k.id}`); load(); nav.toast('PC unlinked'); } catch (e: any) { nav.toast(e.message, true); }
   };
   return (
     <div style={{ marginTop: 18 }} data-pc-copy>
-      <div className="section-title" style={{ gridColumn: 'auto' }}>Copies on office PCs</div>
-      <p className="hint">Stockwell on the office PC can keep a copy of every company, fetched every hour, so the books are there even without the internet. Make a key here and type it in the office PC's Stockwell: Backup → Copy from Stockwell Cloud. A key can only read copies, and can be removed at any time.</p>
+      <div className="section-title" style={{ gridColumn: 'auto' }}>Office PCs (a copy every hour)</div>
+      <p className="hint">Stockwell on the office PC can keep a copy of every company, fetched every hour, so the books are there even without the internet. Press <b>Link an office PC</b> and type the code it shows in the office PC's Stockwell. Each linked PC can only read copies, and can be removed here at any time.</p>
       {shown && (
         <div className="panel" style={{ padding: 10, marginBottom: 8 }} role="status">
           <b>The new key, shown only now:</b> <code aria-label="PC copy key" style={{ userSelect: 'all', wordBreak: 'break-all' }}>{shown}</code>{' '}
@@ -649,14 +661,17 @@ function PcCopyKeys() {
       )}
       {keys.length > 0 && (
         <table className="r" aria-label="PC copy keys" style={{ marginBottom: 8 }}>
-          <thead><tr><th>For</th><th>Made</th><th>Last copy</th><th /></tr></thead>
+          <thead><tr><th>PC</th><th>Linked</th><th>Last copy</th><th /></tr></thead>
           <tbody>{keys.map((k) => (
-            <tr key={k.id}><td>{k.label}</td><td>{shortDate(k.created_at.slice(0, 10))}</td><td>{k.last_used ? new Date(k.last_used).toLocaleString('en-IN') : <span className="subtle">Not yet</span>}</td>
-              <td className="num"><button className="btn small" onClick={() => remove(k)}>Remove</button></td></tr>
+            <tr key={k.id}><td>{k.label}</td><td>{shortDate(k.created_at.slice(0, 10))}{k.made_by ? <span className="subtle"> by {k.made_by}</span> : null}</td><td>{k.last_used ? new Date(k.last_used).toLocaleString('en-IN') : <span className="subtle">Not yet</span>}</td>
+              <td className="num"><button className="btn small" onClick={() => remove(k)}>Unlink</button></td></tr>
           ))}</tbody>
         </table>
       )}
-      <button className="btn" onClick={make}>Make a key for an office PC</button>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <LinkOfficePc onCheck={load} />
+        <button className="btn small linkish" onClick={make}>Make a key instead</button>
+      </div>
     </div>
   );
 }
@@ -667,11 +682,21 @@ function CopyFromCloud() {
   const [v, setV] = useState<any>(null);
   const [f, setF] = useState({ url: '', key: '', dir: '', on: true });
   const [busy, setBusy] = useState(false);
+  const [code, setCode] = useState('');
+  const [useKey, setUseKey] = useState(false);
   const load = useCallback(() => api.get('/api/cloud-copy').then((x) => { setV(x); setF({ url: x.url, key: '', dir: x.dir, on: x.on || !x.url }); }).catch(() => setV(null)), []);
   useEffect(() => { load(); }, [load]);
   if (!v) return null; // a second PC: the copy is kept by the main PC
   const save = async () => {
     try { await api.put('/api/cloud-copy', f); nav.toast(f.on ? 'Saved. The first copy comes within a minute, then every hour.' : 'Saved. Copies are off.'); load(); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  const link = async () => {
+    setBusy(true);
+    try {
+      const r = await api.slow('/api/cloud-copy/link', { url: f.url, code }, 15);
+      setCode('');
+      nav.toast(r.last?.ok ? 'Linked. The first copy is here; it comes every hour now.' : 'Linked. Copies come every hour.');
+    } catch (e: any) { nav.toast(e.message, true); } finally { setBusy(false); load(); }
   };
   const now = async () => {
     setBusy(true);
@@ -684,11 +709,24 @@ function CopyFromCloud() {
   return (
     <div data-copy-from-cloud>
       <div className="section-title" style={{ gridColumn: 'auto', marginTop: 16 }}>Copy from Stockwell Cloud</div>
-      <p className="hint">If the books are kept in Stockwell Cloud, this PC can fetch a copy of every company each hour and keep the last 48, plus one a day for 60 days. If the internet is down, open one with Select Company → Bring in a Stockwell backup.</p>
+      <p className="hint">In Stockwell Cloud open Backup → <b>Link an office PC</b>; type its web address and the 8-digit code it shows here, then press Link. This PC then fetches a copy of every company each hour and keeps the last 48, plus one a day for 60 days. If the internet is down, open one with Select Company → Bring in a Stockwell backup.</p>
       <div className="form" data-form style={{ margin: 0 }}>
         <Row label="Copy every hour"><Select name="Copy every hour" value={f.on ? 'yes' : 'no'} onChange={(x) => setF({ ...f, on: x === 'yes' })} options={[{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]} /></Row>
         <Row label="Cloud address"><Text name="Cloud address" value={f.url} onChange={(x) => setF({ ...f, url: x })} /></Row>
-        <Row label="PC copy key"><input className="f" type="password" aria-label="PC copy key" value={f.key} placeholder={v.hasKey ? 'Saved (type a new one to change it)' : 'swc_…'} autoComplete="off" onChange={(e) => setF({ ...f, key: e.target.value })} /></Row>
+        {v.hasKey && !useKey ? (
+          <Row label="Linked"><span className="tag good">Yes</span> <button className="btn small" onClick={() => setV({ ...v, hasKey: false })}>Link again with a new code</button></Row>
+        ) : !useKey ? (
+          <Row label="Link code">
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input className="f" aria-label="Link code" inputMode="numeric" placeholder="8 digits from Stockwell Cloud" value={code} style={{ width: 200, letterSpacing: '.15em' }}
+                onChange={(e) => setCode(e.target.value.replace(/[^\d ]/g, '').slice(0, 9))} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); link(); } }} />
+              <button className="btn primary" disabled={busy || code.replace(/\D/g, '').length !== 8 || !f.url.trim()} onClick={link}>{busy ? 'Linking…' : 'Link'}</button>
+              <button className="btn small linkish" onClick={() => setUseKey(true)}>Use a key instead</button>
+            </div>
+          </Row>
+        ) : (
+          <Row label="PC copy key"><input className="f" type="password" aria-label="PC copy key" value={f.key} placeholder={v.hasKey ? 'Saved (type a new one to change it)' : 'swc_…'} autoComplete="off" onChange={(e) => setF({ ...f, key: e.target.value })} /></Row>
+        )}
         <Row label="Folder"><span>{f.dir || v.folder}</span>{desktop && <> <button className="btn small" onClick={async () => { const d = await desktop?.chooseFolder(); if (d) setF({ ...f, dir: d }); }}>Choose…</button></>}</Row>
         <div className="actions" style={{ justifyContent: 'flex-start' }}>
           <button className="btn primary" onClick={save}>Save</button>
@@ -721,11 +759,45 @@ function CloudBackup() {
     } catch (e: any) { nav.toast(e.message, true); } finally { setBusy(''); load(); nav.refreshCompany(); }
   };
   const last = st?.runs?.[0];
+  const placeName = (p: string) => (p === 'GitHub' ? 'an extra copy' : p);
+  const connectDrive = async () => {
+    setBusy('drive');
+    try { const r = await api.post('/api/drive/start'); window.location.href = r.url; } catch (e: any) { nav.toast(e.message, true); setBusy(''); }
+  };
+  const disconnectDrive = async () => {
+    if (!(await confirmBox(`Stop sending the nightly copy to Google Drive (${st.drive.email || 'the connected account'})? The copies already there stay.`, { yes: 'Disconnect', danger: true }))) return;
+    try { await api.post('/api/drive/disconnect'); nav.toast('Google Drive disconnected'); load(); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  const showKey = async () => {
+    try {
+      const r = await api.get('/api/backup/key');
+      await confirmBox(`The backup key:\n\n${r.key}\n\nWrite it down and keep it safe, away from the computer. It is needed to open a nightly copy if the books on Cloudflare are ever lost. Anyone with it and a copy can read the books.`, { yes: 'I have written it down', no: 'Close' });
+    } catch (e: any) { nav.toast(e.message, true); }
+  };
   return (
     <div className="form" style={{ maxWidth: 720 }}>
       <h2>Backup</h2>
-      <p className="hint">The books of {nav.company.name || 'this company'} are kept on Cloudflare, and every save is stored at once. Each night at 2 am a copy, locked with the firm's backup key, goes to {st?.places?.length ? <b>{st.places.join(' and ')}</b> : 'the backup places'}. Each copy is fetched back and checked; every Sunday it is also opened whole (a restore drill). The last 30 days are kept, and the 1st of every month for good.</p>
-      {st && !st.set_up && <p className="tag warn" style={{ display: 'block', padding: 8 }}>Nightly backups are not set up on this server yet. Until they are, download a copy below now and then.</p>}
+      <p className="hint">The books of {nav.company.name || 'this company'} are kept on Cloudflare, and every save is stored at once. Each night at 2 am a copy, locked with the firm's backup key, goes to {st?.places?.length ? <b>{st.places.map(placeName).join(' and ')}</b> : 'the backup places'}. Each copy is fetched back and checked; every Sunday it is also opened whole (a restore drill). The last 30 days are kept, and the 1st of every month for good.</p>
+      <div className="section-title" style={{ gridColumn: 'auto' }}>Google Drive</div>
+      {st?.drive?.connected ? (
+        <Row label="Nightly copy goes to">
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="tag good">Connected</span><b>{st.drive.email || 'Google Drive'}</b>
+            <span className="subtle">folder "Stockwell backups", since {new Date(st.drive.at).toLocaleDateString('en-IN')}</span>
+            <button className="btn small" onClick={disconnectDrive}>Disconnect</button>
+          </div>
+        </Row>
+      ) : st?.drive?.available ? (
+        <>
+          {st.drive.error && <p className="tag bad" style={{ display: 'block', padding: 8 }}>The last try to connect did not work: {st.drive.error}</p>}
+          <p className="hint">Connect the firm's Google account once. Every night's copy then goes into a "Stockwell backups" folder in its Google Drive, where you can see it. Stockwell can only see the files it puts there, nothing else in the Drive.</p>
+          <div className="actions" style={{ justifyContent: 'flex-start' }}><button className="btn primary" disabled={!!busy} onClick={connectDrive}>{busy === 'drive' ? 'Opening Google…' : 'Connect Google Drive'}</button></div>
+        </>
+      ) : st && (
+        <p className="hint">Google Drive is not switched on for this Stockwell yet: whoever set it up adds Google's sign-in keys once. Until then, use "Download the books" below now and then.</p>
+      )}
+      {st && !st.set_up && <p className="tag warn" style={{ display: 'block', padding: 8 }}>No nightly copy leaves Cloudflare yet. Connect Google Drive above, and download a copy now and then.</p>}
+      <div><button className="btn small" onClick={() => nav.push({ name: 'backup-setup' })}>Backup setup steps (Google Drive and the office PC)</button></div>
       {(st?.problems ?? []).map((p: string) => <p key={p} className="tag bad" style={{ display: 'block', padding: 8 }}>{p}</p>)}
       <Row label="Last good backup">{nav.company.last_cloud_backup ? <b>{new Date(nav.company.last_cloud_backup).toLocaleString('en-IN')}</b> : <span className="tag warn">Never</span>}</Row>
       {nav.company.backup_error && <p className="tag bad" style={{ display: 'block', padding: 8 }}>Last backup problem: {nav.company.backup_error}</p>}
@@ -733,6 +805,7 @@ function CloudBackup() {
         <button className="btn primary go" disabled={!!busy || !st?.set_up} onClick={() => run(false)} autoFocus>{busy === 'now' ? 'Backing up…' : 'Back up now'}</button>
         <button className="btn" disabled={!!busy || !st?.set_up} onClick={() => run(true)}>{busy === 'drill' ? 'Backing up and checking…' : 'Back up and run a restore drill'}</button>
         <button className="btn" onClick={() => downloadFile('/api/backup/download', 'Stockwell books.swbk').then((n) => nav.toast(`Downloaded ${n}`)).catch((e) => nav.toast(e.message, true))}>Download the books (.swbk)</button>
+        {isRealOwner(nav) && <button className="btn" onClick={showKey}>Show the backup key</button>}
       </div>
       <p className="hint">The download is the whole company in one file, not locked: keep it safe. Stockwell on the office PC can open it (Companies → Bring in a Stockwell Cloud backup).</p>
       {st?.runs?.length > 0 && (
@@ -743,7 +816,7 @@ function CloudBackup() {
               <tr key={r.at}>
                 <td>{new Date(r.at).toLocaleString('en-IN')}</td>
                 <td>{r.kind === 'nightly' ? 'Nightly' : 'Back up now'}{r.drill ? ' + drill' : ''}</td>
-                <td>{(r.places ?? []).map((p: any) => <span key={p.place} className={`tag ${p.ok ? 'good' : 'bad'}`} title={p.error ?? ''} style={{ marginRight: 4 }}>{p.place}</span>)}</td>
+                <td>{(r.places ?? []).map((p: any) => <span key={p.place} className={`tag ${p.ok ? 'good' : 'bad'}`} title={p.error ?? ''} style={{ marginRight: 4 }}>{p.place === 'GitHub' ? 'Extra copy' : p.place}</span>)}</td>
                 <td className="num">{r.bytes ? sizeText(r.bytes) : ''}</td>
                 <td>{r.ok ? <span className="tag good">Checked</span> : <span className="tag bad" title={r.error ?? ''}>{r.error ?? r.places?.find((p: any) => !p.ok)?.error ?? r.drill?.error ?? 'Failed'}</span>}</td>
               </tr>
@@ -751,7 +824,7 @@ function CloudBackup() {
           </tbody>
         </table>
       )}
-      <PcCopyKeys />
+      {isRealOwner(nav) && <PcCopyKeys />}
       <CloudUsage />
       {last?.drill && <p className="hint">Last restore drill: {last.drill.ok ? `the copy from ${last.drill.place} came back whole (${last.drill.checked?.vouchers} vouchers, ${last.drill.checked?.ledgers} ledgers).` : last.drill.error}</p>}
     </div>

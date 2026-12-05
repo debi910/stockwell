@@ -107,7 +107,7 @@ describe.runIf(onCloud)('Stockwell Cloud backups', () => {
     fake.fail('drive-token', 400);
     const r = await asJson(await raw('/api/backup', { body: {}, cookie: owner }));
     expect(r.status).toBe(400);
-    expect(r.body.error).toMatch(/^Google Drive: sign in failed \(400\)/);
+    expect(r.body.error).toMatch(/^Google Drive: sign in failed\. .*Connect Google Drive again/);
     expect([...fake.github.assets.values()].length).toBe(before); // replaced today's copy, still one
     const st = (await asJson(await raw('/api/backup/status', { cookie: owner }))).body;
     expect(st.runs[0]).toMatchObject({ ok: false });
@@ -214,7 +214,7 @@ describe.runIf(onCloud)('Stockwell Cloud backups', () => {
       expect((await raw(`/api/cloud-copy-keys/${listed[0].id}`, { method: 'DELETE', cookie: owner })).status).toBe(200);
       const after = JSON.parse((await pc.app.inject({ method: 'POST', url: '/api/cloud-copy/now', payload: {} as never })).body);
       expect(after.ok).toBe(false);
-      expect(after.error).toMatch(/not valid \(it may have been removed\)/);
+      expect(after.error).toMatch(/no longer linked/);
       expect(JSON.parse((await pc.app.inject({ method: 'GET', url: '/api/cloud-copy' })).body).lastGood).toBe(run.at);
     } finally {
       await pc.app.close();

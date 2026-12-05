@@ -1,0 +1,375 @@
+// Working without internet on the office PC (the Windows app linked to Stockwell Cloud).
+//
+// While the internet works, the Windows app shows Stockwell Cloud itself, and every few minutes keeps a fresh copy of
+// each company's books here. When the internet goes, the app opens that copy instead: staff log in with the same names
+// and passwords, see everything, and can make new bills, receipts and other vouchers, and new parties and items.
+// Each of those is noted in an "outbox", and sent up to Stockwell Cloud, in order, as the person who made it, as soon
+// as the internet is back. Then the copy here is refreshed from the cloud, so both hold the same books again.
+//
+// Bills made offline take their own number series (SX/2026-27/1, RX/…), so they can never clash with the bills made
+// online meanwhile, and the number printed on the bill stays its number in the cloud. Changing or deleting older
+// entries, and settings, wait for the internet. A bill the cloud refuses (say, the party's credit limit was used up
+// online meanwhile) is kept there as an optional voucher with the reason, for an Owner or Manager to check.
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { financialYear } from '../core/dates';
+import { VOUCHER_TYPES, type Books, type VoucherType } from './books';
+import type { CompanyStore } from './companies';
+import type { CloudCopy } from './cloudCopy';
+import { unpackSnapshot, type Snapshot } from './snapshot';
+
+export type OutboxKind = 'voucher' | 'ledger' | 'item';
+export interface OutboxItem {
+  n: number;
+  company: string;
+  kind: OutboxKind;
+  /** Its id in the books on this PC. */
+  localId: number;
+  /** Vouchers: the number it was saved (and printed) with. */
+  number?: string;
+  /** Parties and items: the name; vouchers: the party's. */
+  name?: string;
+  /** Vouchers: the amount (paise). */
+  total?: number;
+  type?: string;
+  input: Record<string, unknown>;
+  user: string;
+  at: string;
+  state: 'waiting' | 'sending' | 'sent' | 'kept' | 'failed' | 'dropped';
+  cloudId?: number;
+  cloudNumber?: string;
+  error?: string;
+  tries?: number;
+  sentAt?: string;
+}
+/** The highest ids in a company's books as they came from the cloud: anything above was made on this PC. */
+interface Base { ledger: number; item: number; voucher: number; batch: number }
+interface OutboxFile { next: number; items: OutboxItem[]; base: Record<string, Base>; lastSync?: string; lastError?: string }
+
+export const OFFLINE_REFUSED = 'Stockwell is working without internet now. New bills, receipts and other vouchers, and new parties and items, can be made here and go up to Stockwell Cloud when the internet is back. Changing older entries and settings waits for the internet.';
+
+/** The outbox, kept in a file next to the books (written whole each time, never half). */
+export class Outbox {
+  private data: OutboxFile;
+  constructor(private file: string) {
+    try { this.data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { this.data = { next: 1, items: [], base: {} }; }
+    // A send cut short by the app closing is tried again (the cloud knows a repeat by its key).
+    for (const i of this.data.items) if (i.state === 'sending') i.state = 'waiting';
+  }
+  private save() {
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const tmp = `${this.file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 1));
+    fs.renameSync(tmp, this.file);
+  }
+  get items(): readonly OutboxItem[] { return this.data.items; }
+  get lastSync() { return this.data.lastSync ?? ''; }
+  get lastError() { return this.data.lastError ?? ''; }
+  noteSync(error = '') { this.data.lastSync = new Date().toISOString(); this.data.lastError = error; this.save(); }
+  noteError(error: string) { this.data.lastError = error; this.save(); }
+  add(i: Omit<OutboxItem, 'n' | 'at' | 'state'>): OutboxItem {
+    const item: OutboxItem = { ...i, n: this.data.next++, at: new Date().toISOString(), state: 'waiting' };
+    this.data.items.push(item);
+    this.save();
+    return item;
+  }
+  update(n: number, patch: Partial<OutboxItem>) {
+    const i = this.data.items.find((x) => x.n === n);
+    if (i) { Object.assign(i, patch); this.save(); }
+  }
+  find(company: string, kind: OutboxKind, localId: number) {
+    return [...this.data.items].reverse().find((i) => i.company === company && i.kind === kind && i.localId === localId && i.state !== 'dropped');
+  }
+  waiting(company?: string) { return this.data.items.filter((i) => (i.state === 'waiting' || i.state === 'sending') && (!company || i.company === company)); }
+  base(company: string): Base | null { return this.data.base[company] ?? null; }
+  setBase(company: string, b: Base) { this.data.base[company] = b; this.save(); }
+  dropBase(company: string) { delete this.data.base[company]; this.save(); }
+  /** Done items are kept a week, so the screen can say what went up; then forgotten. */
+  prune(now = Date.now()) {
+    const before = this.data.items.length;
+    this.data.items = this.data.items.filter((i) => i.state === 'waiting' || i.state === 'sending' || now - Date.parse(i.sentAt ?? i.at) < 7 * 86_400_000);
+    if (this.data.items.length !== before) this.save();
+  }
+}
+
+/** The next number of the offline series of a voucher type: SX/2026-27/1, RX/2026-27/1, … */
+export function offlineNumber(books: Books, type: VoucherType, date: string): string {
+  const fy = financialYear(date).label;
+  const head = `${VOUCHER_TYPES[type].prefix}X/${fy}/`;
+  const rows = books.db.prepare(`SELECT number FROM vouchers WHERE type=? AND number LIKE ?`).all(type, `${head}%`) as { number: string }[];
+  let n = 0;
+  for (const r of rows) { const k = Number(r.number.slice(head.length)); if (Number.isInteger(k) && k > n) n = k; }
+  return `${head}${n + 1}`;
+}
+
+export function baseOf(books: Books): Base {
+  const max = (t: string) => (books.db.prepare(`SELECT COALESCE(MAX(id), 0) AS m FROM ${t}`).get() as { m: number }).m;
+  return { ledger: max('ledgers'), item: max('items'), voucher: max('vouchers'), batch: max('batches') };
+}
+
+type Fetch = (req: Request, env?: unknown) => Response | Promise<Response>;
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+const ALWAYS = new Set(['/api/login', '/api/logout', '/api/client-error', '/api/print-ticket', '/api/gst/eway-json', '/api/offline/sync']);
+
+/**
+ * Wraps the PC server: lets through what may be done offline, gives new vouchers their offline number, and notes
+ * each new entry in the outbox.
+ */
+export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outbox; onChange?: () => void }): Fetch {
+  return async (req, env) => {
+    const url = new URL(req.url);
+    const p = url.pathname;
+    if (req.method === 'GET' || req.method === 'HEAD' || !p.startsWith('/api/') || ALWAYS.has(p)) return inner(req, env);
+    const companyId = req.headers.get('x-stockwell-company') || o.store.defaultId();
+    let company: ReturnType<CompanyStore['get']>;
+    try { company = o.store.get(companyId); } catch { return inner(req, env); }
+    const user = () => company.users.fromToken(req.headers.get('x-stockwell-token') ?? undefined)?.name ?? '';
+    const body = async () => { try { return (await req.clone().json()) as Record<string, unknown>; } catch { return null; } };
+    const send = (b: Record<string, unknown>) => {
+      const h = new Headers(req.headers);
+      h.delete('content-length');
+      h.set('content-type', 'application/json');
+      return inner(new Request(req.url, { method: req.method, headers: h, body: JSON.stringify(b) }), env);
+    };
+
+    // A new voucher: the offline series' number, then noted.
+    if (p === '/api/vouchers' && req.method === 'POST') {
+      const b = await body();
+      if (!b) return inner(req, env);
+      const type = String(b.type ?? '') as VoucherType;
+      const real = Object.prototype.hasOwnProperty.call(VOUCHER_TYPES, type) && !VOUCHER_TYPES[type].memo && b.optional !== true;
+      const input: Record<string, unknown> = { ...b, clientKey: typeof b.clientKey === 'string' && b.clientKey ? b.clientKey : `pc-${randomUUID()}` };
+      if (real && typeof b.date === 'string') input.number = offlineNumber(company.books, type, b.date);
+      const res = await send(input);
+      if (res.ok) {
+        const v = await res.clone().json() as { id: number; number: string };
+        if (!o.outbox.find(companyId, 'voucher', v.id)) {
+          const party = (company.books.db.prepare(`SELECT COALESCE(p.name, '') AS name, v.total FROM vouchers v LEFT JOIN ledgers p ON p.id=v.party_id WHERE v.id=?`).get(v.id) as { name: string; total: number } | undefined);
+          o.outbox.add({ company: companyId, kind: 'voucher', localId: v.id, number: v.number, type, name: party?.name || undefined, total: party?.total, input: { ...input, number: v.number }, user: user() });
+          o.onChange?.();
+        }
+      }
+      return res;
+    }
+    // A new party or item.
+    if ((p === '/api/ledgers' || p === '/api/items') && req.method === 'POST') {
+      const b = await body();
+      const res = await inner(req, env);
+      if (res.ok && b) {
+        const made = await res.clone().json() as { id: number; name: string };
+        o.outbox.add({ company: companyId, kind: p === '/api/ledgers' ? 'ledger' : 'item', localId: made.id, name: made.name, input: b, user: user() });
+        o.onChange?.();
+      }
+      return res;
+    }
+    // A voucher made offline and not sent yet may still be corrected, cancelled or deleted.
+    const m = /^\/api\/vouchers\/(\d+)(\/cancel)?$/.exec(p);
+    if (m && ((req.method === 'PUT' && !m[2]) || (req.method === 'POST' && m[2]) || (req.method === 'DELETE' && !m[2]))) {
+      const item = o.outbox.find(companyId, 'voucher', Number(m[1]));
+      if (!item || item.state !== 'waiting') {
+        return json(403, { error: item?.state === 'sending' ? 'This voucher is being sent to Stockwell Cloud right now. Try again in a moment.' : item ? 'This voucher is already in Stockwell Cloud. Change it there when the internet is back.' : OFFLINE_REFUSED, code: 'offline' });
+      }
+      if (req.method === 'PUT') {
+        const b = await body();
+        if (!b) return inner(req, env);
+        const input = { ...b, number: item.number, clientKey: item.input.clientKey };
+        const res = await send(input);
+        if (res.ok) { o.outbox.update(item.n, { input: { ...input, rev: undefined } }); o.onChange?.(); }
+        return res;
+      }
+      const res = await inner(req, env);
+      if (res.ok) { o.outbox.update(item.n, { state: 'dropped', sentAt: new Date().toISOString() }); o.onChange?.(); }
+      return res;
+    }
+    return json(403, { error: OFFLINE_REFUSED, code: 'offline' });
+  };
+}
+
+/** Rewrites a voucher's ids from this PC's books to the cloud's: parties, items and orders made offline get their new ids. */
+export function forCloud(input: Record<string, unknown>, books: Books, base: Base, ids: { ledger: Map<number, number>; item: Map<number, number>; voucher: Map<number, number> }): { input: Record<string, unknown> } | { missing: string } {
+  const out = JSON.parse(JSON.stringify(input)) as Record<string, any>;
+  delete out.rev;
+  let missing = '';
+  const ledger = (id: unknown) => {
+    const n = Number(id);
+    if (!n || n <= base.ledger) return id;
+    if (ids.ledger.has(n)) return ids.ledger.get(n);
+    missing ||= `the party or ledger "${(books.db.prepare(`SELECT name FROM ledgers WHERE id=?`).get(n) as { name?: string } | undefined)?.name ?? n}", which could not be sent`;
+    return id;
+  };
+  const item = (id: unknown) => {
+    const n = Number(id);
+    if (!n || n <= base.item) return id;
+    if (ids.item.has(n)) return ids.item.get(n);
+    missing ||= `the item "${(books.db.prepare(`SELECT name FROM items WHERE id=?`).get(n) as { name?: string } | undefined)?.name ?? n}", which could not be sent`;
+    return id;
+  };
+  for (const k of ['partyId', 'accountId']) if (out[k] !== undefined && out[k] !== null) out[k] = ledger(out[k]);
+  for (const list of ['entries', 'taxLines', 'charges']) if (Array.isArray(out[list])) for (const l of out[list]) if (l && l.ledgerId !== undefined) l.ledgerId = ledger(l.ledgerId);
+  if (Array.isArray(out.lines)) {
+    for (const l of out.lines) {
+      if (!l) continue;
+      // A batch goes by its number, which is the same in both books (ids differ for batches made offline).
+      if (l.batchId) {
+        const b = books.db.prepare(`SELECT batch_no, expiry_date, mfg_date FROM batches WHERE id=?`).get(Number(l.batchId)) as { batch_no: string; expiry_date: string | null; mfg_date: string | null } | undefined;
+        if (b) { delete l.batchId; l.batchNo = b.batch_no; l.expiryDate ??= b.expiry_date; l.mfgDate ??= b.mfg_date; }
+      }
+      if (l.itemId !== undefined) l.itemId = item(l.itemId);
+    }
+  }
+  if (out.againstId) {
+    const n = Number(out.againstId);
+    if (n > base.voucher) { if (ids.voucher.has(n)) out.againstId = ids.voucher.get(n); else delete out.againstId; }
+  }
+  return missing ? { missing } : { input: out };
+}
+
+export interface OfflineStatus {
+  online: boolean;
+  url: string;
+  linked: boolean;
+  waiting: number;
+  lastSync: string;
+  lastError: string;
+  recent: { n: number; kind: OutboxKind; number?: string; name?: string; total?: number; type?: string; user: string; at: string; state: OutboxItem['state']; cloudNumber?: string; error?: string }[];
+}
+
+/** Sends the outbox up and keeps the copy here fresh. */
+export class OfflineSync {
+  /** Set by the Windows app: can Stockwell Cloud be reached? */
+  online = false;
+  /** Set by the Windows app: is someone working in the offline books right now? (Then they are not swapped.) */
+  viewing = false;
+  private busy: Promise<void> | null = null;
+
+  constructor(private o: { store: CompanyStore; outbox: Outbox; copy: CloudCopy; fetchImpl?: typeof fetch; log?: (where: string, e: unknown) => void }) {}
+
+  private timers: NodeJS.Timeout[] = [];
+  /** Waiting entries go up within a minute of the internet coming back; the copy here is refreshed every 10 minutes. */
+  start(copyEveryMs = 10 * 60_000) {
+    this.stop();
+    const t1 = setInterval(() => { if (this.online && this.o.outbox.waiting().length) this.sync().catch(() => {}); }, 60_000);
+    const t2 = setInterval(() => { if (this.online) this.sync().catch(() => {}); }, copyEveryMs);
+    for (const t of [t1, t2]) { t.unref?.(); this.timers.push(t); }
+  }
+  stop() { for (const t of this.timers) clearInterval(t); this.timers = []; }
+
+  status(): OfflineStatus {
+    this.o.outbox.prune();
+    const s = this.o.copy.state();
+    return {
+      online: this.online, url: s.url, linked: !!s.key,
+      waiting: this.o.outbox.waiting().length, lastSync: this.o.outbox.lastSync, lastError: this.o.outbox.lastError,
+      recent: this.o.outbox.items.slice(-50).reverse().filter((i) => i.state !== 'dropped').map((i) => ({ n: i.n, kind: i.kind, number: i.number, name: i.name, total: i.total, type: i.type, user: i.user, at: i.at, state: i.state, cloudNumber: i.cloudNumber, error: i.error })),
+    };
+  }
+
+  /** Sends what is waiting, then refreshes the copy here (each company only once nothing of it is waiting). */
+  sync(): Promise<void> {
+    this.busy ??= (async () => {
+      try {
+        await this.push();
+        await this.o.copy.run();
+      } catch (e) { this.o.log?.('offline sync', e); }
+    })().finally(() => { this.busy = null; });
+    return this.busy;
+  }
+
+  /** Sends the waiting entries, oldest first. Stops at the first one the cloud cannot be reached for. */
+  async push(): Promise<{ sent: number; failed: number }> {
+    const s = this.o.copy.state();
+    const doFetch = this.o.fetchImpl ?? fetch;
+    let sent = 0, failed = 0;
+    if (!s.url || !s.key) return { sent, failed };
+    for (const item of [...this.o.outbox.waiting()]) {
+      if (item.state !== 'waiting') continue;
+      let company: ReturnType<CompanyStore['get']>;
+      try { company = this.o.store.get(item.company); } catch { this.o.outbox.update(item.n, { state: 'failed', error: 'The company is no longer on this PC.' }); failed++; continue; }
+      const base = this.o.outbox.base(item.company) ?? { ledger: Infinity, item: Infinity, voucher: Infinity, batch: Infinity };
+      const done = this.o.outbox.items.filter((i) => i.company === item.company && (i.state === 'sent' || i.state === 'kept') && i.cloudId);
+      const ids = {
+        ledger: new Map(done.filter((i) => i.kind === 'ledger').map((i) => [i.localId, i.cloudId!])),
+        item: new Map(done.filter((i) => i.kind === 'item').map((i) => [i.localId, i.cloudId!])),
+        voucher: new Map(done.filter((i) => i.kind === 'voucher' && i.state === 'sent').map((i) => [i.localId, i.cloudId!])),
+      };
+      let input = item.input;
+      if (item.kind === 'voucher') {
+        const t = forCloud(item.input, company.books, base, ids);
+        if ('missing' in t) { this.o.outbox.update(item.n, { state: 'failed', error: `It uses ${t.missing}.`, sentAt: new Date().toISOString() }); failed++; continue; }
+        input = t.input;
+      }
+      this.o.outbox.update(item.n, { state: 'sending' });
+      let res: Response;
+      try {
+        res = await doFetch(`${s.url}/api/copy/companies/${item.company}/offline`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${s.key}` },
+          body: JSON.stringify({ user: item.user, kind: item.kind, input }),
+          signal: AbortSignal.timeout(60_000),
+        });
+      } catch (e) {
+        this.o.outbox.update(item.n, { state: 'waiting' });
+        this.o.outbox.noteError(`Stockwell Cloud could not be reached (${(e as Error).message}).`);
+        break;
+      }
+      const body = await res.json().catch(() => ({})) as { id?: number; number?: string; error?: string; kept?: { id: number; number: string } };
+      if (res.ok && body.id) {
+        this.o.outbox.update(item.n, { state: 'sent', cloudId: body.id, cloudNumber: body.number ?? item.number, error: undefined, sentAt: new Date().toISOString() });
+        sent++;
+      } else if (res.status >= 500 || res.status === 401 || res.status === 429) {
+        // The cloud is unwell, or this PC was unlinked: try again later, nothing is lost.
+        const tries = (item.tries ?? 0) + 1;
+        this.o.outbox.update(item.n, { state: 'waiting', tries, error: body.error ?? `Stockwell Cloud answered ${res.status}.` });
+        this.o.outbox.noteError(body.error ?? `Stockwell Cloud answered ${res.status}.`);
+        break;
+      } else if (body.kept) {
+        this.o.outbox.update(item.n, { state: 'kept', cloudId: body.kept.id, cloudNumber: body.kept.number, error: body.error ?? 'Refused', sentAt: new Date().toISOString() });
+        failed++;
+      } else {
+        this.o.outbox.update(item.n, { state: 'failed', error: body.error ?? `Stockwell Cloud answered ${res.status}.`, sentAt: new Date().toISOString() });
+        failed++;
+      }
+    }
+    if (!this.o.outbox.waiting().length) this.o.outbox.noteSync();
+    return { sent, failed };
+  }
+
+  /** Called with each fresh copy from the cloud: it becomes the books here, unless entries of it still wait. */
+  install(id: string, snap: Snapshot) {
+    if (this.viewing || this.o.outbox.waiting(id).length) return false;
+    this.o.store.install(id, snap);
+    this.o.outbox.setBase(id, baseOf(this.o.store.get(id).books));
+    return true;
+  }
+
+  /**
+   * At start: a company whose copy was never made into working books here (the PC was linked from the setup page,
+   * then the internet went) gets the newest backup copy kept on this PC.
+   */
+  installFromFiles() {
+    const root = this.o.copy.folder();
+    let dirs: string[] = [];
+    try { dirs = fs.readdirSync(root).filter((d) => /^\d{6} /.test(d)); } catch { return; }
+    for (const d of dirs) {
+      const id = d.slice(0, 6);
+      if (this.o.outbox.base(id)) continue;
+      const newest = fs.readdirSync(path.join(root, d)).filter((n) => n.endsWith('.swbk')).sort().pop();
+      if (!newest) continue;
+      try {
+        const bytes = new Uint8Array(fs.readFileSync(path.join(root, d, newest)));
+        unpackSnapshot(bytes).then((snap) => { if (!this.o.outbox.base(id)) { this.install(id, snap); this.keepOnly(dirs.map((x) => x.slice(0, 6))); } }).catch((e) => this.o.log?.('offline copy', e));
+      } catch (e) { this.o.log?.('offline copy', e); }
+    }
+  }
+
+  /** Companies no longer in the cloud (and the empty one made at first start) are taken off this PC. */
+  keepOnly(ids: string[]) {
+    if (this.viewing) return;
+    for (const c of this.o.store.list()) {
+      if (ids.includes(c.id) || this.o.outbox.waiting(c.id).length) continue;
+      this.o.store.remove(c.id);
+      this.o.outbox.dropBase(c.id);
+    }
+  }
+}

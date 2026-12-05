@@ -13,6 +13,7 @@ import { CompanyStore, companyContext, perCompany, type Company } from './compan
 import { rawDatabase } from './db';
 import { fileFromBody, unpackSnapshot } from './snapshot';
 import { CloudCopy } from './cloudCopy';
+import { OfflineSync, Outbox, offlineGate } from './offline';
 import { Books, BooksError } from './books';
 import { fetchTallyCompanies } from './tally';
 import { importJob, startTallyImport } from './tallyImport';
@@ -38,6 +39,8 @@ export interface AppOptions {
   exportDir?: string;
   /** Start the hourly copy from Stockwell Cloud when it is switched on (the desktop app; off in tests). */
   cloudCopyTimer?: boolean;
+  /** The Windows app linked to Stockwell Cloud: these books are its copy, for working without internet (offline.ts). */
+  offline?: boolean;
 }
 
 /** Appends one line to the error log; never throws (a full disk must not crash the server). */
@@ -142,7 +145,7 @@ function staticFile(uiDir: string, pathname: string): Response {
   return new Response(fs.readFileSync(file), { status: 200, headers: h });
 }
 
-export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books: Books; users: Users; store: CompanyStore }> {
+export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books: Books; users: Users; store: CompanyStore; cloudCopy: CloudCopy | null; sync: OfflineSync | null }> {
   const store = new CompanyStore({ dataDir: opts.dataDir, dbPath: opts.dbPath });
   // Every route works on the company the request names; outside a request (or with no name) it is the default company.
   const current = (): Company => companyContext.getStore() ?? store.get(store.defaultId());
@@ -203,7 +206,19 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
   }, { bodyLimit: 300 * 1024 * 1024 });
 
   // ----- the hourly copy of Stockwell Cloud on this PC (the main PC with a data folder only) -----
-  const cloudCopy = opts.dataDir ? new CloudCopy(opts.dataDir) : null;
+  let sync: OfflineSync | null = null;
+  const outbox = opts.offline && opts.dataDir ? new Outbox(path.join(opts.dataDir, 'offline-outbox.json')) : null;
+  const cloudCopy = opts.dataDir ? new CloudCopy(opts.dataDir, fetch, outbox ? {
+    onCopy: (id, snap) => { sync?.install(id, snap); },
+    onList: (ids) => sync?.keepOnly(ids),
+    fileEveryMs: 55 * 60_000,
+  } : {}) : null;
+  if (outbox && cloudCopy) sync = new OfflineSync({ store, outbox, copy: cloudCopy, log: host.logError });
+  if (sync) {
+    const s = sync;
+    r.get('/api/offline/status', async () => s.status());
+    r.post('/api/offline/sync', async () => { await s.sync(); return s.status(); });
+  }
   const needCopy = () => cloudCopy ?? (() => { throw new BooksError('Copies from Stockwell Cloud are kept by the desktop app on the main PC.'); })();
   r.get('/api/cloud-copy', async () => needCopy().view());
   r.put('/api/cloud-copy', async (req) => {
@@ -212,7 +227,11 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
     return needCopy().set({ on: b.on !== false, url: String(b.url ?? ''), key: typeof b.key === 'string' ? b.key : '', keepKey: true, dir: typeof b.dir === 'string' ? b.dir : '' });
   });
   r.post('/api/cloud-copy/now', async () => needCopy().run());
-  if (cloudCopy && opts.cloudCopyTimer) cloudCopy.schedule();
+  r.post('/api/cloud-copy/link', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    return needCopy().link({ url: b.url, code: b.code, label: b.label ?? os.hostname() });
+  });
+  if (cloudCopy && opts.cloudCopyTimer && !sync) cloudCopy.schedule();
 
   // ----- TallyPrime, export folders and backups: the PC only -----
   const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 100) : undefined);
@@ -250,9 +269,9 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
   // Folders on this (main) PC that a cloud drive keeps in step with the internet, e.g. Google Drive for desktop.
   r.get('/api/backup/cloud-folders', async () => cloudFolders());
 
-  const app = new Hono<{ Bindings: NodeBindings }>();
-  r.mount(app as unknown as Hono);
-  app.all('*', (c) => {
+  const inner = new Hono<{ Bindings: NodeBindings }>();
+  r.mount(inner as unknown as Hono);
+  inner.all('*', (c) => {
     const p = new URL(c.req.url).pathname;
     if (p.startsWith('/api/') || p === '/api' || !opts.uiDir || !fs.existsSync(opts.uiDir) || !['GET', 'HEAD'].includes(c.req.method)) {
       const h = new Headers({ 'content-type': 'application/json; charset=utf-8' });
@@ -263,7 +282,14 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
     return staticFile(opts.uiDir, p);
   });
 
-  return { app: new PcServer(app, () => { cloudCopy?.stop(); store.closeAll(); }), books, users, store };
+  // Without internet (the Windows app linked to the cloud): only new entries are let through, and each is noted.
+  let app = inner;
+  if (sync && outbox) {
+    const gate = offlineGate((req, env) => inner.fetch(req, env as NodeBindings), { store, outbox });
+    app = new Hono<{ Bindings: NodeBindings }>();
+    app.all('*', (c) => gate(c.req.raw, c.env));
+  }
+  return { app: new PcServer(app, () => { cloudCopy?.stop(); sync?.stop(); store.closeAll(); }), books, users, store, cloudCopy, sync };
 }
 
 /** Folders a cloud drive app keeps in step with the internet on this PC (Google Drive first: it is free up to 15 GB). */

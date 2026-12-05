@@ -10,9 +10,11 @@ export interface FakeServices {
   /** The --var settings that point Stockwell Cloud here. */
   vars: Record<string, string>;
   github: { releases: { id: number; name: string; draft: boolean }[]; assets: Map<string, FakeFile & { release: number }> };
-  drive: { files: Map<string, FakeFile>; tokensIssued: number };
+  drive: { files: Map<string, FakeFile>; tokensIssued: number; revoked: number; lastAuth?: Record<string, string> };
   /** Every request seen, as "METHOD path". */
   log: string[];
+  /** A stand-in for Cloudflare's AI (AI_TEST_URL = `${base}/ai`): answers with the first matching reply. */
+  ai: { calls: { model: string; question: string; system: string }[]; replies: [RegExp, string][]; paidOnly: Set<string>; usedUp: boolean };
   /** Make the next matching requests fail: e.g. fail('drive-token', 401), fail('github-upload', 500), fail('drive-corrupt'). */
   fail(what: 'drive-token' | 'drive-upload' | 'github-upload' | 'github-corrupt' | 'drive-corrupt', status?: number, times?: number): void;
   close(): Promise<void>;
@@ -29,8 +31,9 @@ const readBody = (req: http.IncomingMessage) => new Promise<Buffer>((resolve) =>
 export async function startFakeServices(): Promise<FakeServices> {
   let nextId = 1000;
   const github: FakeServices['github'] = { releases: [], assets: new Map() };
-  const drive: FakeServices['drive'] = { files: new Map(), tokensIssued: 0 };
+  const drive: FakeServices['drive'] = { files: new Map(), tokensIssued: 0, revoked: 0 };
   const log: string[] = [];
+  const ai: FakeServices['ai'] = { calls: [], replies: [], paidOnly: new Set(), usedUp: false };
   const faults = new Map<string, { status: number; times: number }>();
   const fault = (what: string) => {
     const f = faults.get(what);
@@ -80,6 +83,12 @@ export async function startFakeServices(): Promise<FakeServices> {
           const a = github.assets.get(m[1]);
           if (!a) return send(res, 404, { message: 'Not Found' });
           if (req.method === 'DELETE') { github.assets.delete(m[1]); return send(res, 204); }
+          if (req.method === 'PATCH') {
+            const name = String(JSON.parse(body.toString()).name);
+            if ([...github.assets.values()].some((x) => x.release === a.release && x.name === name && x.id !== a.id)) return send(res, 422, { message: 'Validation Failed' });
+            a.name = name;
+            return send(res, 200, { id: Number(a.id), name: a.name, size: a.bytes.length });
+          }
           if (req.headers.accept !== 'application/octet-stream') return send(res, 200, { id: Number(a.id), name: a.name });
           const bytes = Buffer.from(a.bytes);
           if (fault('github-corrupt')) bytes[bytes.length - 1] ^= 1;
@@ -87,11 +96,37 @@ export async function startFakeServices(): Promise<FakeServices> {
         }
         return send(res, 404, { message: 'Not Found' });
       }
+      // ----- Cloudflare's AI -----
+      if (p === '/ai' && req.method === 'POST') {
+        const b = JSON.parse(body.toString()) as { model: string; messages: { role: string; content: string }[] };
+        const question = b.messages[b.messages.length - 1].content;
+        ai.calls.push({ model: b.model, question, system: b.messages[0].content });
+        if (ai.usedUp) return send(res, 429, { error: '4006: you have used up your daily free allocation of 10,000 neurons' });
+        if (ai.paidOnly.has(b.model)) return send(res, 400, { error: '5018: This model is only available on the Workers Paid plan' });
+        const hit = ai.replies.find(([re]) => re.test(question));
+        return send(res, 200, { response: hit ? hit[1] : '{"do":"unknown","answer":"I am not sure."}' });
+      }
       // ----- Google -----
+      // Google's sign-in page, as if the person signed in and pressed Allow: straight back with a code.
+      if (p === '/google/auth' && req.method === 'GET') {
+        const q = new URL(req.url ?? '', base).searchParams;
+        if (q.get('client_id') !== G_CLIENT || !q.get('scope')?.includes('auth/drive.file') || q.get('access_type') !== 'offline') return send(res, 400, { error: 'invalid_request' });
+        drive.lastAuth = Object.fromEntries(q);
+        const back = new URL(q.get('redirect_uri') ?? '');
+        back.searchParams.set(q.get('deny') ? 'error' : 'code', q.get('deny') ? 'access_denied' : 'fake-code');
+        back.searchParams.set('state', q.get('state') ?? '');
+        res.writeHead(302, { location: back.toString() }); return res.end();
+      }
+      if (p === '/google/revoke' && req.method === 'POST') { drive.revoked++; return send(res, 200, {}); }
       if (p === '/google/token' && req.method === 'POST') {
         const st = fault('drive-token');
         if (st) return send(res, st, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
         const f = new URLSearchParams(body.toString());
+        if (f.get('grant_type') === 'authorization_code') {
+          if (f.get('code') !== 'fake-code' || f.get('client_id') !== G_CLIENT || f.get('client_secret') !== G_SECRET || !f.get('redirect_uri')?.endsWith('/api/drive/callback')) return send(res, 400, { error: 'invalid_grant' });
+          const idToken = ['e30', Buffer.from(JSON.stringify({ email: 'samal.distributors@gmail.com' })).toString('base64url'), 'sig'].join('.');
+          return send(res, 200, { access_token: G_ACCESS, refresh_token: G_REFRESH, id_token: idToken, scope: 'https://www.googleapis.com/auth/drive.file openid https://www.googleapis.com/auth/userinfo.email', token_type: 'Bearer' });
+        }
         if (f.get('client_id') !== G_CLIENT || f.get('client_secret') !== G_SECRET || f.get('refresh_token') !== G_REFRESH || f.get('grant_type') !== 'refresh_token') return send(res, 400, { error: 'invalid_grant' });
         drive.tokensIssued++;
         return send(res, 200, { access_token: G_ACCESS, expires_in: 3599, token_type: 'Bearer' });
@@ -151,10 +186,10 @@ export async function startFakeServices(): Promise<FakeServices> {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
-    base, github, drive, log,
+    base, github, drive, log, ai,
     vars: {
       GITHUB_BACKUP_TOKEN: GH_TOKEN, GITHUB_BACKUP_REPO: 'samal/books-backup', GITHUB_API: `${base}/gh`, GITHUB_UPLOADS: `${base}/ghup`,
-      GDRIVE_CLIENT_ID: G_CLIENT, GDRIVE_CLIENT_SECRET: G_SECRET, GDRIVE_REFRESH_TOKEN: G_REFRESH, GOOGLE_TOKEN_URL: `${base}/google/token`, GDRIVE_API: `${base}/google`,
+      GDRIVE_CLIENT_ID: G_CLIENT, GDRIVE_CLIENT_SECRET: G_SECRET, GDRIVE_REFRESH_TOKEN: G_REFRESH, GOOGLE_TOKEN_URL: `${base}/google/token`, GDRIVE_API: `${base}/google`, GOOGLE_AUTH_URL: `${base}/google/auth`, GOOGLE_REVOKE_URL: `${base}/google/revoke`,
     },
     fail(what, status = 500, times = 1) { faults.set(what, { status, times }); },
     close: () => new Promise((r) => server.close(() => r())),

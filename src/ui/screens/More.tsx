@@ -218,7 +218,7 @@ export function Godowns({ active }: { active: boolean }) {
     if (!name || name === g.name) return;
     try { await api.put(`/api/godowns/${g.id}`, { name }); load(); } catch (e: any) { nav.toast(e.message, true); }
   };
-  const { sel, setSel } = useRows(list, (g) => (isOwner(nav) ? rename(g) : undefined));
+  const { sel, setSel } = useRows(list, (g) => rename(g));
   const remove = async () => {
     const g = list[sel];
     if (!g || !(await confirmBox(`Delete godown "${g.name}"?`, { yes: 'Delete', no: 'Keep', danger: true }))) return;

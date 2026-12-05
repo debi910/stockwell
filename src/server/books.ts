@@ -7,7 +7,7 @@ import { formatINR } from '../core/money';
 import type { Nature } from '../core/groups';
 
 /** Who is making the current request, so the edit log can name them. */
-export const currentUser = new AsyncLocalStorage<{ id: number; name: string; role: 'owner' | 'operator' } | null>();
+export const currentUser = new AsyncLocalStorage<{ id: number; name: string; role: 'owner' | 'manager' | 'operator' } | null>();
 
 export class BooksError extends Error {
   status = 400;
@@ -367,7 +367,11 @@ export class Books {
       const v = (l as Record<string, unknown>)[k];
       if (v !== undefined && v !== null && typeof v !== 'string') fail(`The ledger's ${k.replace('_', ' ')} must be text.`);
     }
-    if (l.name !== undefined) l.name = (l.name ?? '').trim().slice(0, 100) || fail('Ledger name is required.');
+    if (l.name !== undefined) {
+      l.name = (l.name ?? '').trim() || fail('Ledger name is required.');
+      // Never cut a name short: a party's bills from Tally must find it under the same name.
+      if (l.name.length > 250) fail('A ledger name can be at most 250 letters.');
+    }
     if (l.state_code) {
       l.state_code = String(l.state_code).trim().padStart(2, '0');
       const n = Number(l.state_code);
@@ -442,8 +446,21 @@ export class Books {
     })();
   }
 
+  /** A master's edit count (its last line in the edit log), so two people editing it at once cannot undo each other. */
+  rev(entity: 'ledger' | 'item', id: number): number {
+    return (this.db.prepare(`SELECT COALESCE(MAX(id),0) r FROM audit WHERE entity=? AND entity_id=?`).get(entity, id) as { r: number }).r;
+  }
+
+  private checkRev(entity: 'ledger' | 'item', id: number, name: string, patch: unknown) {
+    const r = (patch as { rev?: unknown } | null)?.rev;
+    if (r !== undefined && r !== null && Number(r) !== this.rev(entity, id)) {
+      fail(`"${name}" was changed by someone else after you opened it. Press Esc and open it again to see the change, then make yours.`);
+    }
+  }
+
   updateLedger(id: number, patch: Partial<Ledger>) {
     const before = this.ledger(id);
+    this.checkRev('ledger', id, before.name, patch);
     if (['cgst', 'sgst', 'igst', 'roundoff'].includes(before.tax_kind ?? '')) { patch = { ...patch }; delete patch.tax_kind; }
     const l = this.cleanLedger(patch);
     if (l.name && l.name.toLowerCase() !== before.name.toLowerCase() && this.ledgerByName(l.name)) fail(`A ledger named "${l.name}" already exists.`);
@@ -824,7 +841,8 @@ export class Books {
   }
 
   private createItemRow(input: Partial<Item> & { name: string; unit_id: number }) {
-    const name = input.name?.trim() || fail('Item name is required.');
+    const name = (typeof input?.name === 'string' ? input.name.trim() : '') || fail('Item name is required.');
+    if (name.length > 250) fail('An item name can be at most 250 letters.');
     this.checkItem(input);
     if (this.db.prepare(`SELECT id FROM items WHERE name=?`).get(name)) fail(`An item named "${name}" already exists.`);
     const cols = ITEM_COLS;
@@ -841,6 +859,7 @@ export class Books {
 
   updateItem(id: number, patch: Partial<Item>) {
     return this.db.transaction(() => {
+      this.checkRev('item', id, this.item(id).name, patch);
       const lows = this.stockLows([id]);
       const r = this.updateItemRow(id, patch);
       this.assertStockKept(lows, [id], `With the new opening stock,`);
@@ -860,6 +879,7 @@ export class Books {
     if ('alt_unit_id' in patch && !patch.alt_unit_id) { patch.alt_unit_id = null; patch.alt_conv = 0; if (!keys.includes('alt_conv')) keys.push('alt_conv'); }
     if (patch.name !== undefined) {
       patch.name = String(patch.name).trim() || fail('Item name is required.');
+      if (patch.name.length > 250) fail('An item name can be at most 250 letters.');
       const other = this.db.prepare(`SELECT id FROM items WHERE name=? AND id<>?`).get(patch.name, id);
       if (other) fail(`An item named "${patch.name}" already exists.`);
     }
@@ -960,12 +980,12 @@ export class Books {
 
   updateVoucher(id: number, input: VoucherInput & { rev?: number }) {
     return this.db.transaction(() => {
-      if (!this.db.prepare(`SELECT 1 FROM vouchers WHERE id=?`).get(id)) fail('This voucher is no longer in the books: it was deleted, perhaps on another PC. Press Esc to leave it.');
+      if (!this.db.prepare(`SELECT 1 FROM vouchers WHERE id=?`).get(id)) fail('This voucher is no longer in the books: someone else deleted it. Press Esc to leave it.');
       const before = this.voucher(id);
       if (before.cancelled) fail('A cancelled voucher cannot be changed.');
       // Two PCs with the same voucher open: the second save must not quietly undo the first.
       if (input.rev !== undefined && input.rev !== null && Number(input.rev) !== before.rev) {
-        fail(`${before.number} was changed on another PC after you opened it. Press Esc and open it again to see the change, then make yours.`);
+        fail(`${before.number} was changed by someone else after you opened it. Press Esc and open it again to see the change, then make yours.`);
       }
       const touched = [...this.itemsOf(id), ...this.lineItemIds(input)];
       const since = typeof input?.date === 'string' && input.date < before.date ? input.date : before.date;
@@ -1293,7 +1313,9 @@ export class Books {
     else {
       // New voucher, one moved into another financial year, or an optional one made regular: next number of the series.
       numbering = this.nextNumber(type, input.date);
-      if (typed && (!existing || typed !== existing.number) && !typed.startsWith('OPT/')) numbering.number = typed;
+      // A number typed in another form (or an office PC's offline series, SX/…) is not part of the regular series:
+      // it must not use up the series' next number, or the series would have a gap.
+      if (typed && (!existing || typed !== existing.number) && !typed.startsWith('OPT/') && typed !== numbering.number) numbering = { number: typed, seq: 0 };
     }
     if (numbering.number.length > 40) fail('The voucher number is too long.');
     if (type === 'sales' && !optional && numbering.number.length > 16) fail('A GST invoice number can have at most 16 characters.');
@@ -1554,7 +1576,7 @@ export class Books {
       // Credit control: a sale that takes the party past its credit limit, or to a party with overdue bills, needs the owner.
       if (type === 'sales' && !optional && (party.credit_limit > 0 || party.block_overdue)) {
         const user = currentUser.getStore();
-        const mayOverride = !user || user.role === 'owner';
+        const mayOverride = !user || user.role !== 'operator';
         if (!(input.overrideCredit && mayOverride)) {
           const bal = (this.db.prepare(`SELECT COALESCE(SUM(e.amount),0) s FROM entries e JOIN vouchers v ON v.id=e.voucher_id
             WHERE e.ledger_id=? AND v.cancelled=0 AND v.optional=0 AND v.id<>?`).get(party.id, excludeId) as { s: number }).s + party.opening;

@@ -183,8 +183,8 @@ table.lines tr.empty td { height: 26px; }
 
 /* ---------- login ---------- */
 .topbar .user { background: rgba(255, 255, 255, .12); padding: 3px 10px; border-radius: 12px; font-size: 12px; }
-.login { height: 100%; display: flex; align-items: center; justify-content: center; background: var(--navy); }
-.login-card { width: 340px; background: var(--paper); border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 50px rgba(0, 0, 0, .3); animation: pop-in 180ms var(--ease-out); }
+.login { height: 100%; display: flex; align-items: center; justify-content: center; background: radial-gradient(1200px 600px at 20% 10%, #2c5282 0%, transparent 60%), radial-gradient(900px 500px at 90% 100%, #27466f 0%, transparent 55%), var(--navy); }
+.login-card { width: 360px; background: var(--paper); border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 50px rgba(0, 0, 0, .3); animation: pop-in 180ms var(--ease-out); }
 .login-card label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
 .login-card input.f { border: 1px solid var(--line); padding: 7px 9px; font-size: 14px; }
 .login-card .btn { padding: 8px; font-size: 14px; }
@@ -242,3 +242,82 @@ ol.codes { columns: 2; max-width: 360px; font-size: 15px; letter-spacing: .04em;
 .ph-row b { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .phone .bad { color: var(--bad); }
 .ph-note { padding: 16px; text-align: center; }
+.dash-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px; }
+.login-title { margin: -6px 0 6px; color: var(--muted); font-size: 13px; }
+.login-card .btn.primary { margin-top: 4px; }
+.dash-hello { display: flex; align-items: baseline; gap: 10px; margin: 0 0 12px; }
+.dash-hello h2 { margin: 0; font-size: 18px; color: var(--navy); }
+.dash-hello .subtle { font-size: 13px; }
+
+/* ---------- backup setup (Stockwell Cloud, asked on opening) ---------- */
+.setup-wizard { max-width: 720px; margin: 8px auto 24px; display: flex; flex-direction: column; gap: 12px; }
+.setup-head h2 { margin: 0 0 4px; color: var(--navy); font-size: 20px; }
+.setup-head .hint { font-size: 13px; line-height: 1.5; margin: 0 0 10px; }
+.setup-progress { height: 6px; background: var(--line-soft); border-radius: 3px; overflow: hidden; }
+.setup-progress span { display: block; height: 100%; background: var(--good); border-radius: 3px; transition: width 300ms var(--ease-out); }
+.setup-step { display: flex; gap: 14px; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.setup-step.is-done { border-color: var(--good); background: linear-gradient(0deg, var(--good-soft), var(--good-soft)) padding-box; }
+.setup-num { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: var(--navy); color: #fff; }
+.setup-step.is-done .setup-num { background: var(--good); }
+.setup-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.setup-body h3 { margin: 4px 0 0; font-size: 15px; }
+.setup-body p { margin: 0; line-height: 1.5; }
+.setup-key { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; align-self: stretch; }
+.setup-key code { user-select: all; word-break: break-all; font-size: 13px; background: var(--navy-soft); padding: 6px 8px; border-radius: 6px; }
+.setup-foot { display: flex; align-items: center; gap: 8px; }
+.link-code { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; align-self: stretch; }
+.link-code .steps { margin: 0; }
+.link-pair { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-end; }
+.link-addr { font-size: 15px; font-weight: 600; color: var(--navy); user-select: all; }
+.link-digits { font-size: 28px; font-weight: 700; letter-spacing: .12em; font-variant-numeric: tabular-nums; color: var(--navy); background: var(--navy-soft); padding: 4px 12px; border-radius: 8px; user-select: all; }
+
+/* ---------- Ask Stockwell (chat panel from the right) ---------- */
+.ask-open-btn { display: inline-flex; align-items: center; gap: 6px; background: rgba(255, 255, 255, .12); color: #fff; border: 1px solid rgba(255, 255, 255, .25); border-radius: 999px; padding: 4px 12px; cursor: pointer; font-weight: 500; font-size: 12.5px; transition: background 150ms ease-out; }
+.ask-open-btn:hover { background: rgba(255, 255, 255, .22); }
+.ask-open-btn span { color: var(--amber); }
+.ask-back { position: fixed; inset: 0; z-index: 45; background: rgba(27, 36, 48, .18); animation: fade-in 150ms ease-out; }
+.ask { position: absolute; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); background: var(--paper); display: flex; flex-direction: column; box-shadow: -12px 0 32px rgba(27, 36, 48, .18); animation: ask-in 220ms var(--ease-out); }
+@keyframes ask-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+.ask-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line-soft); }
+.ask-head h2 { margin: 0; font-size: 15px; }
+.ask-sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.ask-mark { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(135deg, var(--navy), var(--navy-2)); color: var(--amber); font-size: 16px; }
+.ask-x { border: 0; background: none; font-size: 22px; line-height: 1; color: var(--muted); cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+.ask-x:hover, .ask-head .ghost:hover { background: var(--line-soft); }
+.ask-head .ghost { border-color: transparent; background: none; color: var(--muted); }
+.ask-body { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; background: var(--cream); }
+.ask-hello p { margin: 4px 0 12px; color: var(--ink); line-height: 1.5; }
+.ask-me { align-self: flex-end; max-width: 85%; background: var(--navy); color: #fff; padding: 8px 12px; border-radius: 14px 14px 4px 14px; white-space: pre-wrap; animation: pop-in 150ms var(--ease-out); }
+.ask-bot { align-self: flex-start; max-width: 100%; background: var(--paper); border: 1px solid var(--line-soft); padding: 10px 12px; border-radius: 14px 14px 14px 4px; box-shadow: 0 1px 2px rgba(27, 36, 48, .05); animation: pop-in 150ms var(--ease-out); }
+.ask-text { white-space: pre-wrap; line-height: 1.5; }
+.ask-err { border-color: var(--danger-soft); background: var(--danger-soft); color: var(--danger); }
+.ask-note { font-size: 12px; color: #7a5200; background: var(--amber-soft); border-radius: 6px; padding: 5px 8px; margin-bottom: 8px; }
+.ask-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12.5px; }
+.ask-table th { text-align: left; color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--line); padding: 4px 6px; }
+.ask-table td { padding: 4px 6px; border-bottom: 1px solid var(--line-soft); }
+.ask-table th.num, .ask-table td.num { text-align: right; }
+.ask-open { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.ask-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ask-chip { border: 1px solid var(--line); background: var(--paper); border-radius: 999px; padding: 5px 11px; font-size: 12.5px; cursor: pointer; color: var(--navy); transition: background 150ms ease-out, border-color 150ms ease-out; }
+.ask-chip:hover { background: var(--navy-soft); border-color: var(--navy-soft); }
+.ask-typing { display: flex; gap: 4px; padding: 12px 14px; }
+.ask-typing span { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: ask-dot 1s infinite ease-in-out; }
+.ask-typing span:nth-child(2) { animation-delay: .15s; }
+.ask-typing span:nth-child(3) { animation-delay: .3s; }
+@keyframes ask-dot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+.ask-input { display: flex; gap: 8px; padding: 12px 16px 6px; border-top: 1px solid var(--line-soft); }
+.ask-input textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; min-height: 36px; max-height: 120px; outline: none; }
+.ask-input textarea:focus { border-color: var(--navy-2); box-shadow: 0 0 0 3px var(--navy-soft); }
+.ask-foot { padding: 0 16px 10px; font-size: 11px; color: var(--muted); text-align: right; }
+@media (prefers-reduced-motion: reduce) { .ask, .ask-me, .ask-bot, .ask-back { animation: none; } .ask-typing span { animation: none; opacity: .6; } }
+@media print { .ask-back, .ask-open-btn { display: none !important; } }
+
+/* ---------- the Windows app working without internet (copy of Stockwell Cloud) ---------- */
+.offline-pill { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; border: 1px solid #e0b25a; background: var(--amber-soft); color: #6b4700; border-radius: 999px; padding: 1px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.offline-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #d08a00; }
+.offline-pill.is-back { border-color: #9fd3b5; background: var(--good-soft); color: var(--good); }
+.offline-pill.is-back .dot { background: var(--good); }
+.offline-pill .count { background: rgba(0, 0, 0, .07); border-radius: 999px; padding: 0 6px; font-weight: 500; }
+.offline-pill .count.bad { background: var(--danger-soft); color: var(--danger); }
+.offline-box { min-width: 640px; }
+.offline-box td.bad { color: var(--danger); }

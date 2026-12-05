@@ -53,7 +53,14 @@ afterAll(async () => {
 
 describe('several companies on the screens', () => {
   it('asks which company to open, and opens it with Enter', async () => {
-    await page.getByRole('heading', { name: 'Select company' }).waitFor();
+    if (onCloud) {
+      // Stockwell Cloud shows no company list before or after the login: the first company opens, Alt+F3 switches.
+      await gateway();
+      expect(await page.locator('.topbar .company').innerText()).toBe('Knopff Solutions');
+      expect(await page.getByRole('heading', { name: 'Select company' }).count()).toBe(0);
+      await page.keyboard.press('Alt+F3');
+      await page.getByRole('heading', { name: 'Your companies' }).waitFor();
+    } else await page.getByRole('heading', { name: 'Select company' }).waitFor();
     await page.getByRole('option', { name: /Knopff Solutions/ }).waitFor();
     await page.getByRole('listbox', { name: 'Companies' }).focus();
     await page.keyboard.press('ArrowDown');

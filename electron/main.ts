@@ -1,14 +1,32 @@
-// The Windows app. One PC (the "main PC") keeps the books and runs a small server;
-// the other PC opens the same books over the office network, like TallyPrime Gold's multi-user mode.
+// The Windows app. Three ways to work:
+// - Stockwell Cloud (recommended): the app shows the firm's books on Stockwell Cloud, keeps a fresh copy of them on
+//   this PC, and when the internet goes, opens that copy so work goes on; what is made then goes up to the cloud
+//   when the internet is back (src/server/offline.ts).
+// - Main PC: the books live on this PC and it runs a small server; another PC on the office network opens them,
+//   like TallyPrime Gold's multi-user mode.
+// - Second PC: opens the main PC's books over the office network.
 import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { backupAll, backupDue, backupFolderName, buildApp, checkBackupFile, logError, type PcServer } from '../src/server/app';
 import type { CompanyStore } from '../src/server/companies';
+import { CloudCopy } from '../src/server/cloudCopy';
+import type { OfflineSync } from '../src/server/offline';
+import pkg from '../package.json';
 
 const PORT = 7400;
-type Config = { mode: 'main' | 'client'; address?: string; /** Show the setup page again, with the current choice ready to keep. */ reconfigure?: boolean };
+type Config = {
+  mode: 'main' | 'client' | 'cloud';
+  /** Second PC: the main PC's address. */
+  address?: string;
+  /** Stockwell Cloud: its web address. */
+  url?: string;
+  /** Show the setup page again, with the current choice ready to keep. */
+  reconfigure?: boolean;
+};
+/** The firm's Stockwell Cloud address, filled in on the setup page (package.json "stockwellCloud"). */
+const DEFAULT_CLOUD = String((pkg as { stockwellCloud?: string }).stockwellCloud ?? '');
 
 const userData = app.getPath('userData');
 const configFile = path.join(userData, 'config.json');
@@ -16,6 +34,8 @@ const docs = path.join(app.getPath('documents'), 'Stockwell');
 const defaultBackupDir = path.join(docs, 'Backups');
 const exportDir = path.join(docs, 'Exports');
 const setupPage = path.join(__dirname, 'setup.html');
+/** Stockwell Cloud mode: the working copy of the books, the outbox and the hourly backup copies. */
+const cloudDir = path.join(userData, 'Cloud');
 
 const readConfig = (): Config | null => {
   try { return JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { return null; }
@@ -48,7 +68,11 @@ let config = readConfig();
 let appOrigin = ''; // where the books screens are served from; only that page may use the desktop functions
 let server: PcServer | null = null;
 let store: CompanyStore | null = null;
+let sync: OfflineSync | null = null;
 let closing = false;
+/** Stockwell Cloud mode: which books the window shows now. */
+let showing: 'cloud' | 'local' = 'cloud';
+let localUrl = '';
 
 // ----- who may call what -----
 const originOf = (url: string | undefined) => { try { return new URL(url ?? '').origin; } catch { return ''; } };
@@ -94,8 +118,12 @@ function createWindow(preload: 'preload.cjs' | 'preload-setup.cjs') {
   });
   // The window itself never wanders off to another page.
   win.webContents.on('will-navigate', (e, url) => {
-    const ok = (appOrigin && originOf(url) === appOrigin) || isSetupPage(url);
-    if (!ok) e.preventDefault();
+    const ok = (appOrigin && originOf(url) === appOrigin) || (config?.mode === 'cloud' && originOf(url) === originOf(config.url)) || isSetupPage(url);
+    if (!ok) {
+      e.preventDefault();
+      // Stockwell Cloud sends the Owner to Google to connect Drive: that page opens in the real browser.
+      if (config?.mode === 'cloud' && /^https:\/\/accounts\.google\.com\//.test(url)) shell.openExternal(url).catch(() => {});
+    }
   });
   win.webContents.on('will-attach-webview', (e) => e.preventDefault());
   return win;
@@ -104,7 +132,8 @@ function createWindow(preload: 'preload.cjs' | 'preload-setup.cjs') {
 /** The automatic backup of every company: to its backup folder and cloud folder (each company in a folder of its own),
  *  every few hours as set in its Company settings (F3), and on closing. */
 async function autoBackup(force = false) {
-  if (!store || closing) return;
+  // On Stockwell Cloud the books are backed up there (and copied here every hour), not from the copy here.
+  if (!store || closing || config?.mode === 'cloud') return;
   for (const c of store.all()) {
     try {
       if (!force && !backupDue(c.books)) continue;
@@ -129,6 +158,52 @@ async function startMain() {
   return `http://127.0.0.1:${PORT}`;
 }
 
+/** Stockwell Cloud mode: the copy of the books on this PC, served only to this PC, for working without internet. */
+async function startCloudCopy() {
+  const built = await buildApp({ dataDir: cloudDir, uiDir: path.join(__dirname, '../ui'), errorLog, defaultBackupDir, exportDir, offline: true });
+  server = built.app;
+  store = built.store;
+  sync = built.sync;
+  await server.listen({ port: PORT, host: '127.0.0.1' });
+  sync?.installFromFiles();
+  sync?.start();
+  return `http://127.0.0.1:${PORT}`;
+}
+
+const reachable = async (url: string) => {
+  try { return (await fetch(`${url}/api/meta`, { signal: AbortSignal.timeout(6000), cache: 'no-store' })).ok; } catch { return false; }
+};
+
+async function showCloud() {
+  if (!win || win.isDestroyed() || !config?.url) return;
+  showing = 'cloud';
+  if (sync) sync.viewing = false;
+  await win.loadURL(config.url).catch((e) => logError(errorLog, 'open cloud', e));
+}
+async function showLocal(why: string) {
+  if (!win || win.isDestroyed()) return;
+  showing = 'local';
+  if (sync) sync.viewing = true;
+  await win.loadURL(localUrl).catch((e) => logError(errorLog, 'open copy', e));
+  if (why) dialog.showMessageBox(win, { type: 'info', title: 'Stockwell', message: 'Working without internet', detail: why }).catch(() => {});
+}
+
+/** Every 20 seconds: can Stockwell Cloud be reached? Two misses in a row and the window opens the books on this PC. */
+function watchInternet() {
+  let misses = 0;
+  const tick = async () => {
+    if (closing || !config?.url) return;
+    const ok = await reachable(config.url);
+    if (sync) sync.online = ok;
+    misses = ok ? 0 : misses + 1;
+    if (!ok && misses === 2 && showing === 'cloud') {
+      await showLocal('Stockwell Cloud cannot be reached, so Stockwell has opened the copy of the books kept on this PC. Log in with your usual name and password. New bills, receipts and parties made here go up to Stockwell Cloud by themselves when the internet is back.');
+    }
+    if (ok && sync) sync.sync().catch(() => {});
+  };
+  setInterval(tick, 20_000);
+}
+
 app.on('before-quit', async (e) => {
   if (closing || !server) return;
   e.preventDefault();
@@ -144,12 +219,36 @@ app.on('before-quit', async (e) => {
 async function open() {
   if (!config) {
     const w = createWindow('preload-setup.cjs');
-    await w.loadFile(setupPage);
+    await w.loadFile(setupPage, { query: { cloud: DEFAULT_CLOUD } });
     return;
   }
   if (config.reconfigure) {
     const w = createWindow('preload-setup.cjs');
-    await w.loadFile(setupPage, { query: { current: config.mode, address: config.address ?? '' } });
+    await w.loadFile(setupPage, { query: { current: config.mode, address: config.address ?? '', cloud: config.url ?? DEFAULT_CLOUD } });
+    return;
+  }
+  if (config.mode === 'cloud') {
+    try {
+      localUrl = await startCloudCopy();
+      appOrigin = originOf(localUrl);
+      const w = createWindow('preload.cjs');
+      // A page that cannot load (the internet went) opens the copy here instead.
+      w.webContents.on('did-fail-load', (_e, code, _desc, url, isMain) => {
+        if (isMain && showing === 'cloud' && originOf(url) === originOf(config?.url) && code !== -3) {
+          showLocal('Stockwell Cloud cannot be reached, so Stockwell has opened the copy of the books kept on this PC. New entries made here go up by themselves when the internet is back.');
+        }
+      });
+      const online = await reachable(config.url ?? '');
+      if (sync) sync.online = online;
+      if (online) { sync?.sync().catch(() => {}); await showCloud(); }
+      else await showLocal('');
+      watchInternet();
+    } catch (e: any) {
+      logError(errorLog, 'open', e);
+      if (win && !win.isDestroyed()) win.destroy();
+      const w = createWindow('preload-setup.cjs');
+      await w.loadFile(setupPage, { query: { error: `Stockwell could not start on this PC: ${e.message}. Is Stockwell already open?`, cloud: config.url ?? DEFAULT_CLOUD } });
+    }
     return;
   }
   try {
@@ -230,7 +329,7 @@ ipcMain.handle('connection', async (e) => {
   fromBooks(e);
   return {
     mode: config?.mode ?? 'main',
-    address: config?.address ?? '127.0.0.1',
+    address: config?.mode === 'cloud' ? config.url ?? '' : config?.address ?? '127.0.0.1',
     lanAddresses: lanAddresses(),
     dataDir: config?.mode === 'main' ? userData : undefined,
   };
@@ -293,6 +392,17 @@ ipcMain.handle('restore', async (e, token: string | null, company: string | null
   return true;
 });
 
+// ----- Stockwell Cloud mode -----
+/** "Continue on Stockwell Cloud" on the copy here: what was made offline goes up first, then the cloud opens. */
+ipcMain.handle('backToCloud', async (e) => {
+  fromBooks(e);
+  if (config?.mode !== 'cloud' || !config.url) throw new Error('This PC does not use Stockwell Cloud.');
+  if (!(await reachable(config.url))) throw new Error('Stockwell Cloud still cannot be reached. Check the internet on this PC.');
+  if (sync) { sync.online = true; await sync.push(); }
+  await showCloud();
+  sync?.sync().catch(() => {});
+});
+
 // ----- first-run setup page -----
 ipcMain.handle('setup:lan', async (e) => { fromSetup(e); return lanAddresses(); });
 ipcMain.handle('setup:test', async (e, address: string) => {
@@ -303,13 +413,36 @@ ipcMain.handle('setup:test', async (e, address: string) => {
     return r.ok;
   } catch { return false; }
 });
-ipcMain.handle('setup:choose', async (e, mode: 'main' | 'client', address?: string) => {
+ipcMain.handle('setup:choose', async (e, mode: 'main' | 'client' | 'cloud', address?: string) => {
   fromSetup(e);
+  // "Keep as it is" for a PC already on Stockwell Cloud.
+  if (mode === 'cloud' && config?.mode === 'cloud' && config.url) { writeConfig({ mode: 'cloud', url: config.url }); app.relaunch(); app.exit(0); return; }
   if (mode !== 'main' && mode !== 'client') throw new Error('Choose main PC or second PC');
   if (mode === 'client' && !ADDRESS_RE.test(String(address ?? ''))) throw new Error('Type the main PC address, like 192.168.1.10');
   writeConfig({ mode, address: mode === 'client' ? address : undefined });
   app.relaunch();
   app.exit(0);
+});
+
+/** The setup page links this PC to Stockwell Cloud with the Owner's name and password (or an 8-digit code). */
+ipcMain.handle('setup:cloud', async (e, o: { url?: string; name?: string; password?: string; twoStep?: string; code?: string }) => {
+  fromSetup(e);
+  fs.mkdirSync(cloudDir, { recursive: true });
+  const copy = new CloudCopy(cloudDir);
+  try {
+    const label = `${os.hostname()} (Windows app)`;
+    const view = o.code
+      ? await copy.link({ url: o.url, code: o.code, label })
+      : await copy.linkWithLogin({ url: o.url, name: o.name, password: o.password, code: o.twoStep, label });
+    copy.stop();
+    writeConfig({ mode: 'cloud', url: view.url });
+    setTimeout(() => { app.relaunch(); app.exit(0); }, 50);
+    return { ok: true };
+  } catch (err) {
+    copy.stop();
+    const msg = (err as Error).message;
+    return msg === 'two-step' ? { twoStep: true } : { error: msg };
+  }
 });
 
 if (!app.requestSingleInstanceLock()) {

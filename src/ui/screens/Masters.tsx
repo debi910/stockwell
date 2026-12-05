@@ -251,7 +251,7 @@ export function ItemForm({ id, name: initialName, onSaved }: { id?: number; name
       delete (body as any).rates; delete (body as any).prices;
       if (newRate.rate !== '' && !parseDate(newRate.from)) { nav.toast('Enter the date the new GST rate applies from, e.g. 1-4-27.', true); return; }
       const saved = id ? await api.put(`/api/items/${id}`, body) : await api.post('/api/items', body);
-      if (levels.length && isOwner(nav)) await api.put(`/api/items/${saved.id}/prices`, Object.fromEntries(levels.map((lv) => [lv, paiseOf(prices[lv] || 0)])));
+      if (levels.length) await api.put(`/api/items/${saved.id}/prices`, Object.fromEntries(levels.map((lv) => [lv, paiseOf(prices[lv] || 0)])));
       if (newRate.rate !== '') await api.post('/api/items/gst-rate', { itemIds: [saved.id], rate: Number(newRate.rate), from: parseDate(newRate.from) });
       nav.toast(`Item "${saved.name}" saved`);
       onSaved?.(saved);
@@ -306,7 +306,7 @@ export function ItemForm({ id, name: initialName, onSaved }: { id?: number; name
         <Row label="MRP"><Text name="MRP" num value={money.mrp} onChange={m('mrp')} /></Row>
         <Row label="Selling rate (before GST)"><Text name="Selling rate" num value={money.sale_rate} onChange={m('sale_rate')} /></Row>
         <Row label="Purchase rate (before GST)"><Text name="Purchase rate" num value={money.purchase_rate} onChange={m('purchase_rate')} /></Row>
-        {isOwner(nav) && levels.map((lv) => <Row key={lv} label={`${lv} rate`}><Text name={`${lv} rate`} num value={prices[lv] ?? ''} onChange={(v) => setPrices((p) => ({ ...p, [lv]: v }))} /></Row>)}
+        {levels.map((lv) => <Row key={lv} label={`${lv} rate`}><Text name={`${lv} rate`} num value={prices[lv] ?? ''} onChange={(v) => setPrices((p) => ({ ...p, [lv]: v }))} /></Row>)}
         <Row label="Track batches & expiry"><YesNo name="Track batches" value={!!it.track_batch} onChange={(v) => set('track_batch')(v ? 1 : 0)} /></Row>
         <Row label="Reorder level"><Text name="Reorder level" num value={it.reorder_level} onChange={set('reorder_level')} /></Row>
         <div className="section-title">Scheme (buy X get Y free)</div>
@@ -341,7 +341,7 @@ function useDelete(id: number | undefined, what: string, url: string) {
   const owner = isOwner(nav);
   const remove = async () => {
     if (!id) return;
-    if (!owner) { nav.toast('Only an Owner can delete.', true); return; }
+    if (!owner) { nav.toast('Only an Owner or Manager can delete.', true); return; }
     if (!(await confirmBox(`Delete ${what}?`, { yes: 'Delete', no: 'Keep', danger: true }))) return;
     try { await api.del(`${url}/${id}`); nav.toast(`${what} deleted`); nav.pop(); } catch (e: any) { nav.toast(e.message, true); }
   };
@@ -467,7 +467,6 @@ export function SimpleMasterList({ kind, active }: { kind: 'group' | 'stock-grou
   const label = (r: any) => (kind === 'unit' ? r.symbol : r.name);
   const open = (r: any) => {
     if (!r) return;
-    if (!owner) { nav.toast('Only an Owner can alter masters. You can still create new ones.', true); return; }
     nav.push({ name: meta.form, props: { id: r.id } });
   };
   useScreenKeys((e) => {
@@ -655,7 +654,6 @@ export function SalesmenList({ active }: { active: boolean }) {
   const [sel, setSel] = useState(0);
   const open = (r: any) => {
     if (!r) return;
-    if (!owner) { nav.toast('Only an Owner can alter masters. You can still create new ones.', true); return; }
     nav.push({ name: 'salesman-form', props: { id: r.id } });
   };
   useScreenKeys((e) => {

@@ -29,7 +29,7 @@ async function main() {
   let failed = 0;
   console.log('\nScreens:');
   for (const url of ['/api/session', '/api/dashboard', `/api/reports/trial-balance?asOf=${today}`, `/api/reports/balance-sheet?asOf=${today}`,
-    `/api/reports/profit-loss?from=${month.slice(0, 4)}-04-01&to=${today}`, `/api/reports/stock-summary?asOf=${today}`, '/api/alerts',
+    `/api/reports/profit-loss?from=${month.slice(0, 4)}-04-01&to=${today}`, `/api/reports/stock-summary?asOf=${today}`, `/api/reports/alerts?asOf=${today}`,
     `/api/reports/outstanding?side=receivable&asOf=${today}`, `/api/gst/gstr1?period=${month}`, `/api/gst/gstr3b?period=${month}`, '/api/usage']) {
     const t = Date.now();
     const r = await fetch(base + url, { headers: { cookie, 'x-stockwell-company': company.id } });

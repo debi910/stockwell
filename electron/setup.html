@@ -14,6 +14,13 @@
   h1 { margin: 0 0 4px; font-size: 20px; color: var(--navy); }
   p { color: var(--muted); margin: 6px 0 16px; }
   .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .choice.wide { grid-column: 1 / 3; border-color: var(--amber); }
+  .choice.wide .tag { display: inline-block; background: var(--amber); color: var(--ink); font-size: 11px; border-radius: 999px; padding: 0 8px; margin-left: 6px; vertical-align: 2px; }
+  #cloudform { display: none; margin-top: 16px; }
+  #cloudform .row { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; }
+  #cloudform label { width: 120px; color: var(--muted); }
+  #cloudform input { flex: 1; width: auto; }
+  .link { background: none; border: 0; color: var(--navy); text-decoration: underline; cursor: pointer; font: inherit; padding: 0; }
   .choice { border: 2px solid var(--line); border-radius: 8px; padding: 14px; cursor: pointer; background: #fff; text-align: left; font: inherit; transition: border-color 120ms ease-out; }
   .choice:hover, .choice:focus { border-color: var(--navy); outline: none; }
   .choice b { display: block; color: var(--navy); margin-bottom: 4px; font-size: 15px; }
@@ -28,11 +35,26 @@
 <body>
   <div class="card">
     <h1 id="title">Set up Stockwell on this PC</h1>
-    <p>Choose once. The books live on one PC (the main PC). The other PC opens them over the office network, the same way TallyPrime works with two PCs.</p>
+    <p>Choose once how this PC works with the books.</p>
     <div class="err" id="err"></div>
     <div class="choices">
+      <button class="choice wide" id="cloud"><b>Use Stockwell Cloud <span class="tag">Recommended</span></b><span>The firm's books on the internet, the same as in the browser. A copy is kept on this PC, so billing goes on when the internet is down, and goes up by itself when it is back.</span></button>
       <button class="choice" id="main" autofocus><b>This is the main PC</b><span>The books are kept here. Keep this PC on while others work.</span></button>
       <button class="choice" id="other"><b>Connect to the main PC</b><span>For the second PC. Needs the main PC's address, shown at the bottom of Stockwell on the main PC.</span></button>
+    </div>
+    <div id="cloudform">
+      <div class="row"><label for="curl">Web address</label><input id="curl" placeholder="https://stockwell.yourfirm.workers.dev" /></div>
+      <div id="bylogin">
+        <div class="row"><label for="cname">Owner's name</label><input id="cname" autocomplete="username" /></div>
+        <div class="row"><label for="cpass">Password</label><input id="cpass" type="password" autocomplete="current-password" /></div>
+        <div class="row" id="twostep" style="display:none"><label for="ccode2">Two-step code</label><input id="ccode2" inputmode="numeric" placeholder="6 digits from the phone app" /></div>
+      </div>
+      <div id="bycode" style="display:none">
+        <div class="row"><label for="ccode">Link code</label><input id="ccode" inputmode="numeric" placeholder="1234 5678" /></div>
+      </div>
+      <div class="row"><label></label><button class="go" id="link" style="margin-left:0">Link this PC</button>
+        <button class="link" id="swap">I have an 8-digit code instead</button></div>
+      <div class="note" id="cstatus">The name and password you use in Stockwell Cloud (the Owner's, or a Manager's if the Owner handed the backup setup to the Managers). They are used once, to link this PC; they are not kept on this PC.</div>
     </div>
     <div id="client">
       <label>Main PC address <input id="addr" placeholder="e.g. 192.168.1.10" /></label>
@@ -54,8 +76,43 @@
   if (q.get('address')) addr.value = q.get('address');
   const api = window.stockwellSetup;
   api.lan().then((l) => { document.getElementById('lan').textContent = l.length ? 'This PC\'s address: ' + l.join(', ') : 'This PC is not on a network right now.'; });
+  // ----- Stockwell Cloud -----
+  const curl = document.getElementById('curl');
+  curl.value = q.get('cloud') || '';
+  let byCode = false;
+  const cstatus = document.getElementById('cstatus');
+  document.getElementById('cloud').onclick = () => {
+    document.getElementById('cloudform').style.display = 'block';
+    document.getElementById('client').style.display = 'none';
+    (curl.value ? document.getElementById('cname') : curl).focus();
+  };
+  document.getElementById('swap').onclick = () => {
+    byCode = !byCode;
+    document.getElementById('bylogin').style.display = byCode ? 'none' : 'block';
+    document.getElementById('bycode').style.display = byCode ? 'block' : 'none';
+    document.getElementById('swap').textContent = byCode ? 'Use the Owner\'s name and password instead' : 'I have an 8-digit code instead';
+    cstatus.textContent = byCode ? 'In Stockwell Cloud (in the browser), the Owner opens Backup and presses "Link an office PC" to see the code.' : '';
+  };
+  const linkCloud = async () => {
+    const o = { url: curl.value.trim() };
+    if (byCode) o.code = document.getElementById('ccode').value;
+    else { o.name = document.getElementById('cname').value; o.password = document.getElementById('cpass').value; o.twoStep = document.getElementById('ccode2').value || undefined; }
+    const btn = document.getElementById('link');
+    btn.disabled = true; err.textContent = '';
+    cstatus.textContent = 'Linking this PC and fetching a first copy of the books… this can take a minute.';
+    try {
+      const r = await api.cloud(o);
+      if (r.ok) { cstatus.textContent = 'Linked. Stockwell is starting…'; return; }
+      if (r.twoStep) { document.getElementById('twostep').style.display = 'flex'; document.getElementById('ccode2').focus(); cstatus.textContent = 'This login has two-step login on: type the 6-digit code from the phone app.'; }
+      else { err.textContent = r.error; cstatus.textContent = ''; }
+    } catch (e) { err.textContent = String(e.message || e); cstatus.textContent = ''; }
+    btn.disabled = false;
+  };
+  document.getElementById('link').onclick = linkCloud;
+  for (const id of ['cpass', 'ccode', 'ccode2']) document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') linkCloud(); });
+
   document.getElementById('main').onclick = () => api.choose('main');
-  document.getElementById('other').onclick = () => { document.getElementById('client').style.display = 'block'; addr.focus(); };
+  document.getElementById('other').onclick = () => { document.getElementById('cloudform').style.display = 'none'; document.getElementById('client').style.display = 'block'; addr.focus(); };
   const connect = async () => {
     const a = addr.value.trim();
     if (!a) return;
@@ -68,10 +125,11 @@
   if (q.get('address')) document.getElementById('client').style.display = 'block';
   // Opened again from inside Stockwell: show what this PC is now, and let it stay that way.
   const current = q.get('current');
-  if (current === 'main' || current === 'client') {
+  if (current === 'main' || current === 'client' || current === 'cloud') {
+    const box = document.getElementById(current === 'main' ? 'main' : current === 'cloud' ? 'cloud' : 'other');
     document.getElementById('title').textContent = 'Change how this PC works';
-    document.getElementById(current === 'main' ? 'main' : 'other').style.borderColor = 'var(--amber)';
-    document.getElementById(current === 'main' ? 'main' : 'other').querySelector('b').textContent += ' (now)';
+    box.style.borderColor = 'var(--navy)';
+    box.querySelector('b').firstChild.textContent += ' (now)';
     if (current === 'client') document.getElementById('client').style.display = 'block';
     document.getElementById('keepbox').style.display = 'block';
     document.getElementById('keep').onclick = () => api.choose(current, q.get('address') || undefined);

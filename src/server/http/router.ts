@@ -7,7 +7,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Hono, type Context } from 'hono';
 import { Books, BooksError, currentUser, isoDate } from '../books';
 import type { User, Users } from '../users';
-import { operatorBlocked, operatorBodyBlocked, OPEN_ROUTES } from './rules';
+import { managerBlocked, operatorBlocked, operatorBodyBlocked, OPEN_ROUTES } from './rules';
 
 /** The company a request works in. */
 export interface Site {
@@ -19,7 +19,7 @@ export interface Site {
 /** The company of the request being answered. */
 export const siteContext = new AsyncLocalStorage<Site>();
 
-export type CurrentUser = { id: number; name: string; role: 'owner' | 'operator' } | null;
+export type CurrentUser = { id: number; name: string; role: 'owner' | 'manager' | 'operator' } | null;
 
 /** What differs between the main PC and Cloudflare. */
 export interface Host {
@@ -85,7 +85,7 @@ class HttpError extends Error {
 /** The answer for an error, the same on the PC and on Cloudflare. */
 export function errorAnswer(err: unknown, where: string, logError: Host['logError']): { status: number; body: Record<string, unknown> } {
   const e = err as Error & { statusCode?: number; code?: string };
-  if (err instanceof BooksError) return { status: 400, body: { error: err.message, ...(err.code ? { code: err.code } : {}) } };
+  if (err instanceof BooksError) return { status: err.status || 400, body: { error: err.message, ...(err.code ? { code: err.code } : {}) } };
   if (e?.code === 'SQLITE_CONSTRAINT_UNIQUE') return { status: 400, body: { error: 'That name is already used.' } };
   if (e?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') return { status: 400, body: { error: 'This is used in other entries, so it cannot be removed or changed this way.' } };
   if (e?.code === 'SQLITE_BUSY' || e?.code === 'SQLITE_LOCKED') return { status: 503, body: { error: 'The books are busy with another save. Please press Ctrl+A again.' } };
@@ -151,6 +151,8 @@ export function securityHeaders(h: Headers) {
   h.set('X-Content-Type-Options', 'nosniff');
   h.set('X-Frame-Options', 'DENY');
   h.set('Referrer-Policy', 'no-referrer');
+  // The books' figures must never sit in a shared or browser cache.
+  if (!h.has('Cache-Control')) h.set('Cache-Control', 'no-store');
 }
 
 export class Router {
@@ -221,12 +223,21 @@ export class Router {
             const why = operatorBlocked(c.req.method, d.path, params, site.books);
             if (why) return json(403, { error: why });
           }
+          if (user.role === 'manager') {
+            const why = managerBlocked(c.req.method, d.path, params, site.books, user.id);
+            if (why) return json(403, { error: why });
+          }
         }
       }
       const body = await readBody(c, d.opts.bodyLimit ?? DEFAULT_BODY_LIMIT);
       checkAddress(query, params);
+      if (user?.role === 'manager' && (d.path === '/api/users' || d.path === '/api/users/:id') && c.req.method !== 'GET') {
+        // A Manager looks after Billing operators' logins only: never makes or promotes an Owner or a Manager.
+        const r = (body as { role?: unknown } | null)?.role;
+        if (r !== undefined && r !== 'operator') return json(403, { error: 'Only an Owner can make an Owner or a Manager.' });
+      }
       if (user?.role === 'operator') {
-        const why = operatorBodyBlocked(c.req.method, d.path, body);
+        const why = operatorBodyBlocked(c.req.method, d.path, body, params, site?.books);
         if (why) return json(403, { error: why });
       }
 

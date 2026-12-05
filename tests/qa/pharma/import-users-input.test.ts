@@ -112,14 +112,12 @@ describe('Owner vs Billing operator', () => {
     await as(owner, 'POST', '/api/vouchers', { type: 'purchase', date: '2026-06-01', partyId: m.supplier.id, refNo: 'UPA/1', lines: [{ itemId: m.gloves.id, qty: 100, rate: 1500 }] });
   });
 
-  it('blocks the owner-only routes (works)', async () => {
-    const pay = await as(owner, 'POST', '/api/vouchers', { type: 'payment', date: '2026-06-02', accountId: m.bank.id, entries: [{ ledgerId: m.supplier.id, amount: 10000 }] });
+  it('blocks the Owner and Manager routes (works)', async () => {
     for (const [method, url, body] of [
       ['POST', '/api/items/gst-rate', { itemIds: [m.gloves.id], rate: 5, from: '2026-10-01' }],
       ['DELETE', `/api/items/${m.gloves.id}/gst-rate?from=2026-10-01`],
-      ['PUT', `/api/vouchers/${pay.body.id}/bank-date`, { date: '2026-06-03' }],
-      ['GET', '/api/reports/tds'], ['GET', `/api/reports/brs/${m.bank.id}`], ['POST', '/api/import/tally', { xml: '<A/>' }], ['POST', '/api/backup'],
-      ['PUT', '/api/godowns/1', { name: 'X' }],
+      ['POST', '/api/import/tally', { xml: '<A/>' }], ['POST', '/api/backup'],
+      ['GET', '/api/reports/profit-loss'], ['GET', '/api/audit'], ['DELETE', '/api/godowns/1'],
     ] as [string, string, unknown?][]) {
       expect((await as(op, method, url, body)).status, `${method} ${url}`).toBe(403);
     }

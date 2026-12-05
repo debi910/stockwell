@@ -7,7 +7,7 @@ import { Books, BooksError } from '../server/books';
 import { setupBooks } from '../server/schema';
 import { DurableSqlDb, type DurableStorageLike } from '../server/sql/durable';
 import { Users, type Role } from '../server/users';
-import { Router, securityHeaders, type Host, type Site } from '../server/http/router';
+import { Router, cookieName, securityHeaders, type Host, type Site } from '../server/http/router';
 import { bookRoutes } from '../server/http/bookRoutes';
 import { financialYear, todayISO } from '../core/dates';
 import { companyOf, directoryOf, type CloudEnv } from './env';
@@ -15,7 +15,9 @@ import { bringIn, copyUsers, fileFromBody, finishBringIn, fingerprint, freeName,
 import { rebuildTotalsPart } from '../server/totals';
 import type { SqlDb } from '../server/sql/types';
 import { backupPlaces, sendEverywhere, type PlaceResult } from './backup';
-import type { Licence } from './directory';
+import { driveAvailable, driveRevoke, driveSignInUrl } from './drive';
+import { MAIN_CUSTOMER, type Licence } from './directory';
+import { answer, AskLimitError, DEFAULT_MODELS, offline, runModels, type AskMessage, type Role as AskRole } from './ask';
 
 export const CLOUD_VERSION = '0.5.0';
 
@@ -308,6 +310,13 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     }
   }
 
+  /** Whether this company has an active login with this exact name (the cloud login asks before trying a password). */
+  hasLogin(id: string, name: string): boolean {
+    if (!this.exists() || typeof name !== 'string') return false;
+    const { books } = this.open(id);
+    return !!books.db.prepare(`SELECT 1 FROM users WHERE name=? AND active=1`).get(name.trim());
+  }
+
   info(id: string, token?: string | null): CompanyInfo | null {
     if (!this.exists()) return null;
     const { books, users } = this.open(id);
@@ -320,6 +329,53 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
   }
 
   /** The whole books as a .swbk file: locked with the backup key when one is given. */
+  /**
+   * An entry made on the office PC while the internet was down, sent up now. It is saved as the person who made it,
+   * through the same routes and rules as the screens (their role, the dates they may use, stock and credit checks).
+   * A bill that is refused now (say, a party's credit was used up online meanwhile) is not lost: it is kept as an
+   * optional voucher (outside the books, Ctrl+L) with the reason, for an Owner or Manager to check and make regular.
+   */
+  async offlineSave(id: string, origin: string, o: { user: string; kind: 'voucher' | 'ledger' | 'item'; input: Record<string, unknown> }): Promise<string> {
+    return JSON.stringify(await this.offlineSaving(id, origin, o));
+  }
+  private async offlineSaving(id: string, origin: string, o: { user: string; kind: 'voucher' | 'ledger' | 'item'; input: Record<string, unknown> }): Promise<{ status: number; body: any; kept?: { id: number; number: string } }> {
+    if (!this.exists()) return { status: 404, body: { error: 'That company was not found.' } };
+    const site = this.open(id);
+    const user = site.users.list().find((u) => u.name === o.user && u.active);
+    if (!user) return { status: 403, body: { error: `${o.user || 'The person who made it'} has no active login in Stockwell Cloud.` } };
+    const token = site.users.sessionFor(user.name);
+    if (!token) return { status: 403, body: { error: 'Could not log in as the person who made it.' } };
+    const path = o.kind === 'voucher' ? '/api/vouchers' : o.kind === 'ledger' ? '/api/ledgers' : '/api/items';
+    try {
+      // A party or item made offline may have been made online too in the meantime: the same name is the same one.
+      if (o.kind !== 'voucher' && typeof o.input?.name === 'string') {
+        const name = o.input.name.trim().toLowerCase();
+        const same = ((o.kind === 'ledger' ? site.books.ledgers() : site.books.items()) as unknown as { id: number; name: string }[]).find((x) => x.name.toLowerCase() === name);
+        if (same) return { status: 200, body: same };
+      }
+      const req = new Request(new URL(path, origin), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin, 'x-stockwell-company': id, cookie: `${cookieName(id)}=${token}` },
+        body: JSON.stringify(o.input),
+      });
+      const res = await this.fetch(req);
+      const body = await res.json().catch(() => ({ error: `Stockwell Cloud answered ${res.status}.` })) as any;
+      if (res.ok || o.kind !== 'voucher' || res.status >= 500 || ['licence-paused', 'licence-ended'].includes(body?.code)) return { status: res.status, body };
+      // Refused: keep it as an optional voucher with the reason, made directly (it does not touch the books).
+      try {
+        const why = String(body?.error ?? 'refused').slice(0, 200);
+        const narration = `[Made on the office PC without internet by ${user.name}${o.input.number ? `, numbered ${o.input.number}` : ''}. Not saved because: ${why} Check it and make it regular (Ctrl+L), or delete it.] ${String(o.input.narration ?? '')}`.slice(0, 500);
+        const rest: Record<string, unknown> = { ...o.input };
+        delete rest.number;
+        const v = site.books.createVoucher({ ...rest, optional: true, narration } as never) as unknown as { id: number; number: string };
+        site.books.audit('voucher', v.id, 'offline-kept-optional', { by: user.name, number: o.input.number ?? '', why });
+        return { status: res.status, body, kept: { id: v.id, number: v.number } };
+      } catch { return { status: res.status, body }; }
+    } finally {
+      site.users.logout(token);
+    }
+  }
+
   async packed(id: string, key?: string): Promise<Uint8Array> {
     const { books } = this.open(id);
     return packSnapshot(takeSnapshot(books.db, { app: CLOUD_VERSION, company: { id, name: books.company().name } }), key);
@@ -330,17 +386,31 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
    * notes the result in the books. On Sundays (or when asked) the copy is also fetched back, checked row by row
    * and its totals compared: a restore drill (see drillFrom).
    */
+  /** The backup settings as they stand: the key (set on Cloudflare, or made at setup) and the Drive the Owner connected. */
+  private async backupEnv(id: string): Promise<CloudEnv> {
+    const dir = directoryOf(this.env);
+    this.customer ??= await dir.customerOf(id);
+    // The Drive belongs to the firm: a company the service keeps for its own checks never sends its copy there.
+    const firms = this.customer === MAIN_CUSTOMER;
+    const [key, drive] = await Promise.all([dir.backupKey(this.env.BACKUP_KEY), firms ? dir.drive() : null]);
+    return { ...this.env, BACKUP_KEY: key, ...(drive ? { GDRIVE_REFRESH_TOKEN: drive.refresh } : {}) };
+  }
+
   async backup(id: string, kind: 'nightly' | 'owner', drill = false): Promise<BackupRun> {
     if (!this.exists()) throw new Error(`Company ${id} does not exist.`);
     const at = new Date().toISOString();
     const { books } = this.open(id);
     let run: BackupRun;
-    const key = this.env.BACKUP_KEY;
-    const { places, problems } = backupPlaces(this.env);
+    const env = await this.backupEnv(id);
+    const key = env.BACKUP_KEY;
+    const { places, problems } = backupPlaces(env);
     if (!key || (!places.length && !problems.length)) {
       run = { at, kind, ok: false, bytes: 0, places: [], error: 'Backups are not set up on this server yet (no backup key or no place to keep them).' };
     } else {
       try {
+        // The books' totals at the moment of the copy: the drill compares with these, so saves made while the copy
+        // travels do not look like a damaged copy.
+        const atCopy = fingerprint(books.db);
         const bytes = await this.packed(id, key);
         const results: PlaceResult[] = [...problems.map((p) => ({ place: p.split(':')[0], ok: false, error: p })), ...await sendEverywhere(places, id, todayIST(), bytes)];
         run = { at, kind, ok: results.length > 0 && results.every((r) => r.ok), bytes: bytes.length, places: results };
@@ -348,7 +418,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
           // The copy is fetched again from where it is kept, as a real restore would.
           const sent = results.find((r) => r.ok && r.stored);
           const place = sent && places.find((p) => p.label === sent.place);
-          run.drill = place && sent?.stored ? await this.drillFrom(id, place.label, await place.get(sent.stored), key)
+          run.drill = place && sent?.stored ? await this.drillFrom(id, place.label, await place.get(sent.stored), key, atCopy)
             : { ok: false, error: 'No copy reached a backup place, so there was nothing to bring back.' };
           if (!run.drill.ok) run.ok = false;
         }
@@ -372,15 +442,15 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
    * is written, so it costs nothing of the free daily allowance. (The office PC's hourly copy also brings each copy
    * back whole into a scratch database: the full proof, on the PC, for free.)
    */
-  private async drillFrom(id: string, place: string, bytes: Uint8Array, key: string): Promise<DrillResult> {
+  private async drillFrom(id: string, place: string, bytes: Uint8Array, key: string, atCopy?: Record<string, number>): Promise<DrillResult> {
     const db = this.open(id).books.db;
-    const want = fingerprint(db);
+    const want = atCopy ?? fingerprint(db);
     try {
       const snap = await unpackSnapshot(bytes, key);
       restorePlan(db, snap);
       const got = snapshotFingerprint(snap);
       const diff = Object.keys(want).filter((k) => want[k] !== got[k]);
-      // A save between the backup and the drill would differ; the backup is taken just before, so this means a fault.
+      // Compared with the books as they were when the copy was made: any difference means the copy is faulty.
       return diff.length ? { ok: false, place, checked: got, error: `The copy from ${place} came back different (${diff.join(', ')}).` } : { ok: true, place, checked: got };
     } catch (e) {
       return { ok: false, place, error: (e as Error).message };
@@ -454,13 +524,36 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     });
     r.get('/api/backup/status', async (req) => {
       const rows = req.site.books.db.prepare(`SELECT at, kind, ok, bytes, detail FROM backup_runs ORDER BY id DESC LIMIT 30`).all() as { at: string; kind: string; ok: number; bytes: number; detail: string }[];
-      const { places, problems } = backupPlaces(env);
+      const { places, problems } = backupPlaces(await this.backupEnv(req.site.id));
+      const own = await firms(req.site.id);
+      const drive = own ? await directoryOf(env).drive() : null;
+      const driveError = drive ? '' : ((await directoryOf(env).setting('drive_error')) ?? '');
       return {
-        set_up: !!env.BACKUP_KEY && places.length > 0,
+        set_up: places.length > 0,
+        drive: { available: own && driveAvailable(env), connected: !!drive, email: drive?.email ?? '', at: drive?.at ?? '', by: drive?.by ?? '', error: driveError },
         places: places.map((p) => p.label), problems,
         runs: rows.map((x) => ({ at: x.at, kind: x.kind, ok: !!x.ok, bytes: x.bytes, ...JSON.parse(x.detail || '{}') })),
       };
     });
+    // Google Drive: the Owner or a Manager connects the firm's Google account once; the nightly copy goes there.
+    // The Drive connection and the backup key are the firm's: a company kept for any other customer cannot see or change them.
+    const firms = async (id: string) => { this.customer ??= await directoryOf(env).customerOf(id); return this.customer === MAIN_CUSTOMER; };
+    const firmOnly = async (id: string) => { if (!(await firms(id))) throw new BooksError('This company cannot use the firm\'s Google Drive or backup key.'); };
+    r.post('/api/drive/start', async (req) => {
+      await firmOnly(req.site.id);
+      if (!driveAvailable(env)) throw new BooksError('Google Drive is not switched on for this Stockwell yet. Whoever runs it needs to add the Google sign-in keys once.');
+      const state = await directoryOf(env).newDriveState(req.site.id, req.user?.name ?? '');
+      return { url: driveSignInUrl(env, req.origin, state) };
+    });
+    r.post('/api/drive/disconnect', async (req) => {
+      await firmOnly(req.site.id);
+      const dir = directoryOf(env);
+      const d = await dir.drive();
+      if (d) { await driveRevoke(env, d.refresh); await dir.setDrive(null); req.site.books.audit('backup', null, 'drive-disconnect', { email: d.email, by: req.user?.name ?? '' }); }
+      return { ok: true };
+    });
+    // The backup key, for the Owner to write down: without it the nightly copies cannot be opened.
+    r.get('/api/backup/key', async (req) => { await firmOnly(req.site.id); return { key: await directoryOf(env).backupKey(env.BACKUP_KEY) }; });
     // A Stockwell backup (.swbk: from the office PC, or downloaded earlier) brought in as a new company.
     r.post('/api/companies/from-backup', async (req, reply) => {
       const b = (req.body ?? {}) as { data?: unknown; key?: unknown; name?: unknown };
@@ -505,11 +598,102 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     });
     // Keys for the office PC's hourly copy of every company of this customer (Owner only; shown once).
     const customerOf = async (id: string) => (this.customer ??= await directoryOf(env).customerOf(id)) ?? (() => { throw new BooksError('This company is not in the directory.'); })();
-    r.get('/api/cloud-copy-keys', async (req) => directoryOf(env).copyKeys(await customerOf(req.site.id)));
+    // A Manager makes and removes them only while the Owner has handed the backup setup to the Managers.
+    const keysAllowed = async (req: { site: { id: string }; user?: { role: string } | null }) => {
+      if (req.user?.role === 'operator') { const e = new BooksError('Only an Owner or Manager can link an office PC.'); e.status = 403; throw e; }
+      if (req.user?.role !== 'manager') return;
+      if ((await directoryOf(env).backupSetup(await customerOf(req.site.id))).handed !== 'manager') {
+        const e = new BooksError('Only an Owner can make or remove copy keys, unless the Owner hands the backup setup to the Managers.');
+        e.status = 403;
+        throw e;
+      }
+    };
+    r.get('/api/cloud-copy-keys', async (req) => { await keysAllowed(req); return directoryOf(env).copyKeys(await customerOf(req.site.id)); });
     r.post('/api/cloud-copy-keys', async (req) => {
-      try { return await directoryOf(env).addCopyKey(await customerOf(req.site.id), String((req.body as { label?: unknown } | null)?.label ?? '')); } catch (e) { throw new BooksError((e as Error).message); }
+      await keysAllowed(req);
+      try { return await directoryOf(env).addCopyKey(await customerOf(req.site.id), String((req.body as { label?: unknown } | null)?.label ?? ''), req.user?.name ?? ''); } catch (e) { throw new BooksError((e as Error).message); }
     });
-    r.delete('/api/cloud-copy-keys/:id', async (req) => { await directoryOf(env).removeCopyKey(await customerOf(req.site.id), Number(req.params.id)); return { ok: true }; });
+    r.delete('/api/cloud-copy-keys/:id', async (req) => { await keysAllowed(req); await directoryOf(env).removeCopyKey(await customerOf(req.site.id), Number(req.params.id)); return { ok: true }; });
+    // Linking an office PC: a short code to type there, instead of a key to copy.
+    r.post('/api/copy-link', async (req) => {
+      await keysAllowed(req);
+      return directoryOf(env).newLinkCode(await customerOf(req.site.id), req.user?.name ?? '');
+    });
+    // The backup setup asked for on opening: Google Drive and the office PC's copy, until both are done.
+    r.get('/api/backup/setup', async (req) => {
+      const dir = directoryOf(env);
+      const cust = await customerOf(req.site.id);
+      const own = cust === MAIN_CUSTOMER;
+      const [drive, keys, who] = await Promise.all([own ? dir.drive() : null, dir.copyKeys(cust), dir.backupSetup(cust)]);
+      const role = req.user?.role ?? 'owner';
+      const copied = keys.filter((k) => k.last_used).sort((a, b) => b.last_used.localeCompare(a.last_used))[0];
+      const done = !!drive && !!copied;
+      const mine = role === 'owner' ? who.handed !== 'manager' : role === 'manager' && who.handed === 'manager';
+      return {
+        drive: { available: own && driveAvailable(env), connected: !!drive, email: drive?.email ?? '' },
+        pc: { keys: keys.length, copied: !!copied, last: copied?.last_used ?? '', label: copied?.label ?? '' },
+        handed: who.handed, handed_by: who.by, done, ask: !done && mine,
+        can_keys: role === 'owner' || who.handed === 'manager',
+      };
+    });
+    r.post('/api/backup/setup', async (req) => {
+      if (req.user && req.user.role !== 'owner') { const e = new BooksError('Only an Owner can hand the backup setup over.'); e.status = 403; throw e; }
+      const hand = (req.body as { hand?: unknown } | null)?.hand === 'manager' ? 'manager' : null;
+      const cust = await customerOf(req.site.id);
+      await directoryOf(env).setBackupSetup(cust, hand, req.user?.name ?? '');
+      req.site.books.audit('backup', null, hand ? 'setup-handed-to-managers' : 'setup-taken-back', { by: req.user?.name ?? '' });
+      return { ok: true, handed: hand };
+    });
+    // Ask Stockwell: questions about the books in plain words, answered from the books by the person's own rules.
+    r.post('/api/ask', async (req) => {
+      const b = (req.body ?? {}) as { question?: unknown; earlier?: unknown };
+      const question = typeof b.question === 'string' ? b.question.trim().slice(0, 500) : '';
+      const earlier = Array.isArray(b.earlier) ? b.earlier.filter((x): x is string => typeof x === 'string').slice(-3) : [];
+      const role = (req.user?.role ?? 'owner') as AskRole;
+      if (!question) throw new BooksError('Type a question.');
+      const dir = directoryOf(env);
+      const cust = await customerOf(req.site.id);
+      const limit = Math.max(1, Number(env.ASK_DAILY_LIMIT) || 150);
+      const today = todayISO();
+      if (!env.AI && !env.AI_TEST_URL) return { ...offline(question, role), note: 'The AI helper is not switched on for this Stockwell, so only quick tips are shown.' };
+      const count = await dir.askToday(cust, today, limit);
+      if (!count.ok) return { ...offline(question, role), note: `Today's ${limit} questions are used up. Ask Stockwell is back tomorrow at 12 midnight.`, limited: true };
+      // Each read goes through these same routes with the asker's own login, so their role's rules apply.
+      const pass = ['cookie', 'x-stockwell-token', 'x-stockwell-company', 'cf-connecting-ip', 'user-agent'];
+      const get = async (path: string) => {
+        const h = new Headers();
+        for (const k of pass) { const v = req.headers[k]; if (v) h.set(k, v); }
+        const res = await this.app!.fetch(new Request(new URL(path, req.origin), { headers: h }));
+        const t = await res.text();
+        let body: unknown = null;
+        try { body = t ? JSON.parse(t) : null; } catch { body = { error: t.slice(0, 200) }; }
+        return { status: res.status, body };
+      };
+      const models = (env.AI_MODELS ?? '').split(',').map((m) => m.trim()).filter(Boolean);
+      const model = async (messages: AskMessage[]) => runModels({
+        models: models.length ? models : DEFAULT_MODELS,
+        first: await dir.askModel(),
+        messages,
+        call: async (m, msgs) => {
+          const input = { messages: msgs, max_tokens: 320, temperature: 0 };
+          if (env.AI_TEST_URL) {
+            const res = await fetch(env.AI_TEST_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m, ...input }) });
+            const out = await res.json() as { response?: string; error?: string };
+            if (!res.ok) throw new Error(out.error ?? `AI ${res.status}`);
+            return out;
+          }
+          return env.AI!.run(m, input);
+        },
+        worked: (m) => { void dir.setAskModel(m); },
+      });
+      try {
+        return { ...(await answer(question, earlier, { get, model, role, today, company: req.site.books.company().name })), left: limit - count.used };
+      } catch (e) {
+        if (e instanceof AskLimitError) return { ...offline(question, role), note: 'Cloudflare\'s free AI is used up for today. Ask Stockwell is back at 5:30 am.', limited: true };
+        console.error('ask', (e as Error)?.message ?? e);
+        return { ...offline(question, role), note: 'The AI helper could not answer just now, so only quick tips are shown. Please try again in a minute.' };
+      }
+    });
     // The usage meter for all of this customer's companies, against Cloudflare's free allowance.
     r.get('/api/usage', async (req) => {
       const list = await directoryOf(env).list(await customerOf(req.site.id));

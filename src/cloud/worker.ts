@@ -7,6 +7,7 @@ import { companyOf, directoryOf, COMPANY_ID, type CloudEnv } from './env';
 import { MAIN_CUSTOMER, type Customer } from './directory';
 import { cookieName } from '../server/http/router';
 import type { CompanyInfo } from './company';
+import { driveAvailable, driveFinishSignIn } from './drive';
 
 export { CompanyBooks } from './company';
 export { Directory } from './directory';
@@ -30,7 +31,8 @@ async function setup(req: Request, env: CloudEnv): Promise<Response> {
   try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood. Please try again.' }); }
   if (typeof b.key !== 'string' || !sameSecret(b.key, env.SETUP_KEY)) return json(403, { error: 'Wrong setup key.' });
   const dir = directoryOf(env);
-  if ((await dir.list()).length) return json(409, { error: 'Stockwell is already set up. Make more companies from inside Stockwell (Alt+F3).' });
+  // Only the firm's own companies count: a company kept for the service's self-test does not.
+  if ((await dir.list(MAIN_CUSTOMER)).length) return json(409, { error: 'Stockwell is already set up. Make more companies from inside Stockwell (Alt+F3).' });
   const name = typeof b.company?.name === 'string' ? b.company.name.trim() : '';
   const owner = { name: typeof b.owner?.name === 'string' ? b.owner.name : '', password: typeof b.owner?.password === 'string' ? b.owner.password : '' };
   if (!name) return json(400, { error: 'Give the company a name.' });
@@ -130,12 +132,23 @@ async function admin(req: Request, url: URL, env: CloudEnv): Promise<Response> {
  * each one's books as a .swbk file. Read-only, and nothing else can be reached with the key.
  */
 async function pcCopy(req: Request, url: URL, env: CloudEnv): Promise<Response> {
-  if (req.method !== 'GET') return json(405, { error: 'Only reading is allowed with a PC copy key.' });
   const auth = req.headers.get('authorization') ?? '';
   const dir = directoryOf(env);
   const customer = auth.startsWith('Bearer ') ? await dir.copyKeyCustomer(auth.slice(7).trim()) : null;
-  if (!customer) return json(401, { error: 'This PC copy key is not valid (it may have been removed). Make a new one in Stockwell Cloud: Backup → Copies on office PCs.' });
+  if (!customer) return json(401, { error: 'This office PC is no longer linked (it may have been unlinked). Link it again: in Stockwell Cloud, Backup → Link an office PC.' });
   const companies = await dir.list(customer);
+  // An entry made on the office PC while the internet was down: saved as the person who made it (see offlineSave).
+  const off = /^\/api\/copy\/companies\/(\d{6})\/offline$/.exec(url.pathname);
+  if (off && req.method === 'POST') {
+    if (!companies.some((c) => c.id === off[1])) return json(404, { error: 'That company was not found.' });
+    let b: { user?: unknown; kind?: unknown; input?: unknown };
+    try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood.' }); }
+    const kind = b.kind === 'ledger' || b.kind === 'item' ? b.kind : 'voucher';
+    if (typeof b.user !== 'string' || !b.input || typeof b.input !== 'object') return json(400, { error: 'The request was not understood.' });
+    const r = JSON.parse(await companyOf(env, off[1]).offlineSave(off[1], url.origin, { user: b.user, kind, input: b.input as Record<string, unknown> })) as { status: number; body: any; kept?: unknown };
+    return json(r.status, { ...(r.body ?? {}), ...(r.kept ? { kept: r.kept } : {}) });
+  }
+  if (req.method !== 'GET') return json(405, { error: 'Only reading is allowed with a PC copy key.' });
   if (url.pathname === '/api/copy/companies') return json(200, { companies: companies.map((c) => ({ id: c.id, name: c.name })) });
   const m = /^\/api\/copy\/companies\/(\d{6})$/.exec(url.pathname);
   if (!m || !companies.some((c) => c.id === m[1])) return json(404, { error: 'That company was not found.' });
@@ -143,6 +156,15 @@ async function pcCopy(req: Request, url: URL, env: CloudEnv): Promise<Response> 
   const h = new Headers({ 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${m[1]}.swbk"` });
   securityHeaders(h);
   return new Response(bytes as BodyInit, { status: 200, headers: h });
+}
+
+/** The office PC brings the short code shown in Stockwell Cloud, and gets its own copy key for the hourly copy. */
+async function copyLink(req: Request, env: CloudEnv): Promise<Response> {
+  let b: { code?: unknown; label?: unknown };
+  try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood. Please try again.' }); }
+  const label = typeof b.label === 'string' && b.label.trim() ? b.label.trim().slice(0, 60) : 'Office PC';
+  const got = await directoryOf(env).claimLinkCode(typeof b.code === 'string' ? b.code : String(b.code ?? ''), label);
+  return 'key' in got ? json(200, { key: got.key }) : json(403, { error: got.error });
 }
 
 async function companyList(req: Request, env: CloudEnv, asked: string | null): Promise<Response> {
@@ -153,6 +175,81 @@ async function companyList(req: Request, env: CloudEnv, asked: string | null): P
   const companies = infos.map((x, i) => x ?? { id: listed[i].id, name: listed[i].name, books_from: '', gstin: '', city: '', folder: '', vouchers: null, last_entry: null, error: 'Could not be opened.' });
   const current = asked && companies.some((c) => c.id === asked) ? asked : companies[0]?.id ?? null;
   return json(200, { multi: true, current, companies });
+}
+
+/**
+ * One login for the whole firm: the name and password are tried in every company of the firm that has a login with
+ * that name, and each one that accepts them gets its own login cookie. The screens then open the last company used
+ * (or the first), and only these companies are offered. No company list is shown before logging in.
+ */
+async function cloudLogin(req: Request, env: CloudEnv): Promise<Response> {
+  let b: { name?: unknown; password?: unknown; code?: unknown };
+  try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood. Please try again.' }); }
+  const name = typeof b.name === 'string' ? b.name.trim() : '';
+  if (!name || typeof b.password !== 'string' || !b.password) return json(400, { error: 'Type your name and password.' });
+  const listed = await directoryOf(env).list(MAIN_CUSTOMER);
+  if (!listed.length) return json(404, { error: 'Stockwell is not set up yet. Ask whoever runs it to make the first company.', code: 'no-company' });
+  const has = await Promise.all(listed.map((c) => companyOf(env, c.id).hasLogin(c.id, name).catch(() => false)));
+  // An unknown name is still tried in one company, so the answer takes as long and wrong tries are still counted.
+  const tryIn = listed.filter((_, i) => has[i]);
+  if (!tryIn.length) tryIn.push(listed[0]);
+  const body = JSON.stringify({ name, password: b.password, code: b.code });
+  const tries = await Promise.all(tryIn.map(async (c) => {
+    const fwd = new Request(new URL('/api/login', req.url), { method: 'POST', headers: req.headers, body });
+    fwd.headers.set('x-stockwell-company', c.id);
+    const r = await companyOf(env, c.id).fetch(fwd);
+    return { c, r, data: (await r.json().catch(() => null)) as any };
+  }));
+  const ok = tries.filter((t) => t.r.ok && t.data?.user);
+  if (!ok.length) {
+    // The clearest refusal: a two-step code asked for, then a lock-out, then a plain wrong password.
+    const pick = tries.find((t) => t.data?.code === 'two-step') ?? tries.find((t) => /Wait/.test(t.data?.error ?? '')) ?? tries[0];
+    return json(pick.r.status === 200 ? 401 : pick.r.status, pick.data ?? { error: 'Wrong name or password.' });
+  }
+  const res = json(200, { user: ok[0].data.user, companies: ok.map((t) => ({ id: t.c.id, name: t.c.name, role: t.data.user.role })) });
+  for (const t of ok) for (const ck of t.r.headers.getSetCookie()) res.headers.append('set-cookie', ck);
+  return res;
+}
+
+/** Logs out of every company of the firm this browser is logged in to. */
+async function cloudLogout(req: Request, env: CloudEnv): Promise<Response> {
+  const res = json(200, { ok: true });
+  for (const c of await directoryOf(env).list(MAIN_CUSTOMER)) {
+    if (!loginToken(req, c.id)) continue;
+    const fwd = new Request(new URL('/api/logout', req.url), { method: 'POST', headers: req.headers, body: '{}' });
+    fwd.headers.set('x-stockwell-company', c.id);
+    const r = await companyOf(env, c.id).fetch(fwd).catch(() => null);
+    for (const ck of r?.headers.getSetCookie() ?? []) res.headers.append('set-cookie', ck);
+  }
+  return res;
+}
+
+/**
+ * Google's sign-in comes back here (not inside a company: Google knows only this one address). The state is the
+ * one-use pass made when the Owner pressed "Connect Google Drive"; the refresh token is kept in the directory and
+ * never shown. Then back to Stockwell's screens with the result in the address.
+ */
+async function driveCallback(url: URL, env: CloudEnv): Promise<Response> {
+  // Only a fixed word goes in the address, never text: a link made by someone else cannot put words on Stockwell's screen.
+  const back = (q: string) => new Response(null, { status: 302, headers: { location: `/?${q}`, 'cache-control': 'no-store' } });
+  const dir = directoryOf(env);
+  const pass = await dir.takeDriveState(url.searchParams.get('state') ?? '');
+  if (!pass) return back('drive=failed&why=late');
+  if (url.searchParams.get('error')) {
+    if (url.searchParams.get('error') === 'access_denied') return back('drive=failed&why=denied');
+    await dir.setSetting('drive_error', `Google said: ${String(url.searchParams.get('error')).slice(0, 200)}`);
+    return back('drive=failed&why=google');
+  }
+  if (!driveAvailable(env)) return back('drive=failed&why=off');
+  try {
+    const got = await driveFinishSignIn(env, url.origin, url.searchParams.get('code') ?? '');
+    await dir.setDrive({ refresh: got.refresh, email: got.email, at: new Date().toISOString(), by: pass.user });
+    await dir.setSetting('drive_error', null);
+    return back('drive=connected');
+  } catch (e) {
+    await dir.setSetting('drive_error', (e as Error).message.slice(0, 300));
+    return back('drive=failed&why=google');
+  }
 }
 
 /** Every night: each company backs itself up, one after another, so one failure does not stop the rest. */
@@ -176,6 +273,16 @@ export default {
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     try {
       if (url.pathname === '/api/setup' && request.method === 'POST') return await setup(request, env);
+      // The screens ask this first: an answer means "this is Stockwell Cloud", so they show the login straight away.
+      if (url.pathname === '/api/drive/callback' && request.method === 'GET') return await driveCallback(url, env);
+      if (url.pathname === '/api/cloud/hello' && request.method === 'GET') return json(200, { cloud: true, ready: (await directoryOf(env).list(MAIN_CUSTOMER)).length > 0 });
+      if (url.pathname.startsWith('/api/cloud/') && request.method === 'POST') {
+        const origin = request.headers.get('origin');
+        if (origin && origin !== url.origin) return json(403, { error: 'This request did not come from Stockwell\'s own page.' });
+      }
+      if (url.pathname === '/api/copy/link' && request.method === 'POST') return await copyLink(request, env);
+      if (url.pathname === '/api/cloud/login' && request.method === 'POST') return await cloudLogin(request, env);
+      if (url.pathname === '/api/cloud/logout' && request.method === 'POST') return await cloudLogout(request, env);
       // A customer's bill link names its company in the path.
       const billLink = /^\/api\/bill\/(\d{6})\//.exec(url.pathname);
       const asked = billLink ? billLink[1] : request.headers.get('x-stockwell-company') || url.searchParams.get('company');
@@ -185,7 +292,7 @@ export default {
       let id = asked;
       if (!id) {
         // Not chosen yet (a first visit): the first company, as the PC opens its first company folder.
-        id = (await directoryOf(env).list())[0]?.id ?? null;
+        id = (await directoryOf(env).list(MAIN_CUSTOMER))[0]?.id ?? null;
         if (!id) return json(404, { error: 'No company is set up yet.', code: 'no-company' });
       }
       if (!COMPANY_ID.test(id)) return json(404, { error: 'That company was not found.', code: 'no-company' });
