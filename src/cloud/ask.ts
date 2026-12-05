@@ -30,6 +30,8 @@ export class AskLimitError extends Error {}
 
 const rupees = (paise: number) => formatINR(Math.round(paise), { symbol: true }).replace(/\.00$/, '');
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** To the rupee, for summaries (profit, expenses) where paise only get in the way. */
+const roughly = (paise: number) => rupees(Math.round(paise / 100) * 100);
 
 // ---------- screens the helper may open ----------
 const SCREENS: Record<string, AskOpen & { owner?: boolean }> = {
@@ -101,7 +103,14 @@ Read the question and reply with ONE line of JSON only, no other words. Pick one
 {"do":"bills","party":"<name>"}  a party's pending bills
 {"do":"outstanding","kind":"receivable"|"payable"}  who owes us (receivable) / whom we owe (payable), totals
 {"do":"overdue"}  overdue bills, late payers
-{"do":"sales","period":"<period>","by":"total"|"party"|"item"|"salesman"|"beat"|"month","party":"<name or empty>","item":"<name or empty>"}  sales figures, top customers, top items, sales of a salesman or area
+{"do":"sales","period":"<period>","by":"total"|"party"|"item"|"salesman"|"beat"|"month","party":"<name or empty>","item":"<name or empty>","salesman":"<name or empty>","area":"<name or empty>"}  sales figures, how much a party bought, top customers, top items, sales by salesman or area, sales of one salesman or one area
+{"do":"purchases","period":"<period>","by":"total"|"party"|"month","party":"<supplier or empty>"}  purchases, how much was bought from a supplier
+{"do":"collections","period":"<period>","by":"total"|"party"|"salesman"|"beat","party":"<name or empty>","salesman":"<name or empty>","area":"<name or empty>"}  money received from parties, collections of a salesman or area
+{"do":"profit","period":"<period>"}  profit, gross profit, how the business is doing
+{"do":"expenses","period":"<period>"}  expenses: rent, salary, freight, electricity and other costs
+{"do":"cash_bank"}  cash in hand and bank balances
+{"do":"gst","period":"<period>"}  GST to pay, input tax credit, GSTR-3B figures
+{"do":"reminder","party":"<name or empty>"}  when a party was last sent a payment reminder (WhatsApp follow-up); empty party = who was reminded, and late payers not reminded
 {"do":"stock","item":"<name or empty>"}  stock of an item, or all stock
 {"do":"low_stock"}  items to reorder
 {"do":"vouchers","period":"<period>","type":"sales"|"purchase"|"receipt"|"payment"|"any"}  bills or entries made, how many, list of bills
@@ -117,6 +126,13 @@ Q: how much does ramesh owe -> {"do":"balance","party":"ramesh"}
 Q: sales this month -> {"do":"sales","period":"this_month","by":"total","party":"","item":""}
 Q: top 5 customers last month -> {"do":"sales","period":"last_month","by":"party","party":"","item":""}
 Q: how many bills today -> {"do":"vouchers","period":"today","type":"sales"}
+Q: area wise sales this month -> {"do":"sales","period":"this_month","by":"beat","party":"","item":"","salesman":"","area":""}
+Q: how much did ravi sell last month -> {"do":"sales","period":"last_month","by":"total","party":"","item":"","salesman":"ravi","area":""}
+Q: how much billing has sharma stores done this year -> {"do":"sales","period":"this_year","by":"total","party":"sharma stores","item":"","salesman":"","area":""}
+Q: collection by salesman this week -> {"do":"collections","period":"this_week","by":"salesman","party":"","salesman":"","area":""}
+Q: when did we last remind sharma stores -> {"do":"reminder","party":"sharma stores"}
+Q: profit this month -> {"do":"profit","period":"this_month"}
+Q: how much GST to pay this month -> {"do":"gst","period":"this_month"}
 Q: ghee stock -> {"do":"stock","item":"ghee"}
 Q: how do I make a sales return -> {"do":"help","answer":"Open a Credit Note from F10 (Other Vouchers), pick the party and the items coming back, and save with Ctrl+A.","screen":"credit_note"}`;
 
@@ -178,6 +194,7 @@ export function matchNames<T extends { name: string }>(rows: T[], wanted: string
 // ---------- reading the AI's reply ----------
 export interface Intent {
   do: string; party?: string; item?: string; kind?: string; period?: string; by?: string; type?: string; screen?: string; answer?: string;
+  salesman?: string; area?: string;
 }
 export function readIntent(text: string): Intent | null {
   const start = text.indexOf('{');
@@ -194,7 +211,7 @@ export function readIntent(text: string): Intent | null {
         const o = JSON.parse(text.slice(start, i + 1));
         if (o && typeof o === 'object' && typeof o.do === 'string') {
           const s = (v: unknown) => (typeof v === 'string' ? v.slice(0, 400) : undefined);
-          return { do: o.do, party: s(o.party), item: s(o.item), kind: s(o.kind), period: s(o.period), by: s(o.by), type: s(o.type), screen: s(o.screen), answer: s(o.answer) };
+          return { do: o.do, party: s(o.party), item: s(o.item), kind: s(o.kind), period: s(o.period), by: s(o.by), type: s(o.type), screen: s(o.screen), answer: s(o.answer), salesman: s(o.salesman), area: s(o.area) };
         }
       } catch { /* not JSON */ }
       return null;
@@ -309,6 +326,10 @@ async function sales(d: AskDeps, i: Intent): Promise<AskReply> {
     if (!party) return reply!;
     q.set('partyId', String(party.id)); about = ` to ${party.name}`;
   }
+  const who = await salesmanOrArea(d, i);
+  if (who.reply) return who.reply;
+  if (who.salesman) { q.set('salesman', who.salesman); about += ` by ${who.salesman}`; }
+  if (who.area) { q.set('beat', who.area); about += ` in ${who.area}`; }
   if (i.item?.trim()) {
     const r = await d.get('/api/items');
     if (r.status !== 200) return failed(r.status, r.body);
@@ -326,14 +347,206 @@ async function sales(d: AskDeps, i: Intent): Promise<AskReply> {
   if (by === 'total') return { text: head, open, chips: [`Top customers ${p.label.replace(/^in /, '')}`, `Top items ${p.label.replace(/^in /, '')}`] };
   const name = { party: 'Party', item: 'Item', salesman: 'Salesman', beat: 'Area', month: 'Month' }[by]!;
   const list = by === 'month' ? rows : rows.filter((x) => (itemLevel ? x.value : x.total) > 0).slice(0, 10);
+  // By salesman or area: what they collected and what is still due from their parties, as Sales Analysis shows.
+  const money = !itemLevel && (by === 'salesman' || by === 'beat');
   return {
     text: head + (by !== 'month' && rows.length > list.length ? ` The top ${list.length}:` : ''),
     table: {
-      head: [name, itemLevel ? 'Value (before GST)' : 'Sales', ...(itemLevel ? ['Qty'] : ['Bills'])],
-      rows: list.map((x) => [by === 'month' ? new Date(`${x.name}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' }) : String(x.name), rupees(itemLevel ? x.value : x.total), String(itemLevel ? x.qty ?? '' : x.bills ?? '')]),
-      right: [1, 2],
+      head: [name, itemLevel ? 'Value (before GST)' : 'Sales', ...(itemLevel ? ['Qty'] : ['Bills']), ...(money ? ['Collected', 'Due now'] : [])],
+      rows: list.map((x) => [by === 'month' ? monthName(x.name) : String(x.name), rupees(itemLevel ? x.value : x.total), String(itemLevel ? x.qty ?? '' : x.bills ?? ''),
+        ...(money ? [rupees(x.collected || 0), rupees(x.outstanding || 0)] : [])]),
+      right: money ? [1, 2, 3, 4] : [1, 2],
     },
     open,
+  };
+}
+
+const monthName = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+/** A salesman or area named loosely ("ravi", "old town"), matched to the names used on bills and parties. */
+async function salesmanOrArea(d: AskDeps, i: Intent): Promise<{ salesman?: string; area?: string; reply?: AskReply }> {
+  const out: { salesman?: string; area?: string; reply?: AskReply } = {};
+  if (!i.salesman?.trim() && !i.area?.trim()) return out;
+  const r = await d.get(`/api/ledgers?asOf=${d.today}`);
+  if (r.status !== 200) return { reply: failed(r.status, r.body) };
+  const ledgers = r.body as { salesman?: string; beat?: string }[];
+  const names = (k: 'salesman' | 'beat') => [...new Set(ledgers.map((l) => (l[k] ?? '').trim()).filter(Boolean))].map((name) => ({ name }));
+  if (i.salesman?.trim()) {
+    const sm = await d.get('/api/salesmen');
+    const list = sm.status === 200 ? (sm.body as { name: string }[]).map((x) => ({ name: x.name })) : names('salesman');
+    const { best, close } = matchNames(list, i.salesman);
+    if (!best) return { reply: close.length ? { text: 'Which salesman?', chips: close.map((c) => `Sales by ${c.name} this month`) } : { text: `No salesman is called "${i.salesman}".` } };
+    out.salesman = best.name;
+  }
+  if (i.area?.trim()) {
+    const { best, close } = matchNames(names('beat'), i.area);
+    if (!best) return { reply: close.length ? { text: 'Which area?', chips: close.map((c) => `Sales in ${c.name} this month`) } : { text: `No party has the area "${i.area}".` } };
+    out.area = best.name;
+  }
+  return out;
+}
+
+async function purchases(d: AskDeps, i: Intent): Promise<AskReply> {
+  const p = periodOf(i.period, d.today);
+  const r = await d.get(`/api/reports/register?type=purchase&from=${p.from}&asOf=${p.to}`);
+  if (r.status !== 200) return failed(r.status, r.body);
+  let rows = (r.body.rows as { party: string; date: string; total: number; cancelled: number }[]).filter((x) => !x.cancelled);
+  let about = '';
+  if (i.party?.trim()) {
+    const { best, close } = matchNames([...new Set(rows.map((x) => x.party ?? ''))].filter(Boolean).map((name) => ({ name })), i.party);
+    if (!best) return close.length ? { text: 'Which supplier?', chips: close.map((c) => `Purchases from ${c.name} ${p.label}`) } : { text: `No purchases from "${i.party}" ${p.label}.` };
+    rows = rows.filter((x) => x.party === best.name); about = ` from ${best.name}`;
+  }
+  const open = [screenFor('purchase_register', d.role)!];
+  if (!rows.length) return { text: `No purchases${about} ${p.label}.`, open };
+  const total = rows.reduce((a, x) => a + x.total, 0);
+  const head = `Purchases${about} ${p.label}: ${rupees(total)} from ${plural(rows.length, 'bill')}.`;
+  const by = i.by === 'party' || i.by === 'month' ? i.by : 'total';
+  if (by === 'total') return { text: head, open, chips: [`Purchases by supplier ${p.label.replace(/^in /, '')}`] };
+  const groups = new Map<string, { total: number; n: number }>();
+  for (const x of rows) { const k = by === 'month' ? x.date.slice(0, 7) : x.party || '(no party)'; const e = groups.get(k) ?? { total: 0, n: 0 }; e.total += x.total; e.n++; groups.set(k, e); }
+  const list = [...groups.entries()].sort((a, b) => (by === 'month' ? a[0].localeCompare(b[0]) : b[1].total - a[1].total)).slice(0, 12);
+  return { text: head, table: { head: [by === 'month' ? 'Month' : 'Supplier', 'Purchases', 'Bills'], rows: list.map(([k, e]) => [by === 'month' ? monthName(k) : k, rupees(e.total), String(e.n)]), right: [1, 2] }, open };
+}
+
+async function collections(d: AskDeps, i: Intent): Promise<AskReply> {
+  const p = periodOf(i.period, d.today);
+  const by = i.by === 'salesman' || i.by === 'beat' || i.by === 'party' ? i.by : 'party';
+  const q = new URLSearchParams({ by, from: p.from, asOf: p.to });
+  let about = '';
+  if (i.party?.trim()) {
+    const { party, reply } = await partyNamed(d, i.party, (n) => `Money received from ${n} ${p.label}`);
+    if (!party) return reply!;
+    q.set('partyId', String(party.id)); about = ` from ${party.name}`;
+  }
+  const who = await salesmanOrArea(d, i);
+  if (who.reply) return who.reply;
+  if (who.salesman) { q.set('salesman', who.salesman); about += ` by ${who.salesman}`; }
+  if (who.area) { q.set('beat', who.area); about += ` in ${who.area}`; }
+  const r = await d.get(`/api/reports/sales-by?${q}`);
+  if (r.status !== 200) return failed(r.status, r.body);
+  const rows = (r.body.rows as { name: string; collected: number; outstanding: number }[]).filter((x) => x.collected > 0).sort((a, b) => b.collected - a.collected);
+  const open = [screenFor('sales_analysis', d.role)!, screenFor('receivables', d.role)!];
+  if (!rows.length) return { text: `No money was received${about} ${p.label}.`, open };
+  const total = rows.reduce((a, x) => a + x.collected, 0);
+  const head = `Received${about} ${p.label}: ${rupees(total)}.`;
+  if (i.by === 'total' || (i.party?.trim() && by === 'party')) return { text: head, open, chips: [`Collections by salesman ${p.label.replace(/^in /, '')}`] };
+  const name = { party: 'Party', salesman: 'Salesman', beat: 'Area' }[by];
+  const list = rows.slice(0, 10);
+  return {
+    text: head + (rows.length > list.length ? ` The top ${list.length}:` : ''),
+    table: { head: [name, 'Received', 'Still due'], rows: list.map((x) => [x.name, rupees(x.collected), rupees(x.outstanding || 0)]), right: [1, 2] },
+    open,
+  };
+}
+
+type PlNode = { name: string; balance: number; groups: PlNode[]; ledgers: { name: string; balance: number }[] };
+async function profitAndLoss(d: AskDeps, i: Intent) {
+  const p = periodOf(i.period ?? 'this_year', d.today);
+  const r = await d.get(`/api/reports/profit-loss?from=${p.from}&asOf=${p.to}`);
+  return { p, r };
+}
+const sumNodes = (list: PlNode[]) => list.reduce((a, n) => a + n.balance, 0);
+
+async function profit(d: AskDeps, i: Intent): Promise<AskReply> {
+  const { p, r } = await profitAndLoss(d, i);
+  if (r.status !== 200) return failed(r.status, r.body);
+  const pl = r.body as { grossProfit: number; netProfit: number; tradingCr: PlNode[]; indirectDr: PlNode[]; indirectCr: PlNode[] };
+  const sales = -sumNodes(pl.tradingCr);
+  const expenses = sumNodes(pl.indirectDr);
+  const word = (x: number) => (x >= 0 ? `profit of ${roughly(x)}` : `loss of ${roughly(-x)}`);
+  return {
+    text: `${p.label[0].toUpperCase()}${p.label.slice(1)}: a net ${word(pl.netProfit)}. Gross profit ${roughly(pl.grossProfit)}${sales ? ` (${(pl.grossProfit / sales * 100).toFixed(1)}% of sales of ${roughly(sales)} before GST)` : ''}, less running expenses of ${roughly(expenses)}${sumNodes(pl.indirectCr) ? `, plus other income of ${roughly(-sumNodes(pl.indirectCr))}` : ''}. Closing stock is counted at cost.`,
+    open: [screenFor('profit_loss', d.role)!],
+    chips: [`Expenses ${p.label.replace(/^in /, '')}`],
+  };
+}
+
+async function expenses(d: AskDeps, i: Intent): Promise<AskReply> {
+  const { p, r } = await profitAndLoss(d, i);
+  if (r.status !== 200) return failed(r.status, r.body);
+  const pl = r.body as { tradingDr: PlNode[]; indirectDr: PlNode[] };
+  // Direct expenses other than purchases (freight inward, wages) and every indirect expense, by ledger.
+  const flat: { name: string; balance: number }[] = [];
+  const walk = (n: PlNode) => { for (const l of n.ledgers) if (l.balance) flat.push(l); n.groups.forEach(walk); };
+  pl.indirectDr.forEach(walk);
+  const running = flat.reduce((a, x) => a + x.balance, 0);
+  pl.tradingDr.filter((n) => n.name !== 'Purchase Accounts').forEach(walk);
+  const open = [screenFor('profit_loss', d.role)!];
+  if (!flat.length) return { text: `No expenses were booked ${p.label}.`, open };
+  flat.sort((a, b) => b.balance - a.balance);
+  const total = flat.reduce((a, x) => a + x.balance, 0);
+  return {
+    text: `Expenses ${p.label}: ${roughly(total)}${total !== running ? ` (${roughly(total - running)} of it, like freight inward, is part of the cost of the goods; the rest, ${roughly(running)}, is running expenses)` : ''}${flat.length > 10 ? '. The largest 10:' : '.'}`,
+    table: { head: ['Expense', 'Amount'], rows: flat.slice(0, 10).map((x) => [x.name, roughly(x.balance)]), right: [1] },
+    open,
+  };
+}
+
+async function cashBank(d: AskDeps): Promise<AskReply> {
+  const r = await d.get(`/api/dashboard?asOf=${d.today}`);
+  if (r.status !== 200) return failed(r.status, r.body);
+  const m = r.body.money as { total: number; accounts: { name: string; balance: number }[] };
+  return {
+    text: `Cash and bank today: ${rupees(m.total)} in all.`,
+    ...(m.accounts.length ? { table: { head: ['Account', 'Balance'], rows: m.accounts.map((a) => [a.name, `${rupees(Math.abs(a.balance))}${a.balance < 0 ? ' Cr (overdrawn)' : ''}`]), right: [1] } } : {}),
+    open: [screenFor('day_book', d.role)!],
+  };
+}
+
+async function gst(d: AskDeps, i: Intent): Promise<AskReply> {
+  const p = periodOf(i.period ?? 'this_month', d.today);
+  const month = p.from.slice(0, 7);
+  const toMonth = p.to.slice(0, 7);
+  const r = await d.get(`/api/gst/gstr3b?period=${month}${toMonth !== month ? `&toPeriod=${toMonth}` : ''}`);
+  if (r.status !== 200) return failed(r.status, r.body);
+  const g = r.body as { outward: { taxable: number; igst: number; cgst: number; sgst: number }; itc: { igst: number; cgst: number; sgst: number }; payable: { igst: number; cgst: number; sgst: number }; carryForward?: { igst: number; cgst: number; sgst: number } };
+  const t = (x: { igst: number; cgst: number; sgst: number }) => x.igst + x.cgst + x.sgst;
+  const label = month === toMonth ? monthName(month) : `${monthName(month)} to ${monthName(toMonth)}`;
+  return {
+    text: `GST for ${label}: tax on sales ${rupees(t(g.outward))} (on ${rupees(g.outward.taxable)} of taxable sales), input credit on purchases ${rupees(t(g.itc))}, so ${rupees(t(g.payable))} to pay in cash${g.carryForward && t(g.carryForward) > 0 ? `, and ${rupees(t(g.carryForward))} of credit carried to next month` : ''}. Check the input credit against GSTR-2B before filing.`,
+    table: { head: ['', 'IGST', 'CGST', 'SGST'], rows: [['Tax on sales', rupees(g.outward.igst), rupees(g.outward.cgst), rupees(g.outward.sgst)], ['Input credit', rupees(g.itc.igst), rupees(g.itc.cgst), rupees(g.itc.sgst)], ['To pay', rupees(g.payable.igst), rupees(g.payable.cgst), rupees(g.payable.sgst)]], right: [1, 2, 3] },
+    open: [screenFor('gst', d.role)!],
+  };
+}
+
+const when = (iso: string) => {
+  const local = new Date(new Date(iso).getTime() + 330 * 60_000).toISOString();
+  return `${shortDate(local.slice(0, 10))}, ${local.slice(11, 16)}`;
+};
+async function reminder(d: AskDeps, i: Intent): Promise<AskReply> {
+  const open = [screenFor('receivables', d.role)!, screenFor('alerts', d.role)!];
+  if (i.party?.trim()) {
+    const { party, reply } = await partyNamed(d, i.party, (n) => `When was ${n} last reminded?`);
+    if (!party) return reply!;
+    const r = await d.get(`/api/reports/reminders?ledgerId=${party.id}`);
+    if (r.status !== 200) return failed(r.status, r.body);
+    const last = (r.body as { at: string; user_name: string | null; due: number; times: number }[])[0];
+    if (!last) return { text: `No payment reminder has been sent to ${party.name} from Stockwell yet.`, open, chips: [`Pending bills of ${party.name}`] };
+    const days = daysBetween(new Date(new Date(last.at).getTime() + 330 * 60_000).toISOString().slice(0, 10), d.today);
+    return {
+      text: `${party.name} was last reminded on WhatsApp ${days === 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`} (${when(last.at)})${last.user_name ? ` by ${last.user_name}` : ''}, when ${rupees(last.due)} was due. ${plural(last.times, 'reminder')} sent in all.`,
+      open, chips: [`How much does ${party.name} owe?`],
+    };
+  }
+  const [rem, out] = await Promise.all([d.get('/api/reports/reminders'), d.get(`/api/reports/outstanding?kind=receivable&asOf=${d.today}`)]);
+  if (rem.status !== 200) return failed(rem.status, rem.body);
+  if (out.status !== 200) return failed(out.status, out.body);
+  const last = new Map((rem.body as { party: string; at: string }[]).map((x) => [x.party, x.at]));
+  // Late payers who were never reminded, or not in the last 7 days.
+  const late = new Map<string, number>();
+  for (const b of out.body as { ledger_name: string; pending: number; overdue_days: number }[]) if (b.overdue_days > 0 && b.pending > 0) late.set(b.ledger_name, (late.get(b.ledger_name) ?? 0) + b.pending);
+  const cutoff = addDays(d.today, -7);
+  const due = [...late.entries()].filter(([n]) => !last.has(n) || last.get(n)!.slice(0, 10) < cutoff).sort((a, b) => b[1] - a[1]);
+  const recent = (rem.body as { party: string; at: string; user_name: string | null }[]).slice(0, 8);
+  if (!recent.length && !due.length) return { text: 'No reminders have been sent from Stockwell yet, and no party is late.', open };
+  return {
+    text: (due.length ? `${plural(due.length, 'late party', 'late parties')} had no reminder in the last 7 days (${rupees(due.reduce((a, [, v]) => a + v, 0))} overdue).` : 'Every late party was reminded in the last 7 days.') + (recent.length ? ' Latest reminders:' : ''),
+    table: recent.length
+      ? { head: ['Party', 'Last reminded', 'By'], rows: recent.map((x) => [x.party, when(x.at), x.user_name ?? '']) }
+      : { head: ['Late party, not reminded', 'Overdue'], rows: due.slice(0, 10).map(([n, v]) => [n, rupees(v)]), right: [1] },
+    open,
+    chips: due.slice(0, 2).map(([n]) => `Pending bills of ${n}`),
   };
 }
 
@@ -433,6 +646,13 @@ export async function answer(question: string, earlier: string[], d: AskDeps): P
     case 'stock': return stock(d, intent);
     case 'low_stock': return stock(d, intent, true);
     case 'vouchers': return vouchers(d, intent);
+    case 'purchases': return purchases(d, intent);
+    case 'collections': return collections(d, intent);
+    case 'profit': return profit(d, intent);
+    case 'expenses': return expenses(d, intent);
+    case 'cash_bank': return cashBank(d);
+    case 'gst': return gst(d, intent);
+    case 'reminder': return reminder(d, intent);
     case 'open': {
       const s = screenFor(intent.screen, d.role);
       return s ? { text: `Here is ${s.label}.`, open: [s] } : intent.screen && SCREENS[intent.screen] ? NOT_ALLOWED : offline(q, d.role);
@@ -442,7 +662,7 @@ export async function answer(question: string, earlier: string[], d: AskDeps): P
       return { text: (intent.answer || offline(q, d.role).text).slice(0, 700), ...(s ? { open: [s] } : {}) };
     }
     default:
-      return { text: intent.answer?.trim() ? `${intent.answer.slice(0, 300)}\nI can tell you about this firm's sales, dues, bills and stock, and how to do things in Stockwell.` : 'I can tell you about this firm\'s sales, dues, bills and stock, and how to do things in Stockwell.' };
+      return { text: intent.answer?.trim() ? `${intent.answer.slice(0, 300)}\nI can tell you about this firm's sales, purchases, collections, dues, reminders, profit, expenses, cash and bank, GST and stock, and how to do things in Stockwell.` : 'I can tell you about this firm\'s sales, purchases, collections, dues, reminders, profit, expenses, cash and bank, GST and stock, and how to do things in Stockwell.' };
   }
 }
 

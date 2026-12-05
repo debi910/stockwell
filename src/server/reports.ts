@@ -379,8 +379,11 @@ export function salesBy(books: Books, by: string, from: string, to: string, f: S
     due = new Map();
     const keyOf = (b: { beat: string; salesman: string; ledger_name: string }) =>
       by === 'beat' ? b.beat || '(no area)' : by === 'salesman' ? b.salesman || '(no salesman)' : b.ledger_name;
+    // What customers still owe, as on the Outstandings screen: an advance or on-account receipt lowers it.
+    const debtorGroups = groupsUnder(books, ['Sundry Debtors']);
+    const debtors = new Set((books.db.prepare(`SELECT id, group_id FROM ledgers`).all() as { id: number; group_id: number }[]).filter((l) => debtorGroups.has(l.group_id)).map((l) => l.id));
     for (const b of books.pendingBills({ asOf: to })) {
-      if (!(b.pending > 0)) continue;
+      if (!debtors.has(b.ledger_id) || !b.pending) continue;
       if (f.salesman && (b.salesman || '').toLowerCase() !== f.salesman.toLowerCase()) continue;
       if (f.beat && (b.beat || '(no area)').toLowerCase() !== f.beat.toLowerCase()) continue;
       if (f.partyId && b.ledger_id !== f.partyId) continue;

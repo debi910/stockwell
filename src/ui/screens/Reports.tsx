@@ -346,6 +346,8 @@ export function LedgerReport({ id, active, to: asOn, from }: { id: number; activ
     try { m = await api.get(`/api/reports/reminder/${id}`); } catch (e: any) { win?.close(); nav.toast(e.message, true); return; }
     if (!m.total) { win?.close(); nav.toast('Nothing is due from this party'); return; }
     await openWhatsApp(m.phone, m.text, win);
+    // Noted, so "when was this party last reminded?" has an answer (Ask Stockwell, the party's ledger).
+    api.post(`/api/reports/reminder/${id}/sent`, {}).catch(() => {});
   };
   useKeyBar([
     { key: 'Ctrl+Alt+W', label: 'WhatsApp reminder', run: remind, disabled: !d?.ledger || d.closing <= 0 },
@@ -463,6 +465,8 @@ export function Outstanding({ kind, active }: { kind: 'receivable' | 'payable'; 
     let m: any;
     try { m = await api.get(`/api/reports/reminder/${ledgerId}`); } catch (e: any) { win?.close(); nav.toast(e.message, true); return; }
     await openWhatsApp(m.phone, m.text, win);
+    // Noted, so "when was this party last reminded?" has an answer (Ask Stockwell, the party's ledger).
+    api.post(`/api/reports/reminder/${ledgerId}/sent`, {}).catch(() => {});
     if (!m.phone) nav.toast(`No mobile number saved for ${m.partyName}`, true);
   };
   useKeyBar([{ key: 'Alt+F1', label: partyWise ? 'Bill-wise' : 'Party-wise', run: () => { setPartyWise((x) => !x); setSel(0); } }, ...(kind === 'receivable' ? [
@@ -533,6 +537,8 @@ export function Alerts({ active }: { active: boolean }) {
     let m: any;
     try { m = await api.get(`/api/reports/reminder/${ledgerId}`); } catch (e: any) { win?.close(); nav.toast(e.message, true); return; }
     await openWhatsApp(m.phone, m.text, win);
+    // Noted, so "when was this party last reminded?" has an answer (Ask Stockwell, the party's ledger).
+    api.post(`/api/reports/reminder/${ledgerId}/sent`, {}).catch(() => {});
   };
   const parties = [...new Map(a.overdue.map((b: any) => [b.ledger_id, b])).values()] as any[];
   return (

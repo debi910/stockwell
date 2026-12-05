@@ -1981,6 +1981,23 @@ export class Books {
   }
 
   // ---------- helpers ----------
+  /** Notes a payment reminder sent to a party (the WhatsApp button), with what was due then. */
+  noteReminder(ledgerId: number, due: number, how = 'whatsapp') {
+    this.ledger(ledgerId);
+    this.db.prepare(`INSERT INTO reminders (ledger_id, at, user_name, due, how) VALUES (?, ?, ?, ?, ?)`)
+      .run(ledgerId, new Date().toISOString(), currentUser.getStore()?.name ?? null, Math.round(Number(due) || 0), how);
+  }
+
+  /** The last reminder of each party (or of one party), newest first. */
+  lastReminders(ledgerId?: number) {
+    return this.db.prepare(`
+      SELECT r.ledger_id, l.name AS party, r.at, r.user_name, r.due, r.how, c.n AS times
+      FROM reminders r JOIN ledgers l ON l.id=r.ledger_id
+      JOIN (SELECT ledger_id, MAX(id) AS last, COUNT(*) AS n FROM reminders GROUP BY ledger_id) c ON c.last=r.id
+      WHERE (? IS NULL OR r.ledger_id=?) ORDER BY r.at DESC`).all(ledgerId ?? null, ledgerId ?? null) as
+      { ledger_id: number; party: string; at: string; user_name: string | null; due: number; how: string; times: number }[];
+  }
+
   audit(entity: string, id: number | null, action: string, data: unknown) {
     this.db.prepare(`INSERT INTO audit (entity, entity_id, action, data, user_name) VALUES (?, ?, ?, ?, ?)`)
       .run(entity, id, action, JSON.stringify(data), currentUser.getStore()?.name ?? null);
