@@ -292,6 +292,8 @@ function migrate(db: DB) {
   add('company', 'backup_error', "TEXT NOT NULL DEFAULT ''");
   // ---- v0.5: the cloud ----
   add('company', 'bill_paper', "TEXT NOT NULL DEFAULT 'a4'"); // a4, 80mm or 58mm (thermal roll)
+  // Books locked up to this date (GST returns filed): no voucher on or before it is made, changed or removed.
+  add('company', 'lock_upto', "TEXT NOT NULL DEFAULT ''");
   // Two-step login: the phone app's secret (empty = off), one waiting to be confirmed, the last code's time step
   // (so a code works once), and the one-use recovery codes (hashes, as JSON).
   add('users', 'totp_secret', "TEXT NOT NULL DEFAULT ''");

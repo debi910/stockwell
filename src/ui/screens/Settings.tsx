@@ -82,6 +82,10 @@ export function CompanySettings() {
         </Row>
         <div className="section-title">{cloud ? 'Books' : 'Books and backup'}</div>
         <Row label="Books begin from"><Text name="Books from" value={c.books_from} onChange={set('books_from')} placeholder="YYYY-MM-DD" /></Row>
+        <Row label="Lock books up to (GST filed)">
+          <Text name="Lock books up to" value={/^\d{4}-\d{2}-\d{2}$/.test(c.lock_upto ?? '') ? shortDate(c.lock_upto) : c.lock_upto ?? ''} onChange={set('lock_upto')} placeholder="e.g. 30-11-26, blank = not locked" />
+        </Row>
+        <p className="hint" style={{ gridColumn: '1 / 3', marginTop: 0 }}>After filing a month's GSTR-1 and GSTR-3B, lock the books up to its last day: nobody can then add, change, cancel or delete a voucher of that period by mistake.</p>
         {!cloud && <>
         <Row label="Backup folder">
           <div style={{ display: 'flex', gap: 6 }}>

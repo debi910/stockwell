@@ -77,6 +77,8 @@ export interface Company {
   gst_filing: string; price_levels: string;
   cloud_backup_dir: string; backup_every_hours: number; last_cloud_backup: string; backup_error: string;
   bill_paper: 'a4' | '80mm' | '58mm';
+  /** Books locked up to this date ('' = not locked), e.g. once that month's GST returns are filed. */
+  lock_upto: string;
 }
 
 export interface Group { id: number; name: string; parent_id: number | null; nature: Nature; direct: number; builtin: number }
@@ -215,6 +217,12 @@ export class Books {
     }
     for (const k of ['ewb_threshold', 'expiry_alert_days'] as const) {
       if (patch[k] !== undefined && !(Number(patch[k]) >= 0)) fail('Amounts and days in settings cannot be negative.');
+    }
+    if (patch.lock_upto !== undefined) {
+      const t = String(patch.lock_upto ?? '').trim();
+      patch.lock_upto = t ? (/^\d{4}-\d{2}-\d{2}$/.test(t) ? t : parseDate(t) ?? '') : '';
+      if (t && !isoDate(patch.lock_upto, 'The lock date')) fail('Enter the date the books are locked up to, like 30-11-26, or leave it blank.');
+      if (patch.lock_upto && patch.lock_upto > todayISO()) fail('The books cannot be locked beyond today.');
     }
     if (patch.gst_filing !== undefined && !['monthly', 'quarterly'].includes(String(patch.gst_filing))) fail('GST filing must be monthly or quarterly.');
     if (patch.price_levels !== undefined) {
@@ -1029,7 +1037,18 @@ export class Books {
     return { number: make(seq), seq };
   }
 
+  /** Vouchers on or before the lock date (a month whose GST returns are filed) are not made, changed or removed. */
+  private assertOpen(date: unknown, what: string) {
+    const lock = this.company().lock_upto;
+    if (lock && typeof date === 'string' && date <= lock) {
+      const e = new BooksError(`The books are locked up to ${shortDate(lock)}, as the GST returns for that period are filed, so ${what} dated ${shortDate(date)} cannot be made or changed. An Owner or Manager can move the lock date in Company settings (F3) if a correction is really needed.`);
+      e.code = 'locked';
+      throw e;
+    }
+  }
+
   createVoucher(input: VoucherInput) {
+    this.assertOpen(input?.date, 'a voucher');
     return this.db.transaction(() => {
       const key = typeof input?.clientKey === 'string' ? input.clientKey.slice(0, 64) : '';
       if (key) {
@@ -1050,6 +1069,8 @@ export class Books {
     return this.db.transaction(() => {
       if (!this.db.prepare(`SELECT 1 FROM vouchers WHERE id=?`).get(id)) fail('This voucher is no longer in the books: someone else deleted it. Press Esc to leave it.');
       const before = this.voucher(id);
+      this.assertOpen(before.date, before.number);
+      this.assertOpen(input?.date, before.number);
       if (before.cancelled) fail('A cancelled voucher cannot be changed.');
       // Two PCs with the same voucher open: the second save must not quietly undo the first.
       if (input.rev !== undefined && input.rev !== null && Number(input.rev) !== before.rev) {
@@ -1080,6 +1101,7 @@ export class Books {
   cancelVoucher(id: number) {
     return this.db.transaction(() => {
       const v = this.voucher(id);
+      this.assertOpen(v.date, v.number);
       if (v.cancelled) fail(`${v.number} is already cancelled.`);
       const dep = this.dependants(v);
       if (dep.found.length) {
@@ -1103,6 +1125,7 @@ export class Books {
   deleteVoucher(id: number) {
     return this.db.transaction(() => {
       const v = this.voucher(id);
+      this.assertOpen(v.date, v.number);
       const dep = this.dependants(v);
       if (dep.found.length) {
         fail(`${v.number} cannot be deleted: ${[...new Set(dep.found.map((d) => d.number))].join(', ')} ${dep.found.length > 1 ? 'are' : 'is'} set against it. Alter or delete ${dep.found.length > 1 ? 'those' : 'that'} first.`);
@@ -1143,6 +1166,7 @@ export class Books {
       if (r.bounced_by) fail(`${r.number} is already marked as bounced.`);
       const date = isoDate(input.date, 'The bounce date') ?? r.date;
       if (date < r.date) fail('The bounce date cannot be before the receipt.');
+      this.assertOpen(date, 'the bounce entry');
       const entries = (r.entries as { ledger_id: number; amount: number }[]).map((e) => ({ ledger_id: e.ledger_id, amount: -e.amount }));
       const no = this.nextNumber('journal', date);
       const text = String(input.narration ?? '').slice(0, 500) || `Cheque ${r.cheque_no || ''} in ${r.number} bounced`.replace('  ', ' ');
@@ -1741,7 +1765,8 @@ export class Books {
             usedHere.set(b.ref, already + Math.abs(amt));
           }
           if (Math.abs(amt) > Math.abs(left)) fail('The bill allocations add up to more than the line amount.');
-          bills.push({ ledgerId: e.ledgerId, ref: b.ref.trim(), kind, amount: amt, due: input.date });
+          // A new bill raised in a journal (a transporter's freight bill) falls due after the party's credit days, like an invoice.
+          bills.push({ ledgerId: e.ledgerId, ref: b.ref.trim(), kind, amount: amt, due: kind === 'new' ? addDays(input.date, this.ledger(e.ledgerId).credit_days || 0) : input.date });
           left -= amt;
         }
         if (left) bills.push({ ledgerId: e.ledgerId, ref: numbering.number, kind: 'onacc', amount: left, due: input.date });
@@ -1826,7 +1851,8 @@ export class Books {
     for (const c of chargeRows) insC.run({ ...c, voucher_id: id });
     const insB = this.db.prepare(`INSERT INTO bills (voucher_id, ledger_id, ref, kind, amount, date, due_date) VALUES (?, ?, ?, ?, ?, ?, ?)`);
     for (const b of bills) insB.run(id, b.ledgerId, b.ref, b.kind, b.amount, input.date, b.due);
-    this.audit('voucher', id, existing ? 'update' : 'create', existing ? { before: existing, after: input } : input);
+    // The total after this change is kept with it: the log must say what this edit did, not what a later one did.
+    this.audit('voucher', id, existing ? 'update' : 'create', existing ? { before: existing, after: input, after_total: header.total } : input);
     return this.voucher(id);
   }
 
@@ -1977,7 +2003,9 @@ export class Books {
         if (r.action === 'update' && d.before && d.after) {
           const bits: string[] = [];
           if (d.before.date !== d.after.date && d.after.date) bits.push(`date ${d.before.date} to ${d.after.date}`);
-          if (typeof d.before.total === 'number') bits.push(`was ₹${(d.before.total / 100).toFixed(2)}${v ? `, now ₹${((this.db.prepare(`SELECT total FROM vouchers WHERE id=?`).get(r.entity_id) as { total: number }).total / 100).toFixed(2)}` : ''}`);
+          // Older log rows have no total of their own: those show the voucher's total as it is now.
+          const after = typeof d.after_total === 'number' ? d.after_total : v ? (this.db.prepare(`SELECT total FROM vouchers WHERE id=?`).get(r.entity_id) as { total: number }).total : null;
+          if (typeof d.before.total === 'number') bits.push(`was ₹${(d.before.total / 100).toFixed(2)}${after !== null ? `, now ₹${(after / 100).toFixed(2)}` : ''}`);
           detail = bits.join('; ');
         } else if (typeof old.total === 'number') detail = `₹${(old.total / 100).toFixed(2)}`;
       } else if (TABLE[r.entity]) {

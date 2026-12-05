@@ -206,16 +206,31 @@ export function billMessage(books: Books, voucherId: number, link?: string) {
 export function reminderMessage(books: Books, ledgerId: number, asOf = todayISO()) {
   const c = books.company();
   const party = books.ledger(ledgerId);
-  const bills = books.pendingBills({ ledgerId, asOf }).filter((b) => b.pending > 0);
-  const total = bills.reduce((a, b) => a + b.pending, 0);
+  const all = books.pendingBills({ ledgerId, asOf });
+  const bills = all.filter((b) => b.pending > 0);
+  // Advances and credit notes not yet set against a bill are the party's money with us: they come off what is asked.
+  const credits = all.filter((b) => b.pending < 0);
+  const due = bills.reduce((a, b) => a + b.pending, 0);
+  const credit = -credits.reduce((a, b) => a + b.pending, 0);
+  const total = Math.max(0, due - credit);
   const overdue = bills.filter((b) => b.overdue_days > 0);
+  const thanks = `Thank you,\n${c.name}${c.phone ? `\n${c.phone}` : ''}`;
+  if (total <= 0) {
+    const text = [
+      `Namaste ${party.name},`,
+      credit > due ? `Nothing is due from you to ${c.name} as on ${ddmmyyyy(asOf)}. ₹${formatINR(credit - due)} of yours is with us and will be adjusted against your next bill.` : `Nothing is due from you to ${c.name} as on ${ddmmyyyy(asOf)}.`,
+      thanks,
+    ].join('\n');
+    return { phone: whatsappNumber(party.phone), partyName: party.name, total: 0, text };
+  }
   const lines = bills.map((b) => `• ${b.ref} of ${ddmmyyyy(b.bill_date)}: ₹${formatINR(b.pending)}${b.overdue_days ? ` (${b.overdue_days} days overdue)` : ''}`);
+  for (const b of credits) lines.push(`• Less ${b.ref} of ${ddmmyyyy(b.bill_date)} (paid in advance / returned): −₹${formatINR(-b.pending)}`);
   const text = [
     `Namaste ${party.name},`,
     `This is a gentle reminder that ₹${formatINR(total)} is due to ${c.name}${overdue.length ? `, of which ${overdue.length} bill${overdue.length > 1 ? 's are' : ' is'} overdue` : ''}:`,
     ...lines,
-    c.upi_id ? `Please pay by UPI to ${c.upi_id}${total > 0 ? ` (amount ₹${formatINR(total)})` : ''}.` : 'Please arrange the payment.',
-    `Thank you,\n${c.name}${c.phone ? `\n${c.phone}` : ''}`,
+    c.upi_id ? `Please pay by UPI to ${c.upi_id} (amount ₹${formatINR(total)}).` : 'Please arrange the payment.',
+    thanks,
   ].join('\n');
   return { phone: whatsappNumber(party.phone), partyName: party.name, total, text };
 }

@@ -741,7 +741,8 @@ describe('a month at Shree Jagannath Distributors', () => {
 
   it('lists every bill over ₹50,000 for an e-Way Bill and makes a JSON the portal accepts', async () => {
     const list = await ok(staff.papa.token, 'GET', `/api/gst/eway-candidates?from=${START}&to=${END}`) as any[];
-    const want = w.docs.filter((d) => d.kind === 'sales' && !d.cancelled && d.bill.total > 5000000).map((d) => d.number).sort();
+    // Rule 138: exempt goods on the bill (milk, paneer) do not count towards the ₹50,000.
+    const want = w.docs.filter((d) => d.kind === 'sales' && !d.cancelled && d.bill.total - d.bill.lines.filter((l) => l.gst === 0).reduce((a, l) => a + l.taxable, 0) > 5000000).map((d) => d.number).sort();
     expect(list.map((x) => x.number).sort()).toEqual(want);
     const json = await ok(staff.papa.token, 'POST', '/api/gst/eway-json', { ids: list.map((x) => x.id) });
     for (const b of json.billLists) {
@@ -788,5 +789,14 @@ describe('a month at Shree Jagannath Distributors', () => {
       const r = list.find((x) => x.name === sm || x.salesman === sm);
       expect(r?.taxable ?? r?.amount ?? r?.value, sm).toBe(v);
     }
+  });
+
+  it('locks the month once the returns are filed, so nobody changes a filed bill by mistake', async () => {
+    await ok(staff.papa.token, 'PUT', '/api/company', { lock_upto: END });
+    const first = w.docs.find((d) => d.kind === 'sales' && !d.cancelled)!;
+    const r = await req(staff.mina.token, 'POST', `/api/vouchers/${first.id}/cancel`);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toContain('locked');
+    await ok(staff.papa.token, 'PUT', '/api/company', { lock_upto: '' });
   });
 });
