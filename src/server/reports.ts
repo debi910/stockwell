@@ -235,7 +235,8 @@ export function alerts(books: Books, asOf = todayISO(), host: 'pc' | 'cloud' = '
   const msmeBills = books.db.prepare(`
     SELECT b.ledger_id, l.name AS ledger_name, l.phone, l.credit_days, b.ref, b.date AS bill_date, b.amount AS bill_amount
     FROM ledgers l CROSS JOIN bills b ON b.ledger_id=l.id -- the few MSME buyers first, then only their bills
-    WHERE l.msme_buyer=1 AND b.kind='new' AND b.voucher_id IS NOT NULL AND b.amount>0 AND b.date<=?`).all(asOf) as
+    -- bills of the old books typed one by one count too; the leftover "Opening" has no real date, so it does not
+    WHERE l.msme_buyer=1 AND b.kind='new' AND (b.voucher_id IS NOT NULL OR b.ref<>'Opening') AND b.amount>0 AND b.date<=?`).all(asOf) as
     { ledger_id: number; ledger_name: string; phone: string; credit_days: number; ref: string; bill_date: string; bill_amount: number }[];
   const paymentsQ = books.db.prepare(`SELECT date, -amount AS paid FROM bills WHERE ledger_id=? AND ref=? AND kind='agst' AND date<=? ORDER BY date`);
   const msmeReceivables = msmeBills.map((b) => {

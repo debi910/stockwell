@@ -69,6 +69,14 @@ export function operatorBodyBlocked(m: string, route: string, body: unknown, par
       return Number(b[f] ?? 0) === Number(before?.[f] ?? 0);
     };
     if (before && fields.some((f) => f in b && !same(f))) return 'Only an Owner or Manager can change opening balances or opening stock.';
+    // The bills that make up a party's opening balance are part of it.
+    if (table === 'ledgers' && 'opening_bills' in b && b.opening_bills !== undefined) {
+      const norm = (list: unknown) => JSON.stringify((Array.isArray(list) ? list : []).map((x) => {
+        const o = (x ?? {}) as { ref?: unknown; date?: unknown; amount?: unknown };
+        return [String(o.ref ?? '').trim(), String(o.date ?? '').trim(), Math.abs(Number(o.amount ?? 0))];
+      }).sort());
+      if (norm(b.opening_bills) !== norm(books.openingBills(Number(params?.id)))) return 'Only an Owner or Manager can change opening balances or opening stock.';
+    }
     // An item's GST rate is the books' tax (as /api/items/gst-rate): the item screen sends it unchanged.
     if (table === 'items') {
       const tax = books.db.prepare(`SELECT gst_rate, taxability FROM items WHERE id=?`).get(Number(params?.id)) as { gst_rate: number; taxability: string } | undefined;

@@ -50,6 +50,11 @@ export function LedgerForm({ id, name: initialName, groupHint, onSaved }: { id?:
   const [dateText, setDateText] = useState(id ? '' : shortDate(nav.workDate));
   const [salesmen, setSalesmen] = useState<any[]>([]);
   const [areas, setAreas] = useState<string[]>([]);
+  // Bill-wise opening (as Tally asks for a party's opening balance): the old books' unpaid bills, one by one.
+  type OpenBill = { ref: string; date: string; amount: string };
+  const [openBills, setOpenBills] = useState<OpenBill[]>([]);
+  const billsTouched = useRef(false);
+  const editBill = (i: number, k: keyof OpenBill, v: string) => { billsTouched.current = true; setOpenBills((list) => list.map((b, j) => (j === i ? { ...b, [k]: v } : b))); };
   useTitle(id ? 'Ledger Alteration' : 'Ledger Creation');
   useEffect(() => {
     api.get('/api/salesmen').then(setSalesmen).catch(() => {});
@@ -76,6 +81,7 @@ export function LedgerForm({ id, name: initialName, groupHint, onSaved }: { id?:
       setOpenSide(x.opening < 0 ? 'Cr' : 'Dr');
       setLimitText(rupeesText(x.credit_limit));
       setDateText(x.created_on ? shortDate(x.created_on) : '');
+      setOpenBills((x.opening_bills ?? []).map((b: any) => ({ ref: b.ref, date: shortDate(b.date), amount: rupeesText(b.amount) })));
     });
   }, [id, groupHint]);
 
@@ -106,7 +112,18 @@ export function LedgerForm({ id, name: initialName, groupHint, onSaved }: { id?:
       const opening = paiseOf(openText || 0) * (openSide === 'Cr' ? -1 : 1);
       const created = dateText.trim() ? parseDate(dateText, nav.workDate) : '';
       if (created === null) { nav.toast(`"${dateText}" is not a date. Type it like 5-11-26.`, true); return; }
-      const body = { ...l, created_on: created, opening, credit_days: Number(l.credit_days) || 0, credit_limit: paiseOf(limitText || 0), tds_rate: Number(l.tds_rate) || 0 };
+      const body: any = { ...l, created_on: created, opening, credit_days: Number(l.credit_days) || 0, credit_limit: paiseOf(limitText || 0), tds_rate: Number(l.tds_rate) || 0 };
+      delete body.opening_bills;
+      if (billsTouched.current) {
+        const typed = openBills.filter((b) => b.ref.trim() || b.date.trim() || b.amount.trim());
+        const list = [];
+        for (const b of typed) {
+          const d = parseDate(b.date, nav.company.books_from);
+          if (!d) { nav.toast(`Opening bill ${b.ref || ''}: "${b.date}" is not a date. Type it like 15-10-26.`, true); return; }
+          list.push({ ref: b.ref, date: d, amount: paiseOf(b.amount || 0) });
+        }
+        body.opening_bills = list;
+      }
       const saved = id ? await api.put(`/api/ledgers/${id}`, body) : await api.post('/api/ledgers', body);
       nav.toast(`Ledger "${saved.name}" saved`);
       onSaved?.(saved);
@@ -135,6 +152,32 @@ export function LedgerForm({ id, name: initialName, groupHint, onSaved }: { id?:
             <div style={{ width: 70 }}><Select name="Dr or Cr" value={openSide} onChange={(v) => setOpenSide(v as 'Dr' | 'Cr')} options={[{ value: 'Dr', label: 'Dr' }, { value: 'Cr', label: 'Cr' }]} /></div>
           </div>
         </Row>
+        {isParty && !!paiseOf(openText || 0) && <>
+          <div className="section-title">Opening bills (unpaid bills of the old books, one by one)</div>
+          <table className="mini wide-block" aria-label="Opening bills">
+            <thead><tr><th>Bill no.</th><th>Date</th><th className="num">Amount pending (₹)</th><th /></tr></thead>
+            <tbody>
+              {openBills.map((b, i) => (
+                <tr key={i}>
+                  <td><Text name={`Opening bill ${i + 1} number`} value={b.ref} onChange={(v) => editBill(i, 'ref', v)} /></td>
+                  <td><Text name={`Opening bill ${i + 1} date`} value={b.date} placeholder="e.g. 15-10-26" onChange={(v) => editBill(i, 'date', v)}
+                    onBlur={() => { const d = parseDate(b.date, nav.company.books_from); if (d) editBill(i, 'date', shortDate(d)); }} /></td>
+                  <td><Text name={`Opening bill ${i + 1} amount`} num value={b.amount} onChange={(v) => editBill(i, 'amount', v)} /></td>
+                  <td><button className="btn" type="button" aria-label={`Remove opening bill ${i + 1}`} onClick={() => { billsTouched.current = true; setOpenBills((list) => list.filter((_, j) => j !== i)); }}>Remove</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="wide-block" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+            <button className="btn" type="button" onClick={() => { billsTouched.current = true; setOpenBills((list) => [...list, { ref: '', date: '', amount: '' }]); }}>Add opening bill</button>
+            {(() => {
+              const listed = openBills.reduce((a, b) => a + paiseOf(b.amount || 0), 0);
+              const rest = Math.abs(paiseOf(openText || 0)) - listed;
+              return <span className="hint">{rest > 0 ? `₹${formatINR(rest)} not in a bill shows as one bill named "Opening".` : rest < 0 ? `The bills are ₹${formatINR(-rest)} more than the opening balance.` : 'The bills make up the whole opening balance.'}</span>;
+            })()}
+          </div>
+          <p className="hint wide-block">Due dates and overdue days count from each bill's own date, so reminders and MSME alerts are right from the first day.</p>
+        </>}
         {isParty && <Row label="Credit period (days)"><Text name="Credit days" num value={l.credit_days} onChange={set('credit_days')} /></Row>}
         {isParty && <Row label="Credit limit (₹, 0 = none)"><Text name="Credit limit" num value={limitText} onChange={setLimitText} /></Row>}
         {isParty && <Row label="Stop bills if any bill is overdue"><YesNo name="Block overdue" value={!!l.block_overdue} onChange={(v) => set('block_overdue')(v ? 1 : 0)} /></Row>}
