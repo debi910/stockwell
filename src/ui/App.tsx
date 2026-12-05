@@ -5,6 +5,7 @@ import { financialYear } from '../core/dates';
 import { api, downloadText, saveTextFile, desktop, getToken, setToken, whenLoggedOut, getCompany, setCompany, whenNoCompany, companyToken, isCloud, setCloud, unreachable } from './api';
 import { CompanyPicker, type CompanyRow } from './screens/Companies';
 import { AskPanel } from './components/Ask';
+import { OfflineNote } from './components/Offline';
 import { DepthContext, KeyAction, Nav, NavContext, Screen, keyName, reportList } from './nav';
 import { VOUCHER_LABEL, parseDate, shortDate, todayISO } from './format';
 import { TYPE_KEYS } from './screens/Voucher';
@@ -270,7 +271,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
   useEffect(() => {
     refreshCompany();
     api.get('/api/meta').then(setMeta);
-    window.stockwell?.connection().then((c) => setConn(c.mode === 'main' ? `Main PC · others connect to ${c.lanAddresses[0] ?? 'this PC'}:7400` : `Connected to ${c.address}`));
+    window.stockwell?.connection().then((c) => setConn(c.mode === 'main' ? `Main PC · others connect to ${c.lanAddresses[0] ?? 'this PC'}:7400` : c.mode === 'cloud' ? 'Copy of Stockwell Cloud on this PC' : `Connected to ${c.address}`));
   }, [refreshCompany]);
 
   // A screen's keys and title belong to that screen only: forget them the moment it closes or is
@@ -462,6 +463,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
         <div className="titlebar">
           <span>{titles[top] ?? screenTitle(stack[top])}</span>
           <span className="crumbs">{stack.slice(0, -1).map((s, i) => titles[i] ?? screenTitle(s)).join('  ›  ')}</span>
+          {conn.startsWith('Copy of Stockwell Cloud') && <OfflineNote />}
         </div>
         <main className="main">
           {stack.map((s, i) => {

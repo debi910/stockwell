@@ -38,7 +38,7 @@ export function CompanySettings() {
   }, [c, nav]);
   useSave(save);
   // Backups are made by the main PC, so folders are picked there (a folder on this PC means nothing to the main PC).
-  const [mode, setMode] = useState<'main' | 'client' | ''>('');
+  const [mode, setMode] = useState<'main' | 'client' | 'cloud' | ''>('');
   useEffect(() => { desktop?.connection().then((x) => setMode(x.mode)).catch(() => {}); }, []);
   const onMain = !desktop || mode === 'main';
   const pickFolder = (k: string) => async () => { const d = await desktop?.chooseFolder(); if (d) set(k)(d); };
@@ -111,7 +111,7 @@ export function CompanySettings() {
         {desktop && (
           <Row label="This PC">
             <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-              <b>{mode === 'main' ? 'Main PC (keeps the books)' : mode === 'client' ? 'Connected to the main PC' : ''}</b>
+              <b>{mode === 'main' ? 'Main PC (keeps the books)' : mode === 'client' ? 'Connected to the main PC' : mode === 'cloud' ? 'Copy of Stockwell Cloud, for working without internet' : ''}</b>
               <button className="btn small" onClick={changePc}>Change…</button>
             </div>
           </Row>

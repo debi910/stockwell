@@ -139,7 +139,9 @@ interface Bridge {
   openExternal(url: string): Promise<void>;
   showInFolder(path: string): Promise<void>;
   chooseFolder(): Promise<string | null>;
-  connection(): Promise<{ mode: 'main' | 'client'; address: string; lanAddresses: string[]; dataDir?: string }>;
+  connection(): Promise<{ mode: 'main' | 'client' | 'cloud'; address: string; lanAddresses: string[]; dataDir?: string }>;
+  /** The Windows app on Stockwell Cloud, working offline: send what was made here and go back to the cloud. */
+  backToCloud?(): Promise<void>;
   /** Opens the setup page again (main PC or connect to it); on the main PC an Owner's login is needed. */
   resetConnection(token: string | null): Promise<void>;
   /** Only on the main PC. */

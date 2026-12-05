@@ -7,7 +7,7 @@ import { Books, BooksError } from '../server/books';
 import { setupBooks } from '../server/schema';
 import { DurableSqlDb, type DurableStorageLike } from '../server/sql/durable';
 import { Users, type Role } from '../server/users';
-import { Router, securityHeaders, type Host, type Site } from '../server/http/router';
+import { Router, cookieName, securityHeaders, type Host, type Site } from '../server/http/router';
 import { bookRoutes } from '../server/http/bookRoutes';
 import { financialYear, todayISO } from '../core/dates';
 import { companyOf, directoryOf, type CloudEnv } from './env';
@@ -329,6 +329,53 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
   }
 
   /** The whole books as a .swbk file: locked with the backup key when one is given. */
+  /**
+   * An entry made on the office PC while the internet was down, sent up now. It is saved as the person who made it,
+   * through the same routes and rules as the screens (their role, the dates they may use, stock and credit checks).
+   * A bill that is refused now (say, a party's credit was used up online meanwhile) is not lost: it is kept as an
+   * optional voucher (outside the books, Ctrl+L) with the reason, for an Owner or Manager to check and make regular.
+   */
+  async offlineSave(id: string, origin: string, o: { user: string; kind: 'voucher' | 'ledger' | 'item'; input: Record<string, unknown> }): Promise<string> {
+    return JSON.stringify(await this.offlineSaving(id, origin, o));
+  }
+  private async offlineSaving(id: string, origin: string, o: { user: string; kind: 'voucher' | 'ledger' | 'item'; input: Record<string, unknown> }): Promise<{ status: number; body: any; kept?: { id: number; number: string } }> {
+    if (!this.exists()) return { status: 404, body: { error: 'That company was not found.' } };
+    const site = this.open(id);
+    const user = site.users.list().find((u) => u.name === o.user && u.active);
+    if (!user) return { status: 403, body: { error: `${o.user || 'The person who made it'} has no active login in Stockwell Cloud.` } };
+    const token = site.users.sessionFor(user.name);
+    if (!token) return { status: 403, body: { error: 'Could not log in as the person who made it.' } };
+    const path = o.kind === 'voucher' ? '/api/vouchers' : o.kind === 'ledger' ? '/api/ledgers' : '/api/items';
+    try {
+      // A party or item made offline may have been made online too in the meantime: the same name is the same one.
+      if (o.kind !== 'voucher' && typeof o.input?.name === 'string') {
+        const name = o.input.name.trim().toLowerCase();
+        const same = ((o.kind === 'ledger' ? site.books.ledgers() : site.books.items()) as unknown as { id: number; name: string }[]).find((x) => x.name.toLowerCase() === name);
+        if (same) return { status: 200, body: same };
+      }
+      const req = new Request(new URL(path, origin), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin, 'x-stockwell-company': id, cookie: `${cookieName(id)}=${token}` },
+        body: JSON.stringify(o.input),
+      });
+      const res = await this.fetch(req);
+      const body = await res.json().catch(() => ({ error: `Stockwell Cloud answered ${res.status}.` })) as any;
+      if (res.ok || o.kind !== 'voucher' || res.status >= 500 || ['licence-paused', 'licence-ended'].includes(body?.code)) return { status: res.status, body };
+      // Refused: keep it as an optional voucher with the reason, made directly (it does not touch the books).
+      try {
+        const why = String(body?.error ?? 'refused').slice(0, 200);
+        const narration = `[Made on the office PC without internet by ${user.name}${o.input.number ? `, numbered ${o.input.number}` : ''}. Not saved because: ${why} Check it and make it regular (Ctrl+L), or delete it.] ${String(o.input.narration ?? '')}`.slice(0, 500);
+        const rest: Record<string, unknown> = { ...o.input };
+        delete rest.number;
+        const v = site.books.createVoucher({ ...rest, optional: true, narration } as never) as unknown as { id: number; number: string };
+        site.books.audit('voucher', v.id, 'offline-kept-optional', { by: user.name, number: o.input.number ?? '', why });
+        return { status: res.status, body, kept: { id: v.id, number: v.number } };
+      } catch { return { status: res.status, body }; }
+    } finally {
+      site.users.logout(token);
+    }
+  }
+
   async packed(id: string, key?: string): Promise<Uint8Array> {
     const { books } = this.open(id);
     return packSnapshot(takeSnapshot(books.db, { app: CLOUD_VERSION, company: { id, name: books.company().name } }), key);

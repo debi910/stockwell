@@ -132,12 +132,23 @@ async function admin(req: Request, url: URL, env: CloudEnv): Promise<Response> {
  * each one's books as a .swbk file. Read-only, and nothing else can be reached with the key.
  */
 async function pcCopy(req: Request, url: URL, env: CloudEnv): Promise<Response> {
-  if (req.method !== 'GET') return json(405, { error: 'Only reading is allowed with a PC copy key.' });
   const auth = req.headers.get('authorization') ?? '';
   const dir = directoryOf(env);
   const customer = auth.startsWith('Bearer ') ? await dir.copyKeyCustomer(auth.slice(7).trim()) : null;
-  if (!customer) return json(401, { error: 'This PC copy key is not valid (it may have been removed). Make a new one in Stockwell Cloud: Backup → Copies on office PCs.' });
+  if (!customer) return json(401, { error: 'This office PC is no longer linked (it may have been unlinked). Link it again: in Stockwell Cloud, Backup → Link an office PC.' });
   const companies = await dir.list(customer);
+  // An entry made on the office PC while the internet was down: saved as the person who made it (see offlineSave).
+  const off = /^\/api\/copy\/companies\/(\d{6})\/offline$/.exec(url.pathname);
+  if (off && req.method === 'POST') {
+    if (!companies.some((c) => c.id === off[1])) return json(404, { error: 'That company was not found.' });
+    let b: { user?: unknown; kind?: unknown; input?: unknown };
+    try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood.' }); }
+    const kind = b.kind === 'ledger' || b.kind === 'item' ? b.kind : 'voucher';
+    if (typeof b.user !== 'string' || !b.input || typeof b.input !== 'object') return json(400, { error: 'The request was not understood.' });
+    const r = JSON.parse(await companyOf(env, off[1]).offlineSave(off[1], url.origin, { user: b.user, kind, input: b.input as Record<string, unknown> })) as { status: number; body: any; kept?: unknown };
+    return json(r.status, { ...(r.body ?? {}), ...(r.kept ? { kept: r.kept } : {}) });
+  }
+  if (req.method !== 'GET') return json(405, { error: 'Only reading is allowed with a PC copy key.' });
   if (url.pathname === '/api/copy/companies') return json(200, { companies: companies.map((c) => ({ id: c.id, name: c.name })) });
   const m = /^\/api\/copy\/companies\/(\d{6})$/.exec(url.pathname);
   if (!m || !companies.some((c) => c.id === m[1])) return json(404, { error: 'That company was not found.' });

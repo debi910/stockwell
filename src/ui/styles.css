@@ -311,3 +311,13 @@ ol.codes { columns: 2; max-width: 360px; font-size: 15px; letter-spacing: .04em;
 .ask-foot { padding: 0 16px 10px; font-size: 11px; color: var(--muted); text-align: right; }
 @media (prefers-reduced-motion: reduce) { .ask, .ask-me, .ask-bot, .ask-back { animation: none; } .ask-typing span { animation: none; opacity: .6; } }
 @media print { .ask-back, .ask-open-btn { display: none !important; } }
+
+/* ---------- the Windows app working without internet (copy of Stockwell Cloud) ---------- */
+.offline-pill { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; border: 1px solid #e0b25a; background: var(--amber-soft); color: #6b4700; border-radius: 999px; padding: 1px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.offline-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #d08a00; }
+.offline-pill.is-back { border-color: #9fd3b5; background: var(--good-soft); color: var(--good); }
+.offline-pill.is-back .dot { background: var(--good); }
+.offline-pill .count { background: rgba(0, 0, 0, .07); border-radius: 999px; padding: 0 6px; font-weight: 500; }
+.offline-pill .count.bad { background: var(--danger-soft); color: var(--danger); }
+.offline-box { min-width: 640px; }
+.offline-box td.bad { color: var(--danger); }

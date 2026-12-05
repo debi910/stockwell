@@ -1313,7 +1313,9 @@ export class Books {
     else {
       // New voucher, one moved into another financial year, or an optional one made regular: next number of the series.
       numbering = this.nextNumber(type, input.date);
-      if (typed && (!existing || typed !== existing.number) && !typed.startsWith('OPT/')) numbering.number = typed;
+      // A number typed in another form (or an office PC's offline series, SX/…) is not part of the regular series:
+      // it must not use up the series' next number, or the series would have a gap.
+      if (typed && (!existing || typed !== existing.number) && !typed.startsWith('OPT/') && typed !== numbering.number) numbering = { number: typed, seq: 0 };
     }
     if (numbering.number.length > 40) fail('The voucher number is too long.');
     if (type === 'sales' && !optional && numbering.number.length > 16) fail('A GST invoice number can have at most 16 characters.');

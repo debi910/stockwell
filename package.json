@@ -3,6 +3,7 @@
   "productName": "Stockwell",
   "version": "0.5.0",
   "description": "Billing, accounts and stock for an FMCG distributorship. Works offline on Windows.",
+  "stockwellCloud": "https://stockwell.stockwell-bbsr.workers.dev",
   "private": true,
   "type": "module",
   "main": "dist/electron/main.cjs",

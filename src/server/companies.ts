@@ -9,7 +9,7 @@ import { openDb, rawDatabase, type DB } from './db';
 import { Books, BooksError } from './books';
 import { Users } from './users';
 import { financialYear, todayISO } from '../core/dates';
-import { bringIn, copyUsers, freeName, USER_COPY_COLUMNS, type Snapshot, type UserCopy } from './snapshot';
+import { bringIn, copyUsers, freeName, restoreSnapshot, USER_COPY_COLUMNS, type Snapshot, type UserCopy } from './snapshot';
 import { setupBooks } from './schema';
 
 export interface Company {
@@ -219,6 +219,38 @@ export class CompanyStore {
       else this.open.set(id, this.make(id, c.dbPath, c.folder));
     }
     return safety;
+  }
+
+  /**
+   * Makes a company's books here a copy of the given backup (the office PC's working copy of Stockwell Cloud).
+   * Written beside the books first and swapped in whole, so a failure leaves the books as they were.
+   */
+  install(id: string, snap: Snapshot) {
+    if (!this.root || !ID_RE.test(id)) throw new BooksError('That company number is not right.');
+    const folder = path.join(this.root, id);
+    fs.mkdirSync(folder, { recursive: true });
+    const dbPath = path.join(folder, 'stockwell.db');
+    const tmp = path.join(folder, 'stockwell.db.incoming');
+    for (const ext of ['', '-wal', '-shm']) fs.rmSync(tmp + ext, { force: true });
+    const db = openDb(tmp);
+    try { restoreSnapshot(db, snap); } catch (e) { db.close(); for (const ext of ['', '-wal', '-shm']) fs.rmSync(tmp + ext, { force: true }); throw e; }
+    db.close();
+    const was = this.open.get(id);
+    if (was) { try { was.books.db.close(); } catch { /* already closed */ } this.open.delete(id); }
+    for (const ext of ['-wal', '-shm']) fs.rmSync(dbPath + ext, { force: true });
+    fs.renameSync(tmp, dbPath);
+    for (const ext of ['-wal', '-shm']) fs.rmSync(tmp + ext, { force: true });
+    this.broken.delete(id);
+    this.tryOpen(id);
+  }
+
+  /** Takes a company off this PC (its folder is deleted): only for the office PC's working copy of the cloud. */
+  remove(id: string) {
+    if (!this.root || !ID_RE.test(id)) return;
+    const c = this.open.get(id);
+    if (c) { try { c.books.db.close(); } catch { /* already closed */ } this.open.delete(id); }
+    this.broken.delete(id);
+    fs.rmSync(path.join(this.root, id), { recursive: true, force: true });
   }
 
   closeAll() {

@@ -64,7 +64,11 @@ export class CloudCopy {
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<CloudCopyRun> | null = null;
 
-  constructor(private dataDir: string, private fetchImpl: typeof fetch = fetch) {}
+  /**
+   * onCopy: called with each company's fresh copy (the Windows app linked to the cloud makes it its working books).
+   * fileEveryMs: when copies are fetched often (every few minutes), a backup file is still kept only this often.
+   */
+  constructor(private dataDir: string, private fetchImpl: typeof fetch = fetch, private opts: { onCopy?: (id: string, snap: Awaited<ReturnType<typeof unpackSnapshot>>) => void; onList?: (ids: string[]) => void; fileEveryMs?: number } = {}) {}
 
   private file() { return path.join(this.dataDir, SETTINGS_FILE); }
 
@@ -111,6 +115,41 @@ export class CloudCopy {
     this.save({ ...before, ...checkCopySettings({ on: true, url, key: data.key, dir: before.dir }) });
     this.schedule();
     return this.run().then(() => this.view(), () => this.view());
+  }
+
+  /**
+   * Links this PC from the Windows app itself, with an Owner's (or a Manager's, when the backup setup was handed to
+   * them) name and password in Stockwell Cloud: the app logs in there, asks for a link code, and uses it at once.
+   * Nothing is kept of the login; only this PC's own copy key, as with a code typed by hand.
+   */
+  async linkWithLogin(input: { url?: unknown; name?: unknown; password?: unknown; code?: unknown; label?: unknown }) {
+    const url = checkCopySettings({ on: true, url: String(input.url ?? ''), key: `swc_${'0'.repeat(48)}` }).url;
+    const name = String(input.name ?? '').trim();
+    if (!name || !input.password) fail('Type the name and password you use in Stockwell Cloud.');
+    const call = async (p: string, body: unknown, cookie = '', company = '') => {
+      let r: Response;
+      try {
+        r = await this.fetchImpl(url + p, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin: url, ...(cookie ? { cookie } : {}), ...(company ? { 'x-stockwell-company': company } : {}) },
+          body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
+        });
+      } catch (e) { return fail(`Cannot reach Stockwell Cloud at ${url} (${(e as Error).message}). Check the address and the internet on this PC.`); }
+      const data = await r.json().catch(() => ({})) as any;
+      return { r, data };
+    };
+    const login = await call('/api/cloud/login', { name, password: String(input.password), code: input.code ? String(input.code) : undefined });
+    if (login.data?.code === 'two-step') fail('two-step');
+    if (!login.r.ok || !login.data?.user) fail(login.data?.error ?? 'Wrong name or password.');
+    const cookies = login.r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+    const company = String(login.data.companies?.[0]?.id ?? '');
+    const made = await call('/api/copy-link', {}, cookies, company);
+    // The login is ended straight away: this PC keeps only its copy key.
+    await call('/api/cloud/logout', {}, cookies, company).catch(() => null);
+    if (!made.r.ok || !made.data?.code) {
+      fail(made.r.status === 403 ? `${login.data.user.name} cannot link an office PC. The Owner can, or a Manager once the Owner hands the backup setup to the Managers.` : made.data?.error ?? 'Stockwell Cloud did not give a link code.');
+    }
+    return this.link({ url, code: made.data.code, label: input.label });
   }
 
   /** Starts the hourly timer (and a first copy a minute after the app opens). */
@@ -175,15 +214,24 @@ export class CloudCopy {
             } finally { scratch.close(); }
             row.restoreTested = true;
           }
-          const tmp = path.join(dir, `${name}.part`);
-          fs.writeFileSync(tmp, bytes);
-          fs.renameSync(tmp, path.join(dir, name));
-          for (const old of copiesToDelete(fs.readdirSync(dir), now)) fs.rmSync(path.join(dir, old), { force: true });
-          Object.assign(row, { file: path.join(dir, name), bytes: bytes.length, vouchers: snap.tables.vouchers?.rows.length ?? 0 });
+          // Fetched every few minutes (the Windows app linked to the cloud): a backup file is still kept only hourly.
+          const newest = fs.readdirSync(dir).filter((n) => /^\d{4}-\d{2}-\d{2} \d{2}-\d{2}\.swbk$/.test(n)).sort().pop();
+          const recent = !!this.opts.fileEveryMs && !!newest && now.getTime() - fs.statSync(path.join(dir, newest)).mtimeMs < this.opts.fileEveryMs;
+          if (!recent || firstToday) {
+            const tmp = path.join(dir, `${name}.part`);
+            fs.writeFileSync(tmp, bytes);
+            fs.renameSync(tmp, path.join(dir, name));
+            for (const old of copiesToDelete(fs.readdirSync(dir), now)) fs.rmSync(path.join(dir, old), { force: true });
+          }
+          Object.assign(row, { file: path.join(dir, recent && !firstToday ? newest! : name), bytes: bytes.length, vouchers: snap.tables.vouchers?.rows.length ?? 0 });
+          if (this.opts.onCopy) {
+            try { this.opts.onCopy(c.id, snap); } catch (e) { row.error = `Copied, but could not be opened for work on this PC: ${(e as Error).message}`; }
+          }
         } catch (e) {
           row.error = (e as Error).message;
         }
       }
+      if (this.opts.onList && list.companies.every((c) => /^\d{6}$/.test(c.id))) { try { this.opts.onList(list.companies.map((c) => c.id)); } catch { /* tried again next time */ } }
       run.ok = run.companies.length > 0 && run.companies.every((c) => !c.error);
       if (!run.companies.length) run.error = 'Stockwell Cloud has no companies for this key.';
     } catch (e) {
