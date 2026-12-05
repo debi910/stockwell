@@ -17,6 +17,7 @@ import type { SqlDb } from '../server/sql/types';
 import { backupPlaces, sendEverywhere, type PlaceResult } from './backup';
 import { driveAvailable, driveRevoke, driveSignInUrl } from './drive';
 import { MAIN_CUSTOMER, type Licence } from './directory';
+import { answer, AskLimitError, DEFAULT_MODELS, offline, runModels, type AskMessage, type Role as AskRole } from './ask';
 
 export const CLOUD_VERSION = '0.5.0';
 
@@ -595,6 +596,56 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       await directoryOf(env).setBackupSetup(cust, hand, req.user?.name ?? '');
       req.site.books.audit('backup', null, hand ? 'setup-handed-to-managers' : 'setup-taken-back', { by: req.user?.name ?? '' });
       return { ok: true, handed: hand };
+    });
+    // Ask Stockwell: questions about the books in plain words, answered from the books by the person's own rules.
+    r.post('/api/ask', async (req) => {
+      const b = (req.body ?? {}) as { question?: unknown; earlier?: unknown };
+      const question = typeof b.question === 'string' ? b.question.trim().slice(0, 500) : '';
+      const earlier = Array.isArray(b.earlier) ? b.earlier.filter((x): x is string => typeof x === 'string').slice(-3) : [];
+      const role = (req.user?.role ?? 'owner') as AskRole;
+      if (!question) throw new BooksError('Type a question.');
+      const dir = directoryOf(env);
+      const cust = await customerOf(req.site.id);
+      const limit = Math.max(1, Number(env.ASK_DAILY_LIMIT) || 150);
+      const today = todayISO();
+      if (!env.AI && !env.AI_TEST_URL) return { ...offline(question, role), note: 'The AI helper is not switched on for this Stockwell, so only quick tips are shown.' };
+      const count = await dir.askToday(cust, today, limit);
+      if (!count.ok) return { ...offline(question, role), note: `Today's ${limit} questions are used up. Ask Stockwell is back tomorrow at 12 midnight.`, limited: true };
+      // Each read goes through these same routes with the asker's own login, so their role's rules apply.
+      const pass = ['cookie', 'x-stockwell-token', 'x-stockwell-company', 'cf-connecting-ip', 'user-agent'];
+      const get = async (path: string) => {
+        const h = new Headers();
+        for (const k of pass) { const v = req.headers[k]; if (v) h.set(k, v); }
+        const res = await this.app!.fetch(new Request(new URL(path, req.origin), { headers: h }));
+        const t = await res.text();
+        let body: unknown = null;
+        try { body = t ? JSON.parse(t) : null; } catch { body = { error: t.slice(0, 200) }; }
+        return { status: res.status, body };
+      };
+      const models = (env.AI_MODELS ?? '').split(',').map((m) => m.trim()).filter(Boolean);
+      const model = async (messages: AskMessage[]) => runModels({
+        models: models.length ? models : DEFAULT_MODELS,
+        first: await dir.askModel(),
+        messages,
+        call: async (m, msgs) => {
+          const input = { messages: msgs, max_tokens: 320, temperature: 0 };
+          if (env.AI_TEST_URL) {
+            const res = await fetch(env.AI_TEST_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m, ...input }) });
+            const out = await res.json() as { response?: string; error?: string };
+            if (!res.ok) throw new Error(out.error ?? `AI ${res.status}`);
+            return out;
+          }
+          return env.AI!.run(m, input);
+        },
+        worked: (m) => { void dir.setAskModel(m); },
+      });
+      try {
+        return { ...(await answer(question, earlier, { get, model, role, today, company: req.site.books.company().name })), left: limit - count.used };
+      } catch (e) {
+        if (e instanceof AskLimitError) return { ...offline(question, role), note: 'Cloudflare\'s free AI is used up for today. Ask Stockwell is back at 5:30 am.', limited: true };
+        console.error('ask', (e as Error)?.message ?? e);
+        return { ...offline(question, role), note: 'The AI helper could not answer just now, so only quick tips are shown. Please try again in a minute.' };
+      }
     });
     // The usage meter for all of this customer's companies, against Cloudflare's free allowance.
     r.get('/api/usage', async (req) => {

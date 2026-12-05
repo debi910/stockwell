@@ -4,6 +4,7 @@ import { isAmountText } from '../core/money';
 import { financialYear } from '../core/dates';
 import { api, downloadText, saveTextFile, desktop, getToken, setToken, whenLoggedOut, getCompany, setCompany, whenNoCompany, companyToken, isCloud, setCloud, unreachable } from './api';
 import { CompanyPicker, type CompanyRow } from './screens/Companies';
+import { AskPanel } from './components/Ask';
 import { DepthContext, KeyAction, Nav, NavContext, Screen, keyName, reportList } from './nav';
 import { VOUCHER_LABEL, parseDate, shortDate, todayISO } from './format';
 import { TYPE_KEYS } from './screens/Voucher';
@@ -258,6 +259,9 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
   const [screenKeys, setScreenKeysState] = useState<Record<number, KeyAction[]>>({});
   const [askDate, setAskDate] = useState(false);
   const [calc, setCalc] = useState(false);
+  // Ask Stockwell (Stockwell Cloud only: it uses Cloudflare's AI).
+  const [asking, setAsking] = useState(false);
+  const canAsk = isCloud();
   const [conn, setConn] = useState<string>('');
   const [pcs, setPcs] = useState(0);
   const handlers = useRef<Record<number, ((e: KeyboardEvent) => boolean | void) | null>>({});
@@ -398,6 +402,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
     { key: 'F11', label: 'Features', hidden: !!user && user.role === 'operator', run: () => (user && user.role === 'operator' ? toast.error('Only an Owner or Manager can change company features.', { id: 'owner-only-f11' }) : navRef.current.push({ name: 'features' })) },
     { key: 'Ctrl+E', label: 'Export', hidden: true, run: () => exportVisibleTable(titles[stack.length - 1] ?? screenTitle(stack[stack.length - 1])) },
     { key: 'Ctrl+N', label: 'Calculator', hidden: true, run: () => setCalc(true) },
+    { key: 'Ctrl+K', label: 'Ask Stockwell', hidden: true, run: () => { if (canAsk) setAsking(true); } },
     { key: 'Alt+F3', label: 'Select Company', hidden: true, run: () => navRef.current.push({ name: 'companies' }) },
     { key: 'Alt+G', label: 'Go To', run: () => openGoTo() },
     { key: 'Ctrl+G', label: 'Go To', hidden: true, run: () => openGoTo() },
@@ -413,7 +418,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (askDate || calc || locked) return;
+      if (askDate || calc || locked || asking) return;
       const name = keyName(e);
       const h = handlers.current[stack.length - 1];
       if (h && h(e)) { e.preventDefault(); return; }
@@ -450,6 +455,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
           <div className="brand"><img src="./logo.svg" alt="" />Stockwell</div>
           <button className="company linkish" title="Select another company (Alt+F3)" onClick={() => navRef.current.push({ name: 'companies' })}>{company.name || 'Company'}</button>
           <div className="date">Date: {shortDate(workDate)} · FY {financialYear(workDate).label}</div>
+          {canAsk && <button className="ask-open-btn" onClick={() => setAsking(true)} title="Ask about sales, dues, bills or stock (Ctrl+K)"><span aria-hidden="true">✦</span> Ask Stockwell</button>}
           {user && <div className="user" title={user.role === 'owner' ? 'Owner' : user.role === 'manager' ? 'Manager' : 'Billing operator'}>{user.name}</div>}
         </header>
         <div className="print-head" aria-hidden="true" data-text={`${company.name} · ${titles[top] ?? screenTitle(stack[top])} · printed ${shortDate(todayISO())}`} />
@@ -493,6 +499,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
         </footer>
       </div>
       {calc && <Calculator onClose={() => setCalc(false)} />}
+      {asking && <AskPanel nav={nav} onClose={() => { setAsking(false); setTimeout(restoreFocus, 0); }} />}
       {askDate && <DatePrompt current={workDate} booksFrom={company?.books_from} onDone={(d) => { if (d) setWorkDate(d); setAskDate(false); }} />}
     </NavContext.Provider>
   );

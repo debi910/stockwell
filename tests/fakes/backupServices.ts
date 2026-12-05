@@ -13,6 +13,8 @@ export interface FakeServices {
   drive: { files: Map<string, FakeFile>; tokensIssued: number; revoked: number; lastAuth?: Record<string, string> };
   /** Every request seen, as "METHOD path". */
   log: string[];
+  /** A stand-in for Cloudflare's AI (AI_TEST_URL = `${base}/ai`): answers with the first matching reply. */
+  ai: { calls: { model: string; question: string; system: string }[]; replies: [RegExp, string][]; paidOnly: Set<string>; usedUp: boolean };
   /** Make the next matching requests fail: e.g. fail('drive-token', 401), fail('github-upload', 500), fail('drive-corrupt'). */
   fail(what: 'drive-token' | 'drive-upload' | 'github-upload' | 'github-corrupt' | 'drive-corrupt', status?: number, times?: number): void;
   close(): Promise<void>;
@@ -31,6 +33,7 @@ export async function startFakeServices(): Promise<FakeServices> {
   const github: FakeServices['github'] = { releases: [], assets: new Map() };
   const drive: FakeServices['drive'] = { files: new Map(), tokensIssued: 0, revoked: 0 };
   const log: string[] = [];
+  const ai: FakeServices['ai'] = { calls: [], replies: [], paidOnly: new Set(), usedUp: false };
   const faults = new Map<string, { status: number; times: number }>();
   const fault = (what: string) => {
     const f = faults.get(what);
@@ -92,6 +95,16 @@ export async function startFakeServices(): Promise<FakeServices> {
           return send(res, 200, bytes);
         }
         return send(res, 404, { message: 'Not Found' });
+      }
+      // ----- Cloudflare's AI -----
+      if (p === '/ai' && req.method === 'POST') {
+        const b = JSON.parse(body.toString()) as { model: string; messages: { role: string; content: string }[] };
+        const question = b.messages[b.messages.length - 1].content;
+        ai.calls.push({ model: b.model, question, system: b.messages[0].content });
+        if (ai.usedUp) return send(res, 429, { error: '4006: you have used up your daily free allocation of 10,000 neurons' });
+        if (ai.paidOnly.has(b.model)) return send(res, 400, { error: '5018: This model is only available on the Workers Paid plan' });
+        const hit = ai.replies.find(([re]) => re.test(question));
+        return send(res, 200, { response: hit ? hit[1] : '{"do":"unknown","answer":"I am not sure."}' });
       }
       // ----- Google -----
       // Google's sign-in page, as if the person signed in and pressed Allow: straight back with a code.
@@ -173,7 +186,7 @@ export async function startFakeServices(): Promise<FakeServices> {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
-    base, github, drive, log,
+    base, github, drive, log, ai,
     vars: {
       GITHUB_BACKUP_TOKEN: GH_TOKEN, GITHUB_BACKUP_REPO: 'samal/books-backup', GITHUB_API: `${base}/gh`, GITHUB_UPLOADS: `${base}/ghup`,
       GDRIVE_CLIENT_ID: G_CLIENT, GDRIVE_CLIENT_SECRET: G_SECRET, GDRIVE_REFRESH_TOKEN: G_REFRESH, GOOGLE_TOKEN_URL: `${base}/google/token`, GDRIVE_API: `${base}/google`, GOOGLE_AUTH_URL: `${base}/google/auth`, GOOGLE_REVOKE_URL: `${base}/google/revoke`,

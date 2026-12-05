@@ -17,6 +17,8 @@
       { "name": "DIRECTORY", "class_name": "Directory" }
     ]
   },
+  // Cloudflare's AI for Ask Stockwell (src/cloud/ask.ts): free up to 10,000 neurons a day.
+  "ai": { "binding": "AI" },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CompanyBooks", "Directory"] }],
   // 20:30 UTC = 02:00 in India: each company's nightly backup (src/cloud/backup.ts).
   "triggers": { "crons": ["30 20 * * *"] },

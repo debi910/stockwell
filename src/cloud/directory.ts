@@ -122,6 +122,22 @@ export class Directory extends DurableObject<CloudEnv> {
   }
 
   /** The Google Drive connection: the refresh token stays here and is never sent to a screen. */
+  /**
+   * Ask Stockwell: counts one question for this customer today (India's date) and says whether it is within the day's
+   * allowance. Only the count is kept, never the question; yesterday's counts are cleared.
+   */
+  askToday(customer: string, day: string, limit: number): { ok: boolean; used: number } {
+    this.sql.exec(`DELETE FROM settings WHERE key LIKE 'ask_count:%' AND key NOT LIKE ?`, `ask_count:${day}:%`);
+    const key = `ask_count:${day}:${customer}`;
+    const used = Number(this.setting(key) ?? 0);
+    if (used >= limit) return { ok: false, used };
+    this.setSetting(key, String(used + 1));
+    return { ok: true, used: used + 1 };
+  }
+  /** The AI model that answered last, tried first next time (some models are not on Cloudflare's free plan). */
+  askModel(): string { return this.setting('ask_model') ?? ''; }
+  setAskModel(model: string) { if (this.setting('ask_model') !== model) this.setSetting('ask_model', model); }
+
   drive(): { refresh: string; email: string; at: string; by: string } | null {
     const v = this.setting('drive');
     return v ? JSON.parse(v) : null;

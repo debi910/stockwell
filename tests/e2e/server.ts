@@ -61,7 +61,12 @@ export async function startServer(o: { name: string; company: string; multi?: bo
 /** Runs `wrangler dev` (Stockwell Cloud on this computer) and waits until it answers. */
 async function runWrangler(dir: string, port: number, vars: Record<string, string> = {}) {
   const log: string[] = [];
-  const child: ChildProcess = spawn(process.execPath, [path.resolve('node_modules/wrangler/bin/wrangler.js'), 'dev', '--port', String(port), '--ip', '127.0.0.1',
+  // Cloudflare's AI only runs on Cloudflare (wrangler dev would need a login for it): tests use the stand-in at
+  // AI_TEST_URL, so the "ai" binding is left out of the copy of the settings they run with.
+  const config = path.resolve('.wrangler-test.jsonc');
+  const settings = fs.readFileSync(path.resolve('wrangler.jsonc'), 'utf8').replace(/^\s*"ai":.*$/m, '');
+  if (!fs.existsSync(config) || fs.readFileSync(config, 'utf8') !== settings) { const t = `${config}.${process.pid}`; fs.writeFileSync(t, settings); fs.renameSync(t, config); }
+  const child: ChildProcess = spawn(process.execPath, [path.resolve('node_modules/wrangler/bin/wrangler.js'), 'dev', '--config', config, '--port', String(port), '--ip', '127.0.0.1',
     '--persist-to', path.join(dir, 'cloud'), '--var', `SETUP_KEY:${SETUP_KEY}`, ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
     // --test-scheduled: the nightly timer can be fired with /__scheduled.
     '--test-scheduled', '--show-interactive-dev-session=false', '--inspector-port', String(await freePort())], {

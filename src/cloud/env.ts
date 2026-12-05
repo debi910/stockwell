@@ -14,6 +14,14 @@ export interface CloudEnv extends BackupSettings {
   MOVE_DAY_WRITES?: string;
   MOVE_RESUME_MS?: string;
   MOVE_PIECE_ROWS?: string;
+  /** Cloudflare's AI, for Ask Stockwell (wrangler.jsonc "ai"). Free: 10,000 neurons a day per account. */
+  AI?: { run(model: string, input: unknown): Promise<unknown> };
+  /** Tests only: a stand-in for Cloudflare's AI, called instead of AI. */
+  AI_TEST_URL?: string;
+  /** The models to try, comma-separated (see DEFAULT_MODELS in ask.ts). */
+  AI_MODELS?: string;
+  /** Questions a day for each customer (default 150), so one firm cannot use up the account's free allowance. */
+  ASK_DAILY_LIMIT?: string;
 }
 
 /** The single directory object. */
