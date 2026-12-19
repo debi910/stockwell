@@ -358,7 +358,9 @@ async function runEvent(who: Staff, date: string, ev: Event) {
       if (r && ev.paidCash) await oneAtATime(ev.party, () => receive(who, date, ev.party, 'cash', r.doc.bill.total));
       return;
     }
-    case 'return': await returnGoods(who, date, ev); return;
+    // A return is set against the shop's bills too: the same counter rule as money in, so the test's own books see
+    // the two in the order Stockwell saved them.
+    case 'return': await oneAtATime(ev.party, () => returnGoods(who, date, ev)); return;
     case 'pay-in': {
       const r = await oneAtATime(ev.party, () => receive(who, date, ev.party, ev.mode, ev.amount, ev.chequeNo));
       if (r && ev.bounces) receipts.set(ev.bounces, { ...r, party: ev.party });

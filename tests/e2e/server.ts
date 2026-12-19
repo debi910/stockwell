@@ -28,7 +28,7 @@ export interface TestServer {
   setupKey?: string;
 }
 
-const freePort = () => new Promise<number>((resolve, reject) => {
+export const freePort = () => new Promise<number>((resolve, reject) => {
   const s = net.createServer();
   s.once('error', reject);
   s.listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => resolve(p)); });
@@ -59,13 +59,13 @@ export async function startServer(o: { name: string; company: string; multi?: bo
 }
 
 /** Runs `wrangler dev` (Stockwell Cloud on this computer) and waits until it answers. */
-async function runWrangler(dir: string, port: number, vars: Record<string, string> = {}) {
+export async function runWrangler(dir: string, port: number, vars: Record<string, string> = {}, o: { config?: string; ready?: string } = {}) {
   const log: string[] = [];
   // Cloudflare's AI only runs on Cloudflare (wrangler dev would need a login for it): tests use the stand-in at
   // AI_TEST_URL, so the "ai" binding is left out of the copy of the settings they run with.
-  const config = path.resolve('.wrangler-test.jsonc');
+  const config = o.config ? path.resolve(o.config) : path.resolve('.wrangler-test.jsonc');
   const settings = fs.readFileSync(path.resolve('wrangler.jsonc'), 'utf8').replace(/^\s*"ai":.*$/m, '');
-  if (!fs.existsSync(config) || fs.readFileSync(config, 'utf8') !== settings) { const t = `${config}.${process.pid}`; fs.writeFileSync(t, settings); fs.renameSync(t, config); }
+  if (!o.config && (!fs.existsSync(config) || fs.readFileSync(config, 'utf8') !== settings)) { const t = `${config}.${process.pid}`; fs.writeFileSync(t, settings); fs.renameSync(t, config); }
   const child: ChildProcess = spawn(process.execPath, [path.resolve('node_modules/wrangler/bin/wrangler.js'), 'dev', '--config', config, '--port', String(port), '--ip', '127.0.0.1',
     '--persist-to', path.join(dir, 'cloud'), '--var', `SETUP_KEY:${SETUP_KEY}`, ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
     // --test-scheduled: the nightly timer can be fired with /__scheduled.
@@ -84,7 +84,7 @@ async function runWrangler(dir: string, port: number, vars: Record<string, strin
   const started = Date.now();
   for (;;) {
     if (child.exitCode !== null) throw new Error(`Wrangler stopped:\n${log.join('')}`);
-    try { if ((await fetch(`http://localhost:${port}/api/companies/list`)).ok) break; } catch { /* not up yet */ }
+    try { if ((await fetch(`http://localhost:${port}${o.ready ?? '/api/companies/list'}`)).ok) break; } catch { /* not up yet */ }
     if (Date.now() - started > 60_000) { await stop(); throw new Error(`Wrangler did not start:\n${log.join('')}`); }
     await new Promise((r) => setTimeout(r, 250));
   }
