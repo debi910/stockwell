@@ -176,6 +176,7 @@ export function gstr1(books: Books, period: string, opts: { toPeriod?: string; i
   }));
 
   // Table 13: one range per numbering series (typed numbers form their own series).
+  const otherMonths = books.db.prepare(`SELECT number FROM vouchers WHERE type=? AND (date < ? OR date > ?)`);
   const docRanges = (type: string) => {
     const groups = new Map<string, Inv[]>();
     for (const v of all.filter((x) => x.type === type)) {
@@ -188,7 +189,13 @@ export function gstr1(books: Books, period: string, opts: { toPeriod?: string; i
       // Numbers missing inside the range (deleted vouchers) count as cancelled, as the portal expects.
       const first = series(sorted[0].number).n;
       const last = series(sorted[sorted.length - 1].number).n;
-      const span = Number.isFinite(first) && Number.isFinite(last) && last >= first ? last - first + 1 : list.length;
+      let span = Number.isFinite(first) && Number.isFinite(last) && last >= first ? last - first + 1 : list.length;
+      // A number inside the range that belongs to a bill of another month (one dated back, made later) was not
+      // cancelled: it is reported in its own month. Only numbers nobody holds count as cancelled.
+      const prefix = series(sorted[0].number).prefix;
+      const elsewhere = new Set((otherMonths.all(type, from, to) as { number: string }[])
+        .map((x) => series(x.number)).filter((x) => x.prefix === prefix && x.n > first && x.n < last).map((x) => x.n));
+      span -= elsewhere.size;
       const totnum = Math.max(span, list.length);
       const net = list.length - cancelled;
       return { num: i + 1, from: sorted[0].number, to: sorted[sorted.length - 1].number, totnum, cancel: totnum - net, net_issue: net };
