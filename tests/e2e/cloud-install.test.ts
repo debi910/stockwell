@@ -115,7 +115,7 @@ describe.runIf(onCloud)('the setup wizard for a new firm', () => {
       migrations: { new_tag: 'v1', steps: [{ new_sqlite_classes: ['CompanyBooks', 'Directory'] }] },
       assets: { jwt: 'completion-jwt', config: { not_found_handling: 'single-page-application' } },
     });
-    expect(meta.bindings.map((x: any) => `${x.type}:${x.name}`).sort()).toEqual(['ai:AI', 'assets:ASSETS', 'durable_object_namespace:COMPANY', 'durable_object_namespace:DIRECTORY', 'secret_text:SETUP_KEY']);
+    expect(meta.bindings.map((x: any) => `${x.type}:${x.name}`).sort()).toEqual(['ai:AI', 'assets:ASSETS', 'durable_object_namespace:COMPANY', 'durable_object_namespace:DIRECTORY', 'secret_text:SETUP_KEY', 'version_metadata:CF_VERSION']);
     expect(meta.bindings.find((x: any) => x.name === 'SETUP_KEY').text).toBe(key);
     const worker = form.get('worker.js') as File;
     expect(worker.size).toBeGreaterThan(100_000);
@@ -126,7 +126,7 @@ describe.runIf(onCloud)('the setup wizard for a new firm', () => {
     expect(Object.keys(manifest.files)).toContain('/index.html');
     expect(Object.keys(manifest.files).some((p) => p.startsWith('/_install'))).toBe(false);
     expect(cf.seen.some((s) => s.url.endsWith('/stockwell/subdomain') && JSON.parse(s.body.toString()).enabled === true)).toBe(true);
-    expect(JSON.parse(cf.seen.find((s) => s.url.endsWith('/schedules'))!.body.toString())).toEqual([{ cron: '30 20 * * *' }]);
+    expect(JSON.parse(cf.seen.find((s) => s.url.endsWith('/schedules'))!.body.toString())).toEqual([{ cron: '30 20 * * *' }, { cron: '5 * * * *' }]);
     // The firm's code went only to Cloudflare's API, never into what was installed.
     expect(put.body.includes(Buffer.from(TOKEN))).toBe(false);
     await page.close();

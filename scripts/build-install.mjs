@@ -48,6 +48,7 @@ const pkg = {
   bindings: [
     ...(config.durable_objects?.bindings ?? []).map((b) => ({ name: b.name, type: 'durable_object_namespace', class_name: b.class_name })),
     ...(config.ai ? [{ name: config.ai.binding, type: 'ai' }] : []),
+    ...(config.version_metadata ? [{ name: config.version_metadata.binding, type: 'version_metadata' }] : []),
     { name: config.assets.binding, type: 'assets' },
   ],
   assets_config: {

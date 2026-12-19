@@ -10,6 +10,8 @@ import type { CompanyInfo } from './company';
 import { driveAvailable, driveFinishSignIn } from './drive';
 import { handleInstall, InstallError } from './install';
 import { relocate } from './relocate';
+import { sendReport } from './report';
+import { CLOUD_VERSION } from './company';
 
 export { CompanyBooks } from './company';
 export { Directory } from './directory';
@@ -254,6 +256,8 @@ async function driveCallback(url: URL, env: CloudEnv): Promise<Response> {
   }
 }
 
+const NIGHTLY_CRON = '30 20 * * *';
+
 /** Every night: each company backs itself up, one after another, so one failure does not stop the rest. */
 async function nightly(env: CloudEnv) {
   // A copy that has moved to another account leaves the backups to the new one.
@@ -291,8 +295,9 @@ async function install(request: Request, url: URL, env: CloudEnv): Promise<Respo
 }
 
 export default {
-  async scheduled(_event: ScheduledController, env: CloudEnv, ctx: ExecutionContext) {
-    ctx.waitUntil(nightly(env));
+  async scheduled(event: ScheduledController, env: CloudEnv, ctx: ExecutionContext) {
+    // 20:30 UTC: the nightly backups (then the report, so the console sees how they went); every other hour: the report.
+    ctx.waitUntil(event.cron === NIGHTLY_CRON ? nightly(env).then(() => sendReport(env)) : sendReport(env));
   },
   async fetch(request: Request, env: CloudEnv): Promise<Response> {
     const url = new URL(request.url);
@@ -309,6 +314,8 @@ export default {
         const [list, moved] = await Promise.all([dir.list(MAIN_CUSTOMER), dir.movedTo()]);
         return json(200, { cloud: true, ready: list.length > 0, ...(moved ? { moved_to: moved } : {}) });
       }
+      // For the console's check every few minutes: up or not, and which version. Nothing else.
+      if (url.pathname === '/api/health' && request.method === 'GET') return json(200, { ok: true, version: CLOUD_VERSION, deploy: env.CF_VERSION?.id ?? '' });
       if (url.pathname.startsWith('/api/admin/relocate/')) return await relocate(request, url, env);
       // A copy that has moved: nothing new is linked or sent up here (the books are read-only; see company.ts).
       if ((url.pathname === '/api/copy/link' || /^\/api\/copy\/companies\/\d{6}\/offline$/.test(url.pathname) || url.pathname === '/api/setup') && request.method === 'POST') {

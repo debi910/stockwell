@@ -234,6 +234,25 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     };
   }
 
+  /** For the console's hourly report (report.ts): use and backups only, never the books. Not counted as a request. */
+  health(id: string): Omit<import('./report').CompanyHealth, 'customer'> | null {
+    if (!this.exists() || this.moveJob()) return null;
+    const { books } = this.open(id);
+    this.flushHits();
+    const db = books.db;
+    const since = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+    const req30 = Number((db.prepare(`SELECT SUM(requests) n FROM usage WHERE day >= ?`).get(since) as { n: number | null }).n ?? 0);
+    const today = Number((db.prepare(`SELECT requests n FROM usage WHERE day = ?`).get(todayISO()) as { n: number } | undefined)?.n ?? 0);
+    const logins = (db.prepare(`SELECT COUNT(*) n FROM users WHERE active=1`).get() as { n: number }).n;
+    const last = db.prepare(`SELECT at, ok, detail FROM backup_runs ORDER BY id DESC LIMIT 1`).get() as { at: string; ok: number; detail: string } | undefined;
+    const good = db.prepare(`SELECT at FROM backup_runs WHERE ok=1 ORDER BY id DESC LIMIT 1`).get() as { at: string } | undefined;
+    const places = last ? ((JSON.parse(last.detail || '{}').places ?? []) as { place: string; ok: boolean }[]).map((p) => ({ place: p.place, ok: !!p.ok })) : [];
+    return {
+      id, bytes: this.ctx.storage.sql.databaseSize, requests_today: today, requests_30d: req30, logins,
+      last_backup: last ? { at: last.at, ok: !!last.ok, places } : null, last_good_backup: good?.at ?? '',
+    };
+  }
+
   // ----- moving the whole copy to another Cloudflare account (relocate.ts) -----
 
   /** The whole books (without logins in use and worked-out totals), as text for the move. */

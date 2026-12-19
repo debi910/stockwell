@@ -13,5 +13,5 @@
     "noEmit": true,
     "types": ["@cloudflare/workers-types", "node"]
   },
-  "include": ["src/cloud"]
+  "include": ["src/cloud", "src/console"]
 }

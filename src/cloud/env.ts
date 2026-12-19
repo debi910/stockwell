@@ -11,6 +11,11 @@ export interface CloudEnv extends BackupSettings {
   SETUP_KEY?: string;
   /** Only while moving this copy to another Cloudflare account (relocate.ts); taken off afterwards. */
   RELOCATE_KEY?: string;
+  /** The vendor console this copy reports to every hour (report.ts), and this copy's own key there. */
+  CONSOLE_URL?: string;
+  CONSOLE_KEY?: string;
+  /** Cloudflare's note of the deployed code (wrangler.jsonc "version_metadata"). */
+  CF_VERSION?: { id: string; tag?: string; timestamp?: string };
   /** Moving big books up in parts (see company.ts): tests make these small; leave them unset in real use. */
   MOVE_INLINE_ROWS?: string;
   MOVE_DAY_WRITES?: string;
