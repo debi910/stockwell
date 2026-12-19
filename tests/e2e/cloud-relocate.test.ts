@@ -129,6 +129,18 @@ describe.runIf(onCloud)('moving a whole Stockwell Cloud to another account', () 
     expect(custs.map((c: any) => c.id).sort()).toEqual(['main', 'selftest']);
   }, 120_000);
 
+  it('gives a forgotten login a new password with the service key, once', async () => {
+    const papa = await cookieFor(newS.base, 'Papa', 'secret1', '100001');
+    expect((await raw(newS.base, '/api/admin/password', { body: { company: '100001', name: 'papa' }, auth: 'x'.repeat(30) })).status).toBe(403);
+    expect((await raw(newS.base, '/api/admin/password', { body: { company: '100001', name: 'Nobody' }, auth: newS.setupKey })).status).toBe(400);
+    const r = await asJson(await raw(newS.base, '/api/admin/password', { body: { company: '100001', name: 'papa' }, auth: newS.setupKey }));
+    expect(r.body).toMatchObject({ name: 'Papa', password: expect.stringMatching(/^[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}$/) });
+    expect((await raw(newS.base, '/api/login', { body: { name: 'Papa', password: 'secret1' }, company: '100001' })).status).not.toBe(200);
+    expect((await raw(newS.base, '/api/cloud/login', { body: { name: 'Papa', password: r.body.password } })).status).toBe(200);
+    // The old login of that person has ended.
+    expect((await raw(newS.base, REPORTS[0], { cookie: papa, company: '100001' })).status).toBe(401);
+  });
+
   it('the old address tells people where to go, and can still be looked at', async () => {
     const browser = await chromium.launch();
     try {

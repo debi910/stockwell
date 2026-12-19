@@ -234,6 +234,26 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     };
   }
 
+  /**
+   * A new password for a login that was forgotten, set by whoever looks after Stockwell (with the service key; see
+   * worker.ts). Shown once to them, never kept. The login's sessions end, and the change is written in the edit log.
+   */
+  servicePassword(id: string, name: string): { name: string; password: string } {
+    if (!this.exists()) throw new Error('That company was not found.');
+    const { users, books } = this.open(id);
+    const u = users.list().find((x) => x.name.toLowerCase() === String(name ?? '').trim().toLowerCase());
+    if (!u) throw new Error('That company has no login of that name.');
+    const A = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const b = crypto.getRandomValues(new Uint8Array(12));
+    const password = Array.from(b, (x) => A[x % A.length]).join('').replace(/(.{4})(?=.)/g, '$1-');
+    this.ctx.storage.transactionSync(() => {
+      users.update(u.id, { password });
+      books.db.prepare(`DELETE FROM sessions WHERE uid=?`).run(u.id);
+      books.audit('user', u.id, 'password-reset-by-service', { name: u.name });
+    });
+    return { name: u.name, password };
+  }
+
   /** For the console's hourly report (report.ts): use and backups only, never the books. Not counted as a request. */
   health(id: string): Omit<import('./report').CompanyHealth, 'customer'> | null {
     if (!this.exists() || this.moveJob()) return null;

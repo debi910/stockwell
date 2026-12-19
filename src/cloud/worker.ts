@@ -118,6 +118,13 @@ async function admin(req: Request, url: URL, env: CloudEnv): Promise<Response> {
       }
       return json(200, runs);
     }
+    // A forgotten password: a new one for one login, shown once (the firm's Owner can change it after logging in).
+    if (path === '/password' && req.method === 'POST') {
+      const b = await body();
+      const id = typeof b.company === 'string' ? b.company : '';
+      if (!COMPANY_ID.test(id) || !(await dir.has(id))) return json(400, { error: 'No such company.' });
+      return json(200, await companyOf(env, id).servicePassword(id, String(b.name ?? '')));
+    }
     // The live probe (tests/live/probe.ts): some CPU work inside a company object, to find the plan's real limit.
     if (path === '/probe' && req.method === 'POST') {
       const b = await body();
