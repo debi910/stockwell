@@ -27,6 +27,8 @@ export interface Licence {
   valid_until: string;
   max_users: number | null;
   max_companies: number | null;
+  /** Set while this copy has been moved to another address (relocate.ts): it is then read-only. */
+  moved_to?: string;
 }
 
 const FIRST_ID = 100000;
@@ -38,6 +40,10 @@ const realDate = (d: string) => { const t = new Date(`${d}T00:00:00Z`); return !
 const fail = (msg: string): never => { throw new Error(msg); };
 const sha256 = async (t: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 const todayIST = todayISO;
+/** The directory's tables a move to another account carries, parents first. */
+const RELOCATE_TABLES = ['customers', 'companies', 'copy_keys', 'settings'];
+/** Settings that last minutes or a day, and the moved mark itself: not carried to the new copy. */
+const TRANSIENT_SETTINGS = `key NOT LIKE 'drive_state:%' AND key NOT LIKE 'link:%' AND key <> 'link_fails' AND key NOT LIKE 'ask_count:%' AND key <> 'moved_to'`;
 
 export function licenceOf(c: Customer, today = todayIST()): Licence {
   const state = c.status === 'paused' ? 'paused' : c.valid_until && c.valid_until < today ? 'read-only' : 'ok';
@@ -180,7 +186,57 @@ export class Directory extends DurableObject<CloudEnv> {
   licenceFor(companyId: string): Licence | null {
     const cust = this.customerOf(companyId);
     const c = cust ? this.customerRow(cust) : null;
-    return c ? licenceOf(c) : null;
+    if (!c) return null;
+    const moved = this.setting('moved_to');
+    return moved ? { ...licenceOf(c), moved_to: moved } : licenceOf(c);
+  }
+
+  // ----- moving this whole copy to another Cloudflare account (relocate.ts) -----
+
+  /** The address this copy moved to, or null while it is the live one. */
+  movedTo(): string | null { return this.setting('moved_to'); }
+  setMovedTo(url: string | null) { this.setSetting('moved_to', url); }
+
+  /** Every row of the directory's tables that belongs to the firm (not passes that last minutes, nor today's counts). */
+  relocateExport(): Record<string, { columns: string[]; rows: unknown[][] }> {
+    const out: Record<string, { columns: string[]; rows: unknown[][] }> = {};
+    for (const t of RELOCATE_TABLES) {
+      const columns = this.sql.exec(`PRAGMA table_info(${t})`).toArray().map((r) => String(r.name));
+      const where = t === 'settings' ? ` WHERE ${TRANSIENT_SETTINGS}` : '';
+      const rows = this.sql.exec(`SELECT ${columns.join(', ')} FROM ${t}${where} ORDER BY rowid`).toArray().map((r) => columns.map((c) => r[c] as unknown));
+      out[t] = { columns, rows };
+    }
+    return out;
+  }
+
+  /** Puts an exported directory into this one, which must have no companies yet. Companies come in as 'creating'. */
+  relocateImport(tables: Record<string, { columns: string[]; rows: unknown[][] }>) {
+    if ((this.sql.exec(`SELECT COUNT(*) AS n FROM companies`).one() as { n: number }).n) fail('This Stockwell already has companies, so another copy cannot be moved into it.');
+    this.ctx.storage.transactionSync(() => {
+      for (const t of [...RELOCATE_TABLES].reverse()) this.sql.exec(`DELETE FROM ${t}`);
+      for (const t of RELOCATE_TABLES) {
+        const d = tables[t];
+        if (!d) continue;
+        const here = new Set(this.sql.exec(`PRAGMA table_info(${t})`).toArray().map((r) => String(r.name)));
+        for (const c of d.columns) if (!here.has(c) || !/^[a-z_]+$/.test(c)) fail(`The moved directory has a column this Stockwell does not know (${t}.${c}).`);
+        for (const r of d.rows) {
+          const vals = t === 'companies' ? d.columns.map((c, i) => (c === 'state' ? 'creating' : r[i])) : r;
+          this.sql.exec(`INSERT INTO ${t} (${d.columns.join(', ')}) VALUES (${d.columns.map(() => '?').join(', ')})`, ...(vals as (string | number | null)[]));
+        }
+      }
+    });
+  }
+
+  /** Rows and a fingerprint of each directory table, to prove a move brought everything (companies' state left out). */
+  async relocateCheck(): Promise<Record<string, { rows: number; hash: string }>> {
+    const x = this.relocateExport();
+    const out: Record<string, { rows: number; hash: string }> = {};
+    for (const [t, d] of Object.entries(x)) {
+      const si = t === 'companies' ? d.columns.indexOf('state') : -1;
+      const rows = si >= 0 ? d.rows.map((r) => r.filter((_, i) => i !== si)) : d.rows;
+      out[t] = { rows: rows.length, hash: await sha256(JSON.stringify(rows)) };
+    }
+    return out;
   }
 
   private ensureMain() {

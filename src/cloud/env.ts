@@ -9,6 +9,8 @@ export interface CloudEnv extends BackupSettings {
   ASSETS: Fetcher;
   /** Set once with `wrangler secret put SETUP_KEY`: needed to make the first company and its Owner. */
   SETUP_KEY?: string;
+  /** Only while moving this copy to another Cloudflare account (relocate.ts); taken off afterwards. */
+  RELOCATE_KEY?: string;
   /** Moving big books up in parts (see company.ts): tests make these small; leave them unset in real use. */
   MOVE_INLINE_ROWS?: string;
   MOVE_DAY_WRITES?: string;

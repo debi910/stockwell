@@ -12,7 +12,7 @@ import { bookRoutes } from '../server/http/bookRoutes';
 import { financialYear, todayISO } from '../core/dates';
 import { companyOf, directoryOf, type CloudEnv } from './env';
 import { bringIn, copyUsers, fileFromBody, finishBringIn, fingerprint, freeName, packSnapshot, restoreBegin, restoreCheck, restorePiece, restorePlan, snapshotFingerprint, takeSnapshot, unpackSnapshot, USER_COPY_COLUMNS, type RestorePiece, type UserCopy } from '../server/snapshot';
-import { rebuildTotalsPart } from '../server/totals';
+import { rebuildTotalsPart, totalsDiffer } from '../server/totals';
 import type { SqlDb } from '../server/sql/types';
 import { backupPlaces, sendEverywhere, type PlaceResult } from './backup';
 import { driveAvailable, driveRevoke, driveSignInUrl } from './drive';
@@ -75,6 +75,7 @@ const LICENCE_MS = 60_000;
 const READ_ONLY_OK = new Set(['/api/login', '/api/logout', '/api/print-ticket']);
 const PAUSED_OK = new Set(['/api/meta', '/api/session', '/api/logout']);
 const PAUSED = 'This Stockwell account is paused. The books are kept safe; ask the person who looks after Stockwell to switch it back on.';
+const movedText = (to: string) => `Stockwell has moved to ${to}. This old address is kept only for looking, so nothing can be saved here. Please use the new address.`;
 const ENDED = 'The plan has ended, so nothing new can be saved. Everything can still be seen, printed and taken out. Ask to renew the plan.';
 
 export class CompanyBooks extends DurableObject<CloudEnv> {
@@ -233,6 +234,39 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     };
   }
 
+  // ----- moving the whole copy to another Cloudflare account (relocate.ts) -----
+
+  /** The whole books (without logins in use and worked-out totals), as text for the move. */
+  relocateOut(id: string): string {
+    if (!this.exists()) throw new Error(`Company ${id} does not exist.`);
+    if (this.moveJob()) throw new Error(`Company ${id} is still moving up in parts; wait until it is done.`);
+    const { books } = this.open(id);
+    return JSON.stringify(takeSnapshot(books.db, { app: CLOUD_VERSION, company: { id, name: books.company().name } }));
+  }
+
+  /** Takes in books moved from the old copy, exactly as they were (same logins, same name). Big ones go in parts. */
+  async relocateIn(id: string, snapshot: string): Promise<{ moving: boolean }> {
+    const snap = JSON.parse(snapshot) as { company: { name: string } };
+    const r = await this.initFromBackup(id, await packSnapshot(snap as never), undefined, snap.company.name, { usersFrom: [], importer: null, maxUsers: null });
+    return { moving: !!r.moving };
+  }
+
+  /** Rows and a fingerprint of every table, the totals check and the money figures: to prove a move is whole. */
+  async relocateCheck(id: string): Promise<{ state: string; tables: Record<string, { rows: number; hash: string }>; fingerprint: Record<string, number> | null; totals: string[] }> {
+    if (!this.exists()) return { state: 'missing', tables: {}, fingerprint: null, totals: [] };
+    const job = this.moveJob();
+    if (job) return { state: `moving (${job.state}, ${job.rows_done} of ${job.rows_total} rows)`, tables: {}, fingerprint: null, totals: [] };
+    const { books } = this.open(id);
+    const snap = takeSnapshot(books.db, { app: CLOUD_VERSION, company: { id, name: books.company().name } });
+    const tables: Record<string, { rows: number; hash: string }> = {};
+    for (const [t, d] of Object.entries(snap.tables)) {
+      // The usage meter counts this copy's own requests, so it is compared by days only.
+      const rows = t === 'usage' ? d.rows.map((r) => r[d.columns.indexOf('day')]) : d.rows;
+      tables[t] = { rows: d.rows.length, hash: createHash('sha256').update(JSON.stringify([d.columns, rows])).digest('hex') };
+    }
+    return { state: 'ready', tables, fingerprint: fingerprint(books.db), totals: totalsDiffer(books.db) };
+  }
+
   /** CPU work for the live probe only: n rounds of hashing, touching nothing. */
   burn(n: number): { n: number; out: string } {
     let h = new Uint8Array(32);
@@ -360,7 +394,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       });
       const res = await this.fetch(req);
       const body = await res.json().catch(() => ({ error: `Stockwell Cloud answered ${res.status}.` })) as any;
-      if (res.ok || o.kind !== 'voucher' || res.status >= 500 || ['licence-paused', 'licence-ended'].includes(body?.code)) return { status: res.status, body };
+      if (res.ok || o.kind !== 'voucher' || res.status >= 500 || ['licence-paused', 'licence-ended', 'moved'].includes(body?.code)) return { status: res.status, body };
       // Refused: keep it as an optional voucher with the reason, made directly (it does not touch the books).
       try {
         const why = String(body?.error ?? 'refused').slice(0, 200);
@@ -725,6 +759,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     if (this.exists() && !path.startsWith('/api/bill/')) {
       const l = await this.licenceNow(id);
       if (l?.state === 'paused' && !PAUSED_OK.has(path)) return json(403, { error: PAUSED, code: 'licence-paused' });
+      if (l?.moved_to && !['GET', 'HEAD'].includes(request.method) && !READ_ONLY_OK.has(path)) return json(403, { error: movedText(l.moved_to), code: 'moved', moved_to: l.moved_to });
       if (l?.state === 'read-only' && !['GET', 'HEAD'].includes(request.method) && !READ_ONLY_OK.has(path)) return json(403, { error: ENDED, code: 'licence-ended' });
     }
     const res = await this.app.fetch(request);

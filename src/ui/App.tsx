@@ -20,21 +20,41 @@ import { DialogHost, confirmBox } from './components/Dialog';
  *  can open) opens straight away. Nobody sees a company list before logging in. */
 export function App() {
   // undefined: still asking; then whether this is Stockwell Cloud, and whether its first company exists yet.
-  const [where, setWhere] = useState<{ cloud: boolean; ready: boolean } | undefined>(undefined);
+  const [where, setWhere] = useState<{ cloud: boolean; ready: boolean; moved?: string } | undefined>(undefined);
   useEffect(() => {
     fetch('/api/cloud/hello', { signal: AbortSignal.timeout(15000) })
       .then(async (r) => {
         const d = r.ok ? await r.json().catch(() => null) : null;
         const cloud = d?.cloud === true;
         setCloud(cloud);
-        setWhere({ cloud, ready: cloud ? !!d.ready : true });
+        const moved = cloud && typeof d.moved_to === 'string' && /^https?:\/\//.test(d.moved_to) ? d.moved_to as string : undefined;
+        setWhere({ cloud, ready: cloud ? !!d.ready : true, moved });
       })
       // The office PC version may be older and not know the question: it is the office version either way.
       .catch(() => { setCloud(false); setWhere({ cloud: false, ready: true }); });
   }, []);
   if (!where) return <div className="empty-state">Opening Stockwell…</div>;
+  if (where.moved) return <Moved to={where.moved} onLook={() => setWhere({ ...where, moved: undefined })} />;
   if (where.cloud && !where.ready) return <FirstSetup onDone={() => setWhere({ cloud: true, ready: true })} />;
   return <Main />;
+}
+
+/** This address is the old copy of a Stockwell Cloud that moved: everyone is sent to the new address. The old books
+ *  can still be looked at (nothing can be saved there), to compare while the move is being checked. */
+function Moved({ to, onLook }: { to: string; onLook: () => void }) {
+  const host = (() => { try { return new URL(to).host; } catch { return to; } })();
+  return (
+    <div className="login">
+      <div className="login-card">
+        <div className="brand-big"><img src="./logo.svg" alt="" />Stockwell</div>
+        <p className="login-title">Stockwell has moved</p>
+        <p className="hint">Your books are now at a new address. Please use it from now on, and save it as a bookmark.</p>
+        <a className="btn primary" href={to} autoFocus>Go to {host}</a>
+        <p className="hint">This old address is kept only for looking. Nothing can be saved here.</p>
+        <button className="btn" type="button" onClick={onLook}>Look at the old copy</button>
+      </div>
+    </div>
+  );
 }
 
 /** A new Stockwell Cloud, before its first company: the firm's name and its Owner's login, with the setup key that

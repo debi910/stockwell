@@ -9,6 +9,7 @@ import { cookieName } from '../server/http/router';
 import type { CompanyInfo } from './company';
 import { driveAvailable, driveFinishSignIn } from './drive';
 import { handleInstall, InstallError } from './install';
+import { relocate } from './relocate';
 
 export { CompanyBooks } from './company';
 export { Directory } from './directory';
@@ -255,6 +256,8 @@ async function driveCallback(url: URL, env: CloudEnv): Promise<Response> {
 
 /** Every night: each company backs itself up, one after another, so one failure does not stop the rest. */
 async function nightly(env: CloudEnv) {
+  // A copy that has moved to another account leaves the backups to the new one.
+  if (await directoryOf(env).movedTo()) return;
   for (const c of await directoryOf(env).list()) {
     try {
       const run = await companyOf(env, c.id).nightly(c.id);
@@ -301,7 +304,17 @@ export default {
       if (url.pathname === '/api/setup' && request.method === 'POST') return await setup(request, env);
       // The screens ask this first: an answer means "this is Stockwell Cloud", so they show the login straight away.
       if (url.pathname === '/api/drive/callback' && request.method === 'GET') return await driveCallback(url, env);
-      if (url.pathname === '/api/cloud/hello' && request.method === 'GET') return json(200, { cloud: true, ready: (await directoryOf(env).list(MAIN_CUSTOMER)).length > 0 });
+      if (url.pathname === '/api/cloud/hello' && request.method === 'GET') {
+        const dir = directoryOf(env);
+        const [list, moved] = await Promise.all([dir.list(MAIN_CUSTOMER), dir.movedTo()]);
+        return json(200, { cloud: true, ready: list.length > 0, ...(moved ? { moved_to: moved } : {}) });
+      }
+      if (url.pathname.startsWith('/api/admin/relocate/')) return await relocate(request, url, env);
+      // A copy that has moved: nothing new is linked or sent up here (the books are read-only; see company.ts).
+      if ((url.pathname === '/api/copy/link' || /^\/api\/copy\/companies\/\d{6}\/offline$/.test(url.pathname) || url.pathname === '/api/setup') && request.method === 'POST') {
+        const moved = await directoryOf(env).movedTo();
+        if (moved) return json(403, { error: `Stockwell has moved to ${moved}. Type the new address in the Stockwell app's cloud settings, then link again.`, code: 'moved', moved_to: moved });
+      }
       if (url.pathname.startsWith('/api/cloud/') && request.method === 'POST') {
         const origin = request.headers.get('origin');
         if (origin && origin !== url.origin) return json(403, { error: 'This request did not come from Stockwell\'s own page.' });
