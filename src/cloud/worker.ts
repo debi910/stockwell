@@ -264,6 +264,23 @@ async function driveCallback(url: URL, env: CloudEnv): Promise<Response> {
 }
 
 const NIGHTLY_CRON = '30 20 * * *';
+/** The hourly timer's run at 02:05 UTC (07:35 in India) also sends the payment reminders and the firm's morning
+ *  summary (src/server/mail). No timer of its own: Cloudflare's free plan allows only 5 timers per account. */
+const EMAIL_HOUR_UTC = 2;
+
+/** Every morning: each of the firm's companies sends its emails (nothing happens until a Gmail is connected). */
+async function morningEmails(env: CloudEnv) {
+  const dir = directoryOf(env);
+  if (await dir.movedTo() || !(await dir.mailAccount())) return;
+  for (const c of await dir.list(MAIN_CUSTOMER)) {
+    try {
+      const r = await companyOf(env, c.id).dailyEmails(c.id);
+      if (r?.error) console.error(`[email] ${c.id}: ${r.error}`);
+    } catch (e) {
+      console.error(`[email] ${c.id}:`, (e as Error)?.stack ?? e);
+    }
+  }
+}
 
 /** Every night: each company backs itself up, one after another, so one failure does not stop the rest. */
 async function nightly(env: CloudEnv) {
@@ -304,7 +321,10 @@ async function install(request: Request, url: URL, env: CloudEnv): Promise<Respo
 export default {
   async scheduled(event: ScheduledController, env: CloudEnv, ctx: ExecutionContext) {
     // 20:30 UTC: the nightly backups (then the report, so the console sees how they went); every other hour: the report.
-    ctx.waitUntil(event.cron === NIGHTLY_CRON ? nightly(env).then(() => sendReport(env)) : sendReport(env));
+    if (event.cron === NIGHTLY_CRON) { ctx.waitUntil(nightly(env).then(() => sendReport(env))); return; }
+    // The morning emails before that hour's report, so the console sees how they went.
+    const morning = new Date(event.scheduledTime).getUTCHours() === EMAIL_HOUR_UTC;
+    ctx.waitUntil(morning ? morningEmails(env).finally(() => sendReport(env)) : sendReport(env));
   },
   async fetch(request: Request, env: CloudEnv): Promise<Response> {
     const url = new URL(request.url);

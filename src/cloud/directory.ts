@@ -153,6 +153,16 @@ export class Directory extends DurableObject<CloudEnv> {
     this.setSetting('drive', d ? JSON.stringify(d) : null);
   }
 
+  /** The firm's Gmail for payment emails: the address and its app password (never shown again once saved). */
+  mailAccount(): { user: string; pass: string; at: string; by: string } | null {
+    const v = this.setting('mail');
+    return v ? JSON.parse(v) : null;
+  }
+
+  setMailAccount(m: { user: string; pass: string; at: string; by: string } | null) {
+    this.setSetting('mail', m ? JSON.stringify(m) : null);
+  }
+
   private get sql() { return this.ctx.storage.sql; }
 
   list(customer?: string): DirectoryCompany[] {

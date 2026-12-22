@@ -225,6 +225,7 @@ export function LedgerForm({ id, name: initialName, groupHint, onSaved }: { id?:
             {!gstOk && <div className="hint" style={{ color: 'var(--danger)' }}>This GSTIN is not valid</div>}
           </Row>
           <Row label="Mobile (WhatsApp)"><Text name="Mobile" value={l.phone} onChange={set('phone')} /></Row>
+          <Row label="Email (payment reminders)"><Text name="Email" value={l.email} onChange={set('email')} placeholder="name@gmail.com (commas between two or three)" /></Row>
           <div className="section-title">Distribution</div>
           <Row label="Area / Beat">
             <Combo name="Area" title="Areas (type a new one and press Alt+C)" value={l.beat || null} onChange={(v) => set('beat')(v ?? '')}

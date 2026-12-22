@@ -41,7 +41,7 @@ describe.runIf(onCloud)('Ask Stockwell', () => {
   let owner: string, op: string;
   beforeAll(async () => {
     fake = await startFakeServices();
-    srv = await startServer({ name: 'cloud-ask', company: 'Samal Distributors', vars: { AI_TEST_URL: `${fake.base}/ai`, AI_MODELS: 'big-paid,small-free', ASK_DAILY_LIMIT: '12' } });
+    srv = await startServer({ name: 'cloud-ask', company: 'Samal Distributors', vars: { AI_TEST_URL: `${fake.base}/ai`, AI_MODELS: 'big-paid,small-free', ASK_DAILY_LIMIT: '20' } });
     fake.ai.paidOnly.add('big-paid');
     const groups = await srv.call('/api/groups', undefined, 'GET');
     const g = (n: string) => groups.find((x: any) => x.name === n).id;
@@ -104,6 +104,33 @@ describe.runIf(onCloud)('Ask Stockwell', () => {
     await page.context().close();
   });
 
+  it('in the browser: a business brief, with the AI\'s reading of it held to the books\' figures', async () => {
+    fake.ai.replies.unshift(
+      [/^Question: .*FACTS/s, 'Sales today were ₹6,720 from 1 bill. Follow up the parties that owe you this week.'],
+      [/business doing/i, '{"do":"brief"}'],
+      [/link the office/i, '{"do":"setup","guide":"office_pc"}'],
+    );
+    const page = await open(CLOUD_OWNER.name, CLOUD_OWNER.password);
+    await page.keyboard.press('Control+k');
+    const panel = page.getByRole('dialog', { name: 'Ask Stockwell' });
+    await panel.getByRole('button', { name: 'How is the business doing?' }).click();
+    await panel.getByText(/How Samal Distributors stands today/).waitFor();
+    await panel.locator('.ask-table').getByText('Sales today').waitFor();
+    await panel.locator('.ask-insight').getByText('Sales today were ₹6,720 from 1 bill.', { exact: false }).waitFor();
+    await panel.locator('.ask-insight').getByText('What this means').waitFor();
+    // The AI saw the figures only to explain them, after the route was worked out.
+    const explainCall = fake.ai.calls.find((c) => /FACTS/.test(c.question))!;
+    expect(explainCall.question).toContain('₹6,720');
+    expect(explainCall.system).toMatch(/Every number you write must be copied exactly/);
+    // Setup steps come from the written guide.
+    await panel.getByLabel('Your question').fill('How do I link the office PC?');
+    await page.keyboard.press('Enter');
+    await panel.getByText(/Link the office PC \(Windows app\):/).waitFor();
+    await panel.getByText(/I have an 8-digit code instead/).waitFor();
+    if (process.env.ASK_SHOTS) await page.screenshot({ path: `${process.env.ASK_SHOTS}/ask-brief.png` });
+    await page.context().close();
+  });
+
   it('says so kindly when the day\'s questions or Cloudflare\'s free AI are used up', async () => {
     fake.ai.usedUp = true;
     const r = await ask('How do I make a receipt?', owner);
@@ -112,8 +139,8 @@ describe.runIf(onCloud)('Ask Stockwell', () => {
     expect(r.body.text).toMatch(/Receipt/);
     fake.ai.usedUp = false;
     let last: any;
-    for (let i = 0; i < 12; i++) last = (await ask('Today\'s sales?', owner)).body;
-    expect(last.note).toMatch(/Today's 12 questions are used up/);
+    for (let i = 0; i < 20; i++) last = (await ask('Today\'s sales?', owner)).body;
+    expect(last.note).toMatch(/Today's 20 questions are used up/);
     expect(last.limited).toBe(true);
   });
 });

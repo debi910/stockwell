@@ -22,7 +22,8 @@
   "ai": { "binding": "AI" },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CompanyBooks", "Directory"] }],
   // 20:30 UTC = 02:00 in India: each company's nightly backup (src/cloud/backup.ts). Every hour at :05: the report to
-  // the vendor console, if this copy is joined to one (src/cloud/report.ts).
+  // the vendor console, if this copy is joined to one (src/cloud/report.ts); the 02:05 one (07:35 in India) also sends
+  // the payment reminders and the firm's morning summary, once a Gmail is connected (src/server/mail).
   "triggers": { "crons": ["30 20 * * *", "5 * * * *"] },
   // Which deploy is running, for the console.
   "version_metadata": { "binding": "CF_VERSION" },

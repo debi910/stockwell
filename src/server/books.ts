@@ -4,6 +4,7 @@ import { STATES, computeBill, isIntraState, isValidGstin, schemeFreeQty, stateFr
 import { addDays, daysBetween, financialYear, parseDate, shortDate, todayISO } from '../core/dates';
 import { lastSeq, monthOf, openBills, stockBefore } from './totals';
 import { formatINR } from '../core/money';
+import { parseAddresses } from './mail/mime';
 import type { Nature } from '../core/groups';
 
 /** Who is making the current request, so the edit log can name them. */
@@ -79,13 +80,15 @@ export interface Company {
   bill_paper: 'a4' | '80mm' | '58mm';
   /** Books locked up to this date ('' = not locked), e.g. once that month's GST returns are filed. */
   lock_upto: string;
+  email_reminders: number; email_remind_every: number; email_due_soon: number; email_min_due: number;
+  email_summary: number; email_summary_to: string; email_error: string;
 }
 
 export interface Group { id: number; name: string; parent_id: number | null; nature: Nature; direct: number; builtin: number }
 
 export interface Ledger {
   id: number; name: string; group_id: number; opening: number; gstin: string; state_code: string;
-  address: string; city: string; pincode: string; phone: string; credit_days: number; beat: string; salesman: string; created_on: string;
+  address: string; city: string; pincode: string; phone: string; email: string; credit_days: number; beat: string; salesman: string; created_on: string;
   msme_supplier: number; msme_buyer: number; udyam_no: string; tax_kind: string | null; builtin: number;
   credit_limit: number; block_overdue: number; price_level: string; assessable: number; tds_section: string; tds_rate: number;
 }
@@ -178,7 +181,7 @@ export interface VoucherInput {
 }
 
 const DEBTOR_GROUPS = ['Sundry Debtors', 'Sundry Creditors'];
-const LEDGER_COLS = ['name', 'group_id', 'opening', 'gstin', 'state_code', 'address', 'city', 'pincode', 'phone',
+const LEDGER_COLS = ['name', 'group_id', 'opening', 'gstin', 'state_code', 'address', 'city', 'pincode', 'phone', 'email',
   'credit_days', 'beat', 'salesman', 'msme_supplier', 'msme_buyer', 'udyam_no',
   'credit_limit', 'block_overdue', 'price_level', 'assessable', 'tds_section', 'tds_rate', 'tax_kind', 'created_on'] as const;
 const NUMERIC_LEDGER_COLS: string[] = ['opening', 'credit_days', 'msme_supplier', 'msme_buyer', 'credit_limit', 'block_overdue', 'assessable', 'tds_rate'];
@@ -195,7 +198,7 @@ export class Books {
 
   updateCompany(patch: Partial<Company>) {
     // When the last backups ran is kept by Stockwell itself, never typed in.
-    const allowed = Object.keys(this.company()).filter((k) => !['id', 'last_backup', 'last_cloud_backup', 'backup_error'].includes(k));
+    const allowed = Object.keys(this.company()).filter((k) => !['id', 'last_backup', 'last_cloud_backup', 'backup_error', 'email_error'].includes(k));
     const keys = Object.keys(patch).filter((k) => allowed.includes(k));
     if (patch.gstin && !isValidGstin(patch.gstin)) fail('The company GSTIN is not valid. Check the 15 characters.');
     if (patch.name !== undefined) {
@@ -241,6 +244,16 @@ export class Books {
     const same = (a: unknown, b: unknown) => !!a && !!b && String(a).replace(/[\\/]+$/, '').toLowerCase() === String(b).replace(/[\\/]+$/, '').toLowerCase();
     if ((patch.backup_dir !== undefined || patch.cloud_backup_dir !== undefined) && same(dirs.backup, dirs.cloud)) fail('The cloud backup folder must be a different folder from the backup folder.');
     if (patch.allow_negative_stock !== undefined) patch.allow_negative_stock = patch.allow_negative_stock ? 1 : 0;
+    for (const k of ['email_reminders', 'email_summary'] as const) if (patch[k] !== undefined) patch[k] = patch[k] ? 1 : 0;
+    if (patch.email_remind_every !== undefined && !(Number.isInteger(Number(patch.email_remind_every)) && Number(patch.email_remind_every) >= 1 && Number(patch.email_remind_every) <= 60)) fail('Remind a party every 1 to 60 days.');
+    if (patch.email_due_soon !== undefined && !(Number.isInteger(Number(patch.email_due_soon)) && Number(patch.email_due_soon) >= 0 && Number(patch.email_due_soon) <= 30)) fail('Tell parties 0 to 30 days before a bill falls due.');
+    if (patch.email_min_due !== undefined && !(Number(patch.email_min_due) >= 0 && Number(patch.email_min_due) < 1e11)) fail('The smallest amount to remind about must be zero or more.');
+    if (patch.email_min_due !== undefined) patch.email_min_due = Math.round(Number(patch.email_min_due));
+    if (patch.email_summary_to !== undefined) {
+      const { list, bad } = parseAddresses(patch.email_summary_to, 5);
+      if (bad.length) fail(`The summary address "${bad[0]}" does not look right. Put commas between two or more addresses (at most 5).`);
+      patch.email_summary_to = list.join(', ');
+    }
     if (patch.msme_interest_rate !== undefined && !(Number(patch.msme_interest_rate) >= 0 && Number(patch.msme_interest_rate) <= 100)) fail('Enter the MSME interest rate as a yearly percentage, e.g. 16.5.');
     this.db.prepare(`UPDATE company SET ${keys.map((k) => `${k}=@${k}`).join(', ')} WHERE id=1`).run(patch);
     if (patch.books_from !== undefined && patch.books_from !== before.books_from) {
@@ -394,6 +407,12 @@ export class Books {
       l.state_code = fromGstin ?? l.state_code;
     }
     if (l.phone) l.phone = l.phone.replace(/[^\d+]/g, '');
+    // Up to three addresses, for payment reminders (the owner's and the accountant's, say).
+    if (l.email !== undefined && l.email !== null) {
+      const { list, bad } = parseAddresses(l.email, 3);
+      if (bad.length) fail(`The email address "${bad[0]}" does not look right. Write it like name@gmail.com; put commas between two or three addresses.`);
+      l.email = list.join(', ');
+    }
     if (l.opening !== undefined) {
       const o = Number(l.opening);
       if (!Number.isFinite(o) || Math.abs(o) >= 1e13) fail('Opening balance must be a number below ₹1 lakh crore.');

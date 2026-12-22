@@ -75,7 +75,7 @@ export function tallyMastersXml(books: Books): string {
       (l.gstin ? `${tag('PARTYGSTIN', l.gstin)}<GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE>` : '') +
       (state ? tag('LEDSTATENAME', state) : '') +
       (addr ? `<ADDRESS.LIST TYPE="String">${addr}</ADDRESS.LIST>` : '') +
-      (l.pincode ? tag('PINCODE', l.pincode) : '') + (l.phone ? tag('LEDGERMOBILE', l.phone) : '') +
+      (l.pincode ? tag('PINCODE', l.pincode) : '') + (l.phone ? tag('LEDGERMOBILE', l.phone) : '') + (l.email ? tag('EMAIL', l.email) : '') +
       (head ? `<TAXTYPE>GST</TAXTYPE>${tag('GSTDUTYHEAD', head)}` : '') +
       bills.map((b) => `<BILLALLOCATIONS.LIST>${tag('NAME', b.ref)}${tag('BILLDATE', tdate(b.date))}${tag('OPENINGBALANCE', tamt(b.amount))}</BILLALLOCATIONS.LIST>`).join('') +
       dated + `</LEDGER>`));

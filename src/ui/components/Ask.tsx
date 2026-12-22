@@ -4,9 +4,12 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { Nav } from '../nav';
 
+type Table = { head: string[]; rows: string[][]; right?: number[] };
 interface Reply {
   text: string;
-  table?: { head: string[]; rows: string[][]; right?: number[] };
+  table?: Table;
+  insight?: string;
+  more?: { text: string; table?: Table; insight?: string }[];
   open?: { label: string; screen: string; props?: Record<string, unknown> }[];
   chips?: string[];
   note?: string;
@@ -19,8 +22,8 @@ const load = (): Msg[] => { try { const s = sessionStorage.getItem(KEEP); return
 const save = (m: Msg[]) => { try { sessionStorage.setItem(KEEP, JSON.stringify(m.slice(-30))); } catch { /* storage blocked */ } };
 
 const STARTERS: Record<string, string[]> = {
-  owner: ['Sales this month', 'Who owes us the most?', 'Which bills are overdue?', 'Top items last month', 'Which items are low on stock?', 'How do I make a sales return?'],
-  operator: ['How many bills today?', 'Which bills are overdue?', 'Which items are low on stock?', 'How do I make a sales return?', 'How do I send a bill on WhatsApp?'],
+  owner: ['How is the business doing?', 'Why are sales up or down this month?', 'Which customers stopped buying?', 'Which brand gives the best margin?', 'Which stock is not selling?', 'Who owes us the most?'],
+  operator: ['How many bills today?', 'Which bills are overdue?', 'Which customers stopped buying?', 'Which items are low on stock?', 'How do I make a sales return?', 'How do I send a bill on WhatsApp?'],
 };
 
 export function AskPanel({ nav, onClose }: { nav: Nav; onClose: () => void }) {
@@ -81,13 +84,8 @@ export function AskPanel({ nav, onClose }: { nav: Nav; onClose: () => void }) {
           ) : (
             <div key={i} className="ask-bot">
               {m.reply.note && <div className="ask-note">{m.reply.note}</div>}
-              <div className="ask-text">{m.reply.text}</div>
-              {m.reply.table && m.reply.table.rows.length > 0 && (
-                <table className="ask-table">
-                  <thead><tr>{m.reply.table.head.map((h, j) => <th key={j} className={m.reply.table!.right?.includes(j) ? 'num' : ''}>{h}</th>)}</tr></thead>
-                  <tbody>{m.reply.table.rows.map((r, k) => <tr key={k}>{r.map((c, j) => <td key={j} className={m.reply.table!.right?.includes(j) ? 'num' : ''}>{c}</td>)}</tr>)}</tbody>
-                </table>
-              )}
+              <Part part={m.reply} />
+              {m.reply.more?.map((p, j) => <div key={j} className="ask-more"><Part part={p} /></div>)}
               {!!m.reply.open?.length && (
                 <div className="ask-open">{m.reply.open.map((o, j) => <button key={j} className="btn small" onClick={() => open(o)}>Open {o.label} →</button>)}</div>
               )}
@@ -109,5 +107,26 @@ export function AskPanel({ nav, onClose }: { nav: Nav; onClose: () => void }) {
         <div className="ask-foot">{last?.reply.left !== undefined && last.reply.left <= 20 ? `${last.reply.left} questions left today · ` : ''}Uses Cloudflare's free AI · Esc closes</div>
       </aside>
     </div>
+  );
+}
+
+/** One answer: its words, its table of figures from the books, and the AI's reading of them, marked as such. */
+function Part({ part }: { part: { text: string; table?: Table; insight?: string } }) {
+  return (
+    <>
+      <div className="ask-text">{part.text}</div>
+      {part.table && part.table.rows.length > 0 && (
+        <table className="ask-table">
+          <thead><tr>{part.table.head.map((h, j) => <th key={j} className={part.table!.right?.includes(j) ? 'num' : ''}>{h}</th>)}</tr></thead>
+          <tbody>{part.table.rows.map((r, k) => <tr key={k}>{r.map((c, j) => <td key={j} className={part.table!.right?.includes(j) ? 'num' : ''}>{c}</td>)}</tr>)}</tbody>
+        </table>
+      )}
+      {part.insight && (
+        <div className="ask-insight">
+          <div className="ask-insight-h">What this means</div>
+          <div>{part.insight}</div>
+        </div>
+      )}
+    </>
   );
 }

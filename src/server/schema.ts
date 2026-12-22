@@ -357,6 +357,21 @@ function migrate(db: DB) {
     -- A number typed by hand is checked against the series in any case.
     CREATE INDEX IF NOT EXISTS vouchers_number_nocase ON vouchers(type, number COLLATE NOCASE);
   `);
+  // ---- Email alerts (v0.6): payment reminders to retailers and the firm's morning summary, from the firm's own Gmail ----
+  add('ledgers', 'email', "TEXT NOT NULL DEFAULT ''");
+  add('company', 'email_reminders', 'INTEGER NOT NULL DEFAULT 0'); // retailers get their statement by email (off until switched on)
+  add('company', 'email_remind_every', 'INTEGER NOT NULL DEFAULT 7'); // days between two reminders to the same party
+  add('company', 'email_due_soon', 'INTEGER NOT NULL DEFAULT 3'); // also a note this many days before a bill falls due (0 = no)
+  add('company', 'email_min_due', 'INTEGER NOT NULL DEFAULT 10000'); // paise: smaller dues are not chased
+  add('company', 'email_summary', 'INTEGER NOT NULL DEFAULT 1'); // the morning summary for the firm
+  add('company', 'email_summary_to', "TEXT NOT NULL DEFAULT ''"); // blank = the firm's Gmail itself
+  add('company', 'email_error', "TEXT NOT NULL DEFAULT ''"); // the last problem with the mail account, kept by Stockwell
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS email_log (
+      id INTEGER PRIMARY KEY, at TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, ledger_id INTEGER,
+      to_addr TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '', ok INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '', user_name TEXT);
+    CREATE INDEX IF NOT EXISTS email_log_day ON email_log(day);
+  `);
   db.exec(TOTALS_SQL);
   db.exec(`UPDATE vouchers SET party_gstin=COALESCE((SELECT gstin FROM ledgers WHERE id=vouchers.party_id),''),
     party_state=COALESCE(place_of_supply,'') WHERE party_gstin='' AND party_state='' AND party_id IS NOT NULL`);

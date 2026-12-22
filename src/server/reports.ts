@@ -324,7 +324,11 @@ export function register(books: Books, type: string, from: string, to: string, s
   };
 }
 
-export interface SalesFilter { salesman?: string; beat?: string; partyId?: number; itemId?: number; stockGroupId?: number }
+export interface SalesFilter {
+  salesman?: string; beat?: string; partyId?: number; itemId?: number; stockGroupId?: number;
+  /** Only the sales: no money collected or still due (which reads every pending bill), and each row's last bill date. */
+  lite?: boolean;
+}
 
 /** Sales net of credit notes, grouped by salesman, area (beat), party, item, brand (stock group) or month, and narrowed by
  *  any of the same (e.g. one salesman's sales, item by item). Like Marg's salesman-wise analysis.
@@ -352,20 +356,20 @@ export function salesBy(books: Books, by: string, from: string, to: string, f: S
       SELECT ${c} AS name, SUM(CASE WHEN v.type='sales' THEN iv.qty + iv.free_qty ELSE -(iv.qty + iv.free_qty) END) AS qty,
         SUM(CASE WHEN v.type='sales' THEN iv.taxable ELSE -iv.taxable END) AS value,
         SUM(CASE WHEN v.type='sales' THEN iv.taxable + iv.cgst + iv.sgst + iv.igst ELSE -(iv.taxable + iv.cgst + iv.sgst + iv.igst) END) AS total,
-        COUNT(DISTINCT CASE WHEN v.type='sales' THEN v.id END) AS bills
+        COUNT(DISTINCT CASE WHEN v.type='sales' THEN v.id END) AS bills${f.lite ? `, MAX(CASE WHEN v.type='sales' THEN v.date END) AS last_date, MIN(CASE WHEN v.type='sales' THEN v.date END) AS first_date` : ''}
       FROM inventory iv JOIN vouchers v ON v.id=iv.voucher_id JOIN items i ON i.id=iv.item_id LEFT JOIN stock_groups sg ON sg.id=i.stock_group_id
       LEFT JOIN ledgers p ON p.id=v.party_id
       WHERE ${where.join(' AND ')} GROUP BY 1 ORDER BY ${by === 'month' ? 'name' : 'value DESC'}`).all(args)
     : books.db.prepare(`
       SELECT ${c} AS name, SUM(CASE WHEN v.type='sales' THEN v.taxable ELSE -v.taxable END) AS value,
-        SUM(CASE WHEN v.type='sales' THEN v.total ELSE -v.total END) AS total, SUM(v.type='sales') AS bills
+        SUM(CASE WHEN v.type='sales' THEN v.total ELSE -v.total END) AS total, SUM(v.type='sales') AS bills${f.lite ? `, MAX(CASE WHEN v.type='sales' THEN v.date END) AS last_date, MIN(CASE WHEN v.type='sales' THEN v.date END) AS first_date` : ''}
       FROM vouchers v LEFT JOIN ledgers p ON p.id=v.party_id
       WHERE ${where.join(' AND ')} GROUP BY 1 ORDER BY ${by === 'month' ? 'name' : 'value DESC'}`).all(args)) as { name: string; value: number; total: number; bills: number; qty?: number }[];
 
   // Money collected (receipts from parties) and still due, by the same grouping, for party-level views.
   let collected: Map<string, number> | null = null;
   let due: Map<string, number> | null = null;
-  if (!itemLevel && by !== 'month') {
+  if (!itemLevel && by !== 'month' && !f.lite) {
     collected = new Map();
     const rw = [LIVE, `v.type='receipt'`, 'v.date BETWEEN @from AND @to', 'e.amount<0', `g.name IN ('Sundry Debtors','Sundry Creditors')`];
     if (f.salesman) rw.push(`${SALESMAN}=@salesman COLLATE NOCASE`);
@@ -522,7 +526,7 @@ export function tdsRegister(books: Books, from: string, to: string) {
 }
 
 /** Every group under (and including) the named builtin groups. */
-function groupsUnder(books: Books, names: string[]): Set<number> {
+export function groupsUnder(books: Books, names: string[]): Set<number> {
   const all = books.db.prepare(`SELECT id, name, parent_id FROM groups`).all() as { id: number; name: string; parent_id: number | null }[];
   const out = new Set(all.filter((g) => names.includes(g.name)).map((g) => g.id));
   for (let grew = true; grew;) {

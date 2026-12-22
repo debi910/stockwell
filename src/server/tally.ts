@@ -1,3 +1,4 @@
+import { parseAddresses } from './mail/mime';
 import { todayISO } from '../core/dates';
 import { BooksError } from './books';
 import { XMLParser } from 'fast-xml-parser';
@@ -199,7 +200,7 @@ export interface TallyMasters {
   booksFrom?: string | null;
   groups: TallyGroup[];
   voucherTypes?: { name: string; parent: string }[];
-  ledgers: { name: string; parent: string; gstHead?: string; opening: number; gstin: string; state: string; address: string; pincode: string; phone: string; creditDays: number;
+  ledgers: { name: string; parent: string; gstHead?: string; opening: number; gstin: string; state: string; address: string; pincode: string; phone: string; email?: string; creditDays: number;
     bills: { ref: string; date: string | null; amount: number; creditDays: number }[] }[];
   units: string[];
   unitDefs?: TallyUnit[];
@@ -303,6 +304,7 @@ export function parseTallyMasters(xml: string, today = todayISO()): TallyMasters
         address: addr.join('\n'),
         pincode: text(mail.PINCODE) || text(l.PINCODE),
         phone: text(l.LEDGERMOBILE) || text(l.LEDGERPHONE),
+        email: text(l.EMAIL),
         creditDays: firstNumber(l.BILLCREDITPERIOD),
         // Each pending bill of the party, so outstandings and overdue days carry over bill by bill.
         bills: list(l['BILLALLOCATIONS.LIST']).map((b) => ({
@@ -407,6 +409,8 @@ export function importTallyMasters(books: Books, m: TallyMasters) {
         name, group_id: group.id, opening: l.opening,
         gstin: isValidGstin(l.gstin) ? l.gstin : '', state_code: isValidGstin(l.gstin) ? '' : stateCode(l.state), address: l.address,
         pincode: l.pincode, phone: l.phone, credit_days: l.creditDays,
+        // Tally does not check its email field: only good addresses come across, so one typo does not stop the import.
+        email: parseAddresses(l.email ?? '', 3).list.join(', '),
       }));
       result.ledgers++;
     }

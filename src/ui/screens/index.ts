@@ -8,6 +8,7 @@ import { GoTo, VoucherTypesMenu } from './GoTo';
 import { createElement } from 'react';
 import { Dashboard } from './Dashboard';
 import { BackupSetup } from './BackupSetup';
+import { EmailAlerts } from './EmailAlerts';
 
 /** Stock Journal and Physical Stock have their own layout; every other type uses the invoice or accounting layout. */
 const VoucherScreen = (p: any) => createElement(STOCK_TYPES.includes(p.type) ? StockVoucherForm : VoucherForm, p);
@@ -47,6 +48,7 @@ export const SCREENS: Record<string, ComponentType<any>> = {
   'stock-summary': StockSummary,
   outstanding: Outstanding,
   alerts: Alerts,
+  'email-alerts': EmailAlerts,
   audit: AuditLog,
   gst: GstScreen,
   company: CompanySettings,
@@ -72,7 +74,7 @@ const TITLES: Record<string, string> = {
   'ledger-form': 'Ledger', 'item-form': 'Stock Item', 'group-form': 'Group', 'stock-group-form': 'Stock Group', 'unit-form': 'Unit', 'salesman-form': 'Salesman', salesmen: 'Salesmen',
   'master-list': 'List of Masters', 'simple-masters': 'List of Masters', 'day-book': 'Day Book', 'trial-balance': 'Trial Balance', 'group-summary': 'Group Summary',
   'profit-loss': 'Profit & Loss A/c', 'balance-sheet': 'Balance Sheet', 'ledger-report': 'Ledger Vouchers', 'stock-summary': 'Stock Summary',
-  outstanding: 'Outstandings', alerts: 'Alerts & Reminders', audit: 'Edit Log', gst: 'GST Returns', company: 'Company',
+  outstanding: 'Outstandings', alerts: 'Alerts & Reminders', 'email-alerts': 'Email alerts', audit: 'Edit Log', gst: 'GST Returns', company: 'Company',
   users: 'Users and Passwords', 'import-tally': 'Import from Tally', backup: 'Backup', companies: 'Select Company', 'export-companies': 'Export to Tally XML',
   'voucher-types': 'Change Voucher Type', goto: 'Go To',
   register: 'Register', 'sales-analysis': 'Sales Analysis', 'godown-stock': 'Godown Summary', godowns: 'Godowns', 'scheme-claims': 'Scheme Claims',
