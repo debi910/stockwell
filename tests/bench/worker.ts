@@ -97,6 +97,33 @@ export class CompanyBooks {
         case '/gstr1-month': gstr1(b, AS_OF.slice(0, 7)); break;
         case '/gstr3b-month': gstr3b(b, AS_OF.slice(0, 7)); break;
         case '/gstr1-quarter': gstr1(b, '2026-07', { toPeriod: '2026-09' }); break;
+        // Ask Stockwell: the reports each kind of question reads, as its answer reads them through the routes.
+        case '/ask-balance': R.yearBalances(b, AS_OF); b.pendingBills({ ledgerId: party() }); break;
+        case '/ask-compare': for (const [f, t] of [[dateOf(DAYS - 30), AS_OF], [dateOf(DAYS - 60), dateOf(DAYS - 31)]]) R.salesBy(b, 'party', f, t, { lite: true }); break;
+        case '/ask-lapsed': R.salesBy(b, 'party', dateOf(DAYS - 30), AS_OF, { lite: true }); R.salesBy(b, 'party', dateOf(DAYS - 120), dateOf(DAYS - 31), { lite: true }); break;
+        case '/ask-slow': R.stockSummary(b, AS_OF, dateOf(DAYS - 60)); break;
+        case '/ask-margin': R.salesBy(b, 'item', dateOf(DAYS - 30), AS_OF, { lite: true }); R.stockSummary(b, AS_OF); break;
+        case '/ask-margin-year': R.salesBy(b, 'item', '2026-04-01', AS_OF, { lite: true }); R.stockSummary(b, AS_OF); break;
+        case '/ask-compare-year': for (const [f, t] of [['2026-04-01', AS_OF], ['2025-04-01', '2025-11-26']]) R.salesBy(b, 'party', f, t, { lite: true }); break;
+        case '/ask-party': {
+          const id = party();
+          R.yearBalances(b, AS_OF); b.pendingBills({ ledgerId: id }); R.ledgerStatement(b, id, dateOf(DAYS - 180), AS_OF);
+          R.salesBy(b, 'month', dateOf(DAYS - 150), AS_OF, { partyId: id, lite: true }); R.salesBy(b, 'item', dateOf(DAYS - 90), AS_OF, { partyId: id, lite: true });
+          break;
+        }
+        case '/ask-item': {
+          R.stockSummary(b, AS_OF); b.stockOf(7, AS_OF); b.batches(7, AS_OF); // the item list, the Alt+S query
+          R.salesBy(b, 'month', dateOf(DAYS - 150), AS_OF, { itemId: 7, lite: true }); R.salesBy(b, 'party', dateOf(DAYS - 90), AS_OF, { itemId: 7, lite: true });
+          R.stockSummary(b, AS_OF);
+          break;
+        }
+        case '/ask-brief': {
+          const m = AS_OF.slice(0, 8) + '01';
+          R.salesBy(b, 'month', m, AS_OF, { lite: true }); R.salesBy(b, 'month', dateOf(DAYS - 52), dateOf(DAYS - 31), { lite: true });
+          R.dayBook(b, AS_OF, AS_OF); R.yearBalances(b, AS_OF); R.stockSummary(b, AS_OF); b.pendingBills({ asOf: AS_OF }); R.profitAndLoss(b, m, AS_OF);
+          R.salesBy(b, 'party', dateOf(DAYS - 30), AS_OF, { lite: true }); R.salesBy(b, 'party', dateOf(DAYS - 120), dateOf(DAYS - 31), { lite: true });
+          break;
+        }
         case '/snapshot': out = (await packSnapshot(takeSnapshot(db, { app: 'bench', company: { id: '100001', name: 'Bench' } }), 'k'.repeat(40))).length; break;
         case '/fingerprint': out = fingerprint(db); break;
         case '/restore': {

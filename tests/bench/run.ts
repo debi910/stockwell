@@ -6,7 +6,7 @@ import path from 'node:path';
 
 const OPS = ['/sale', '/login', '/trial-balance', '/balance-sheet', '/profit-loss', '/stock-summary', '/day-book', '/ledger',
   '/pending-bills', '/alerts', '/dashboard', '/sales-register', '/sales-by-party', '/gstr1-month', '/gstr3b-month', '/gstr1-quarter',
-  '/fingerprint', '/snapshot'];
+  '/fingerprint', '/snapshot', '/ask-balance', '/ask-compare', '/ask-lapsed', '/ask-slow', '/ask-margin', '/ask-margin-year', '/ask-compare-year', '/ask-party', '/ask-item', '/ask-brief'];
 
 async function main() {
   const out = await build({
