@@ -325,6 +325,8 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
       if (!side.has(ledgerId)) side.set(ledgerId, books.groupPath(books.ledger(ledgerId).group_id).includes('Sundry Creditors') ? 'payable' : 'receivable');
       return side.get(ledgerId)!;
     };
+    // kind=all: both sides in one read of the pending bills, each bill marked with its side.
+    if (kind === 'all') return bills.filter((b) => !sm || (b.salesman || '').toLowerCase() === sm).map((b) => ({ ...b, side: sideOf(b.ledger_id) }));
     return bills.filter((b) => sideOf(b.ledger_id) === kind && (!sm || (b.salesman || '').toLowerCase() === sm));
   });
   r.get('/api/reports/pending-bills/:ledgerId', async (req) => books.pendingBills({ ledgerId: Number((req.params as Q).ledgerId), asOf: (req.query as Q).asOf || undefined }));
@@ -337,6 +339,7 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
   r.get('/api/reports/register', async (req) => { const q = req.query as Q; const r = range(q); return R.register(books, q.type || 'sales', r.from, r.to, text(q.salesman)); });
   r.get('/api/reports/sales-by', async (req) => { const q = req.query as Q; const r = range(q); return R.salesBy(books, q.by || 'party', r.from, r.to, {
       salesman: text(q.salesman), beat: text(q.beat), partyId: num(q.partyId), itemId: num(q.itemId), stockGroupId: num(q.stockGroupId),
+      ...(q.lite === '1' ? { lite: true } : {}),
     });
   });
   r.get('/api/reports/godown-stock', async (req) => R.godownStock(books, asOf(req.query as Q)));
