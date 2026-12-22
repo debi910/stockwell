@@ -46,6 +46,7 @@ describe('Ask Stockwell setup guides', () => {
       ['turn on two-step login', 'two_step'],
       ['enter opening stock', 'masters'],
       ['create a second company', 'new_company'],
+      ['how do I set up email reminders with gmail', 'email'],
     ];
     for (const [q, id] of cases) expect(findGuide(q)?.id, q).toBe(id);
     expect(findGuide('how much does ramesh owe')).toBeNull();

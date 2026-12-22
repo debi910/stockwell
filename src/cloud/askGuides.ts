@@ -160,6 +160,22 @@ export const GUIDES: Guide[] = [
     screen: 'alerts',
   },
   {
+    // Ships with the email alerts update (Alerts & Reminders > Set up email alerts).
+    id: 'email',
+    title: 'Set up email payment reminders',
+    words: ['email', 'e-mail', 'mail', 'gmail', 'app password', 'email reminder', 'email alerts', 'daily summary'],
+    steps: [
+      'Log in as the Owner or a Manager and open Alerts & Reminders (press L on the Gateway), then "Set up email alerts".',
+      'Step 1: open Google\'s 2-Step Verification page from the button, signed in to the firm\'s Gmail, and switch it on if it is off.',
+      'Step 2: open the App passwords page from the button, make one named "Stockwell", and copy the 16 letters Google shows.',
+      'Step 3: paste the 16 letters in Stockwell and save. Stockwell sends a test email first, so you know it works.',
+      'Put each shop\'s email address on its ledger (Gateway > Alter > Ledger). Shops without one are simply skipped.',
+    ],
+    tip: 'Free: up to 400 emails a day from the firm\'s own Gmail. Each shop gets its own reminder at most once a week, and the firm gets one summary a day. Change who and when in Alerts > Email settings.',
+    screen: 'alerts',
+    owner: true,
+  },
+  {
     id: 'gst',
     title: 'File GSTR-1 and GSTR-3B',
     words: ['gst return', 'gstr1', 'gstr-1', 'gstr 1', 'gstr3b', 'gstr-3b', 'file gst', 'gst filing', 'json', 'gst portal', 'e-way', 'eway', 'return file'],
