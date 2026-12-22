@@ -18,7 +18,11 @@ export interface Guide {
   owner?: boolean;
 }
 
-export const GUIDES: Guide[] = [
+/** The email alerts update (Alerts & Reminders > Set up email alerts) ships separately: its guide shows once it has.
+ *  Set this to true in the same change that brings email alerts. */
+export const EMAIL_ALERTS = false;
+
+const ALL_GUIDES: Guide[] = [
   {
     id: 'login',
     title: 'Open Stockwell and log in',
@@ -226,6 +230,8 @@ export const GUIDES: Guide[] = [
     tip: 'Every figure comes from your books and your login\'s rules; Ask Stockwell only reads and never changes anything.',
   },
 ];
+
+export const GUIDES: Guide[] = ALL_GUIDES.filter((g) => g.id !== 'email' || EMAIL_ALERTS);
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9+ ]+/g, ' ').replace(/\s+/g, ' ').trim();
 

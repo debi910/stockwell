@@ -2,7 +2,7 @@
 // the AI, each points to a screen that exists, and a Billing operator is told who does the Owner's steps.
 import { describe, expect, it } from 'vitest';
 import { answer, offline, screenFor, type AskDeps } from '../../src/cloud/ask';
-import { findGuide, GUIDES, GUIDE_MENU } from '../../src/cloud/askGuides';
+import { EMAIL_ALERTS, findGuide, GUIDES, GUIDE_MENU } from '../../src/cloud/askGuides';
 
 const deps = (said: string, role: AskDeps['role'] = 'owner'): AskDeps => ({
   role, today: '2026-12-22', company: 'Samal Distributors',
@@ -46,8 +46,9 @@ describe('Ask Stockwell setup guides', () => {
       ['turn on two-step login', 'two_step'],
       ['enter opening stock', 'masters'],
       ['create a second company', 'new_company'],
-      ['how do I set up email reminders with gmail', 'email'],
     ];
+    if (EMAIL_ALERTS) cases.push(['how do I set up email reminders with gmail', 'email']);
+    else expect(GUIDES.some((g) => g.id === 'email')).toBe(false);
     for (const [q, id] of cases) expect(findGuide(q)?.id, q).toBe(id);
     expect(findGuide('how much does ramesh owe')).toBeNull();
     expect(offline('I forgot my password', 'operator').text).toMatch(/^Open Stockwell and log in:/);
