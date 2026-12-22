@@ -522,7 +522,7 @@ export function tdsRegister(books: Books, from: string, to: string) {
 }
 
 /** Every group under (and including) the named builtin groups. */
-function groupsUnder(books: Books, names: string[]): Set<number> {
+export function groupsUnder(books: Books, names: string[]): Set<number> {
   const all = books.db.prepare(`SELECT id, name, parent_id FROM groups`).all() as { id: number; name: string; parent_id: number | null }[];
   const out = new Set(all.filter((g) => names.includes(g.name)).map((g) => g.id));
   for (let grew = true; grew;) {

@@ -17,6 +17,11 @@ import type { SqlDb } from '../server/sql/types';
 import { backupPlaces, sendEverywhere, type PlaceResult } from './backup';
 import { driveAvailable, driveRevoke, driveSignInUrl } from './drive';
 import { MAIN_CUSTOMER, type Licence } from './directory';
+import { cloudConnect, mailServer } from './mail';
+import { checkAccount, DAILY_CAP, emailLog, MailSetupError, runDailyEmails, sendPartyReminder, sentToday, testLog, type MailDeps, type RunResult } from '../server/mail/run';
+import { emailSettings, partyStatement, reminderCandidates } from '../server/mail/alerts';
+import { explainSmtp } from '../server/mail/smtp';
+import { isEmail } from '../server/mail/mime';
 import { answer, AskLimitError, DEFAULT_MODELS, offline, runModels, type AskMessage, type Role as AskRole } from './ask';
 
 export const CLOUD_VERSION = '0.5.0';
@@ -321,8 +326,20 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     await this.ctx.storage.deleteAll();
   }
 
-  /** The alarm puts the next parts of a moving company in, within the day's allowance, and books the next run. */
+  /** The object's one alarm serves both jobs: moving books up in parts, and the morning emails' next batch. */
   async alarm(): Promise<void> {
+    await this.moveStep();
+    await this.emailStep();
+  }
+
+  /** Books the alarm for `at`, unless it is already booked sooner (two jobs share it). */
+  private async bookAlarm(at: number): Promise<void> {
+    const cur = await this.ctx.storage.getAlarm();
+    if (cur === null || cur <= Date.now() || at < cur) await this.ctx.storage.setAlarm(at);
+  }
+
+  /** Puts the next parts of a moving company in, within the day's allowance, and books the next run. */
+  private async moveStep(): Promise<void> {
     const job = this.moveJob();
     if (!job || job.state === 'failed') return;
     const db = new DurableSqlDb(this.ctx.storage as unknown as DurableStorageLike); // its own count of rows written
@@ -374,7 +391,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       const tomorrow = Date.parse(`${today}T00:00:00Z`) + 86_400_000 + 10 * 60_000;
       const resume = this.env.MOVE_RESUME_MS ? Date.now() + Number(this.env.MOVE_RESUME_MS) : tomorrow;
       if (job.day_written >= perDay) { job.resume_at = resume; save(); }
-      await this.ctx.storage.setAlarm(job.day_written < perDay ? Date.now() + 100 : resume);
+      await this.bookAlarm(job.day_written < perDay ? Date.now() + 100 : resume);
     } catch (e) {
       job.state = 'failed';
       job.error = (e as Error).message;
@@ -534,6 +551,43 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
   async nightly(id: string): Promise<BackupRun> {
     const sunday = new Date(Date.now() + 5.5 * 3600_000).getUTCDay() === 0;
     return this.backup(id, 'nightly', sunday);
+  }
+
+  // ---------- payment emails (src/server/mail) ----------
+  private async mailDeps(id: string): Promise<MailDeps> {
+    const dir = directoryOf(this.env);
+    this.customer ??= await dir.customerOf(id);
+    // The Gmail is the firm's: a company the service keeps for any other customer never sends from it.
+    const account = this.customer === MAIN_CUSTOMER ? await dir.mailAccount() : null;
+    return {
+      connect: cloudConnect, server: mailServer(this.env), account: account ? { user: account.user, pass: account.pass } : null,
+      ...(this.env.EMAIL_BATCH ? { batch: Number(this.env.EMAIL_BATCH) } : {}),
+    };
+  }
+
+  /** The morning run (about 7:35 am in India, from the Worker's hourly timer): reminders in batches, then the firm's summary. */
+  async dailyEmails(id: string): Promise<RunResult | null> {
+    if (!this.exists() || this.moveJob()) return null;
+    const { books } = this.open(id);
+    const deps = await this.mailDeps(id);
+    if (!deps.account) return null;
+    const r = await runDailyEmails(books, deps);
+    books.db.prepare(`INSERT INTO meta (key, value) VALUES ('email_more', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(r.more ? id : '');
+    if (r.more) await this.bookAlarm(Date.now() + (Number(this.env.EMAIL_NEXT_MS) || 60_000));
+    return r;
+  }
+
+  /** The next batch of the morning's reminders, if some are waiting. */
+  private async emailStep(): Promise<void> {
+    if (!this.exists()) return;
+    const id = (this.ctx.storage.sql.exec(`SELECT value FROM meta WHERE key='email_more'`).toArray()[0] as { value: string } | undefined)?.value;
+    if (!id) return;
+    try {
+      await this.dailyEmails(id);
+    } catch (e) {
+      console.error(`[email ${id}]`, (e as Error)?.stack ?? e);
+      this.ctx.storage.sql.exec(`UPDATE meta SET value='' WHERE key='email_more'`);
+    }
   }
 
   private build(): Hono {
@@ -718,6 +772,94 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       req.site.books.audit('backup', null, hand ? 'setup-handed-to-managers' : 'setup-taken-back', { by: req.user?.name ?? '' });
       return { ok: true, handed: hand };
     });
+    // ----- Payment emails, from the firm's own Gmail (an app password; free, about 500 a day) -----
+    const mailAdmin = (req: { user?: { role: string } | null }) => {
+      if (req.user?.role === 'operator') { const e = new BooksError('Only an Owner or Manager can change the email settings.'); e.status = 403; throw e; }
+    };
+    const mailError = (e: unknown) => { if (e instanceof MailSetupError) throw new BooksError(e.message); throw e; };
+    // Anyone may ask whether email works (the Email reminder button shows only then); never the app password.
+    r.get('/api/email/status', async (req) => {
+      const own = await firms(req.site.id);
+      const acc = own ? await directoryOf(env).mailAccount() : null;
+      const c = req.site.books.company();
+      return {
+        available: own, connected: !!acc, address: acc?.user ?? '', at: acc?.at ?? '', by: acc?.by ?? '',
+        error: c.email_error, sent_today: sentToday(req.site.books), daily_cap: DAILY_CAP,
+        settings: emailSettings(c),
+      };
+    });
+    // Saving the account: Stockwell logs in to Gmail first and sends a test email, so a wrong password is caught now.
+    r.post('/api/email/account', async (req) => {
+      mailAdmin(req);
+      await firmOnly(req.site.id);
+      const b = (req.body ?? {}) as { address?: unknown; password?: unknown };
+      const user = String(b.address ?? '').trim().toLowerCase();
+      // Google shows the app password in four groups of four: spaces are not part of it.
+      const pass = String(b.password ?? '').replace(/\s+/g, '');
+      if (!isEmail(user)) throw new BooksError('Type the firm\'s full Gmail address, like knopff.accounts@gmail.com.');
+      if (!/^[a-z]{16}$/i.test(pass)) throw new BooksError('The app password is the 16 letters Google shows (like abcd efgh ijkl mnop). Copy all of them.');
+      const books = req.site.books;
+      const to = emailSettings(books.company()).summaryTo;
+      const sendTo = to.length ? to : [user];
+      const base = await this.mailDeps(req.site.id);
+      try {
+        await checkAccount({ ...base, account: { user, pass } }, { sendTo, firm: books.company().name });
+      } catch (e) {
+        const why = explainSmtp(e);
+        testLog(books, sendTo, false, why);
+        throw new BooksError(why);
+      }
+      await directoryOf(env).setMailAccount({ user, pass, at: new Date().toISOString(), by: req.user?.name ?? '' });
+      testLog(books, sendTo, true);
+      books.audit('email', null, 'connect', { address: user, by: req.user?.name ?? '' });
+      return { ok: true, address: user, test_to: sendTo };
+    });
+    r.post('/api/email/disconnect', async (req) => {
+      mailAdmin(req);
+      await firmOnly(req.site.id);
+      const dir = directoryOf(env);
+      const acc = await dir.mailAccount();
+      if (acc) { await dir.setMailAccount(null); req.site.books.audit('email', null, 'disconnect', { address: acc.user, by: req.user?.name ?? '' }); }
+      return { ok: true };
+    });
+    r.post('/api/email/test', async (req) => {
+      mailAdmin(req);
+      const deps = await this.mailDeps(req.site.id);
+      if (!deps.account) throw new BooksError('Connect the firm\'s Gmail first.');
+      const books = req.site.books;
+      const to = emailSettings(books.company()).summaryTo;
+      const sendTo = to.length ? to : [deps.account.user];
+      try { await checkAccount({ ...deps, account: deps.account }, { sendTo, firm: books.company().name }); } catch (e) { const why = explainSmtp(e); testLog(books, sendTo, false, why, true); throw new BooksError(why); }
+      testLog(books, sendTo, true);
+      return { ok: true, to: sendTo };
+    });
+    // Today's reminders and summary now, instead of waiting for the morning run (what is already sent today is not sent again).
+    r.post('/api/email/run', async (req) => {
+      mailAdmin(req);
+      const deps = await this.mailDeps(req.site.id);
+      if (!deps.account) throw new BooksError('Connect the firm\'s Gmail first.');
+      const books = req.site.books;
+      const r2 = await runDailyEmails(books, deps, { force: !!(req.body as { summary?: unknown } | null)?.summary });
+      books.db.prepare(`INSERT INTO meta (key, value) VALUES ('email_more', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(r2.more ? req.site.id : '');
+      if (r2.more) await this.bookAlarm(Date.now() + (Number(env.EMAIL_NEXT_MS) || 60_000));
+      return r2;
+    });
+    r.post('/api/email/remind/:ledgerId', async (req) => {
+      const deps = await this.mailDeps(req.site.id);
+      try { return await sendPartyReminder(req.site.books, deps, Number((req.params as { ledgerId: string }).ledgerId)); } catch (e) { return mailError(e); }
+    });
+    // Who would get a reminder now, and the email one party would get: for the settings screen.
+    r.get('/api/email/preview', async (req) => {
+      mailAdmin(req);
+      const books = req.site.books;
+      const s = { ...emailSettings(books.company()), reminders: true };
+      const c = reminderCandidates(books, s);
+      const id = Number((req.query as { ledgerId?: string }).ledgerId) || c.send[0]?.ledger_id;
+      const st = id ? partyStatement(books, id) : null;
+      return { send: c.send, no_email: c.noEmail, recent: c.recent, sample: st ? { party: st.party, to: st.to, subject: st.subject, html: st.html } : null };
+    });
+    r.get('/api/email/log', async (req) => { mailAdmin(req); return emailLog(req.site.books, Number((req.query as { limit?: string }).limit) || 100); });
+
     // Ask Stockwell: questions about the books in plain words, answered from the books by the person's own rules.
     r.post('/api/ask', async (req) => {
       const b = (req.body ?? {}) as { question?: unknown; earlier?: unknown };

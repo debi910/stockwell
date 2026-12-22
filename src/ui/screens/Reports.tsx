@@ -531,6 +531,16 @@ export function Alerts({ active }: { active: boolean }) {
   const [a, setA] = useState<any>(null);
   useTitle('Alerts & Reminders');
   useEffect(() => { if (active) api.get(`/api/reports/alerts?asOf=${nav.workDate}`).then(setA); }, [active, useBooksVersion(), nav.workDate]);
+  // Stockwell Cloud with the firm's Gmail connected: an Email reminder button beside WhatsApp.
+  const [mail, setMail] = useState<{ available: boolean; connected: boolean; error: string; settings: { reminders: boolean } } | null>(null);
+  const cloud = nav.meta?.host === 'cloud';
+  useEffect(() => { if (active && cloud) api.get('/api/email/status').then(setMail).catch(() => setMail(null)); }, [active, cloud]);
+  const [mailing, setMailing] = useState<number | null>(null);
+  const emailRemind = async (ledgerId: number) => {
+    setMailing(ledgerId);
+    try { const r = await api.post(`/api/email/remind/${ledgerId}`, {}); nav.toast(`Reminder emailed to ${r.to.join(', ')} (₹${formatINR(r.total)})`); }
+    catch (e: any) { nav.toast(e.message, true); } finally { setMailing(null); }
+  };
   if (!a) return null;
   const remind = async (ledgerId: number) => {
     const win = blankWindow();
@@ -550,6 +560,15 @@ export function Alerts({ active }: { active: boolean }) {
         <div className={`card ${a.expiringBatches.length ? 'warn' : ''}`}><div className="subtle">Batches near expiry</div><div className="v">{a.expiringBatches.length}</div></div>
       </div>
 
+      {cloud && mail?.available && (
+        <div className="panel" aria-label="Email alerts" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+          {mail.connected
+            ? <><span className={`tag ${mail.error ? 'bad' : 'good'}`}>{mail.error ? 'Email problem' : 'Email on'}</span><span className="subtle">{mail.error || (mail.settings.reminders ? 'Overdue retailers get an email reminder each morning, and you get a summary.' : 'You get a morning summary. Reminders to retailers are off.')}</span></>
+            : <span className="subtle">Email each retailer their dues, and get one morning summary, free from the firm's Gmail.</span>}
+          {isOwner(nav) && <button className="btn small" onClick={() => nav.push({ name: 'email-alerts' })}>{mail.connected ? 'Email settings' : 'Set up email alerts'}</button>}
+        </div>
+      )}
+
       <h3>Overdue bills</h3>
       <table className="r">
         <thead><tr><th>Party</th><th>Bill</th><th>Bill date</th><th className="num">Pending</th><th className="num">Overdue</th><th /></tr></thead>
@@ -558,7 +577,10 @@ export function Alerts({ active }: { active: boolean }) {
             <tr key={`${b.ledger_id}-${b.ref}`}>
               <td>{b.ledger_name}</td><td>{b.ref}</td><td>{shortDate(b.bill_date)}</td><td className="num">{formatINR(b.pending)}</td>
               <td className="num"><span className={`tag ${b.overdue_days > 30 ? 'bad' : 'warn'}`}>{b.overdue_days} days</span></td>
-              <td><button className="btn small wa" onClick={() => remind(b.ledger_id)}>WhatsApp reminder</button></td>
+              <td style={{ whiteSpace: 'nowrap' }}>
+                <button className="btn small wa" onClick={() => remind(b.ledger_id)}>WhatsApp reminder</button>
+                {mail?.connected && <> <button className="btn small" disabled={mailing === b.ledger_id} onClick={() => emailRemind(b.ledger_id)}>{mailing === b.ledger_id ? 'Sending…' : 'Email reminder'}</button></>}
+              </td>
             </tr>
           ))}
         </tbody>
