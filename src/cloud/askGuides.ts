@@ -20,7 +20,7 @@ export interface Guide {
 
 /** The email alerts update (Alerts & Reminders > Set up email alerts) ships separately: its guide shows once it has.
  *  Set this to true in the same change that brings email alerts. */
-export const EMAIL_ALERTS = false;
+export const EMAIL_ALERTS = true;
 
 const ALL_GUIDES: Guide[] = [
   {
