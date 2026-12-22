@@ -194,10 +194,18 @@ describe('Ask Stockwell parts', () => {
     const call = async (model: string) => { tried.push(model); if (model === 'big') throw new Error('5018: only on the Workers Paid plan'); return { response: 'ok' }; };
     expect(await runModels({ models: ['big', 'small'], messages: [], call, worked: (x) => { kept = x; } })).toBe('ok');
     expect(tried).toEqual(['big', 'small']);
-    expect(kept).toBe('small');
+    expect(kept).toBe('big,small::small');
+    tried.length = 0;
+    await runModels({ models: ['big', 'small'], first: kept, messages: [], call, worked: () => {} });
+    expect(tried).toEqual(['small']);
+    // A new model list (a better model added) tries the list's own order again, not the one remembered from before.
+    tried.length = 0;
+    await runModels({ models: ['big', 'tiny', 'small'], first: kept, messages: [], call, worked: () => {} });
+    expect(tried).toEqual(['big', 'tiny']);
+    // What was remembered by an older Stockwell (a bare model name) does not count either.
     tried.length = 0;
     await runModels({ models: ['big', 'small'], first: 'small', messages: [], call, worked: () => {} });
-    expect(tried).toEqual(['small']);
+    expect(tried).toEqual(['big', 'small']);
     await expect(runModels({ models: ['a', 'b'], messages: [], call: async () => { throw new Error('4006: you have used up your daily free allocation of 10,000 neurons'); }, worked: () => {} })).rejects.toBeInstanceOf(AskLimitError);
   });
 

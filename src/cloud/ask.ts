@@ -6,14 +6,17 @@
 // Nothing is kept on the server except a count of today's questions (the chat itself stays in the browser).
 import { formatINR } from '../core/money';
 import { addDays, daysBetween, financialYear, monthRange, shortDate } from '../core/dates';
+import { findGuide, GUIDE_MENU, guideById, type Guide } from './askGuides';
+import { brief, capped, compare, itemProfile, lapsed, margin, partyProfile, slowStock } from './askInsight';
 
 export type Role = 'owner' | 'manager' | 'operator';
 export interface AskMessage { role: 'system' | 'user' | 'assistant'; content: string }
 export interface AskDeps {
   /** A read of the books, as the person asking (their login's rules apply). */
   get(path: string): Promise<{ status: number; body: any }>;
-  /** Asks the AI; returns its text. Throws AskLimitError when the day's free allowance is used up. */
-  model(messages: AskMessage[]): Promise<string>;
+  /** Asks the AI; returns its text. Throws AskLimitError when the day's free allowance is used up.
+   *  "route" works out the question (a line of JSON); "explain" writes a few sentences about figures. */
+  model(messages: AskMessage[], purpose?: 'route' | 'explain'): Promise<string>;
   role: Role;
   today: string;
   company: string;
@@ -25,13 +28,17 @@ export interface AskReply {
   open?: AskOpen[];
   /** Questions to try next, shown as buttons. */
   chips?: string[];
+  /** "What this means": a few sentences by the AI about the figures above, each of its numbers checked against them. */
+  insight?: string;
+  /** Further answers under this one (a question that asked several things, or a second list). */
+  more?: AskReply[];
 }
 export class AskLimitError extends Error {}
 
-const rupees = (paise: number) => formatINR(Math.round(paise), { symbol: true }).replace(/\.00$/, '');
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const rupees = (paise: number) => formatINR(Math.round(paise), { symbol: true }).replace(/\.00$/, '');
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** To the rupee, for summaries (profit, expenses) where paise only get in the way. */
-const roughly = (paise: number) => rupees(Math.round(paise / 100) * 100);
+export const roughly = (paise: number) => rupees(Math.round(paise / 100) * 100);
 
 // ---------- screens the helper may open ----------
 const SCREENS: Record<string, AskOpen & { owner?: boolean }> = {
@@ -73,7 +80,7 @@ const SCREENS: Record<string, AskOpen & { owner?: boolean }> = {
   backup: { label: 'Backup', screen: 'backup', owner: true },
   gst_rate: { label: 'Change GST rate of many items', screen: 'gst-rate', owner: true },
 };
-const screenFor = (id: string | undefined, role: Role): AskOpen | null => {
+export const screenFor = (id: string | undefined, role: Role): AskOpen | null => {
   const s = id ? SCREENS[id] : undefined;
   if (!s || (s.owner && role === 'operator')) return null;
   return { label: s.label, screen: s.screen, ...(s.props ? { props: s.props } : {}) };
@@ -98,12 +105,12 @@ const HOW_TO = `
 `.trim();
 
 const SYSTEM = (today: string, company: string, role: Role) => `You are the router of "Ask Stockwell", a helper inside Stockwell, an accounting app like TallyPrime used by ${company}, a distributor in India. Today is ${today}. The person is ${role === 'operator' ? 'a Billing operator' : role === 'manager' ? 'a Manager' : 'the Owner'}.
-Read the question and reply with ONE line of JSON only, no other words. Pick one "do":
+Read the question (it may be in English, Hindi or Odia, in any script, with spelling mistakes) and reply with ONE line of JSON only, no other words. Pick one "do":
 {"do":"balance","party":"<name>"}  how much a party owes, or a ledger's balance (cash, bank)
 {"do":"bills","party":"<name>"}  a party's pending bills
 {"do":"outstanding","kind":"receivable"|"payable"}  who owes us (receivable) / whom we owe (payable), totals
 {"do":"overdue"}  overdue bills, late payers
-{"do":"sales","period":"<period>","by":"total"|"party"|"item"|"salesman"|"beat"|"month","party":"<name or empty>","item":"<name or empty>","salesman":"<name or empty>","area":"<name or empty>"}  sales figures, how much a party bought, top customers, top items, sales by salesman or area, sales of one salesman or one area
+{"do":"sales","period":"<period>","by":"total"|"party"|"item"|"brand"|"salesman"|"beat"|"month","party":"<name or empty>","item":"<name or empty>","salesman":"<name or empty>","area":"<name or empty>"}  sales figures, how much a party bought, top customers, top items, sales by salesman or area, sales of one salesman or one area
 {"do":"purchases","period":"<period>","by":"total"|"party"|"month","party":"<supplier or empty>"}  purchases, how much was bought from a supplier
 {"do":"collections","period":"<period>","by":"total"|"party"|"salesman"|"beat","party":"<name or empty>","salesman":"<name or empty>","area":"<name or empty>"}  money received from parties, collections of a salesman or area
 {"do":"profit","period":"<period>"}  profit, gross profit, how the business is doing
@@ -114,9 +121,18 @@ Read the question and reply with ONE line of JSON only, no other words. Pick one
 {"do":"stock","item":"<name or empty>"}  stock of an item, or all stock
 {"do":"low_stock"}  items to reorder
 {"do":"vouchers","period":"<period>","type":"sales"|"purchase"|"receipt"|"payment"|"any"}  bills or entries made, how many, list of bills
+{"do":"brief"}  how the business is doing overall, a summary of the day or month, what needs attention, what to focus on
+{"do":"compare","metric":"sales"|"purchases"|"collections"|"profit"|"expenses","period":"<period>","against":"previous"|"last_year"|"<period>","by":"party"|"item"|"brand"|"salesman"|"beat"}  compare with an earlier period, growth or fall, WHY sales or profit went up or down, which parties, items or expenses changed most
+{"do":"party","party":"<name>"}  everything about one party: how they are doing, their buying trend, payments, what they buy, whether to give more credit
+{"do":"item","item":"<name>"}  everything about one item: how it is selling, how many days the stock lasts, its margin, who buys it
+{"do":"lapsed","days":<number, default 30>}  customers who stopped buying, lost or inactive customers, who buys less than before
+{"do":"slow_stock","days":<number, default 60>}  stock that is not selling, dead or slow stock, money stuck in stock, total stock value
+{"do":"margin","period":"<period>","by":"item"|"brand"}  which items or brands (companies like Patanjali, Parag) earn the most over cost, low-margin items
 {"do":"open","screen":"<screen>"}  only to open or go to a screen
-{"do":"help","answer":"<2-4 short sentences>","screen":"<screen or empty>"}  how to do something in Stockwell, using ONLY the guide below
+{"do":"setup","guide":"<guide id>"}  how to set up or do one of these, step by step (pick the closest): ${GUIDE_MENU}
+{"do":"help","answer":"<2-4 short sentences>","screen":"<screen or empty>"}  how to do something else in Stockwell, using ONLY the guide below
 {"do":"unknown","answer":"<one short sentence>"}  anything else (not about these books or Stockwell)
+When one question asks for two or three different things, reply {"asks":[{...},{...}]} with one object for each.
 <period> is one of: today, yesterday, this_week, last_7_days, this_month, last_month, last_30_days, this_year, last_year, or a month like 2026-10, or dates like 2026-10-01..2026-10-15.
 <screen> is one of: ${Object.keys(SCREENS).join(', ')}.
 Guide to Stockwell:
@@ -134,6 +150,22 @@ Q: when did we last remind sharma stores -> {"do":"reminder","party":"sharma sto
 Q: profit this month -> {"do":"profit","period":"this_month"}
 Q: how much GST to pay this month -> {"do":"gst","period":"this_month"}
 Q: ghee stock -> {"do":"stock","item":"ghee"}
+Q: how is my business doing -> {"do":"brief"}
+Q: aaj ka hisab batao -> {"do":"brief"}
+Q: why are sales down this month -> {"do":"compare","metric":"sales","period":"this_month","against":"previous","by":"party"}
+Q: compare item sales with last year -> {"do":"compare","metric":"sales","period":"this_month","against":"last_year","by":"item"}
+Q: did profit go up in november compared to october -> {"do":"compare","metric":"profit","period":"2026-11","against":"2026-10"}
+Q: tell me about sharma stores -> {"do":"party","party":"sharma stores"}
+Q: should I give more credit to maa tarini -> {"do":"party","party":"maa tarini"}
+Q: how is cow ghee selling -> {"do":"item","item":"cow ghee"}
+Q: which shops stopped ordering -> {"do":"lapsed","days":30}
+Q: dead stock -> {"do":"slow_stock","days":60}
+Q: which brand gives best margin this year -> {"do":"margin","period":"this_year","by":"brand"}
+Q: ramesh ka kitna baki hai -> {"do":"balance","party":"ramesh"}
+Q: sales today and who owes the most -> {"asks":[{"do":"sales","period":"today","by":"total","party":"","item":""},{"do":"outstanding","kind":"receivable"}]}
+Q: how do i connect the office computer -> {"do":"setup","guide":"office_pc"}
+Q: password bhul gaya -> {"do":"setup","guide":"login"}
+Q: how to file gstr1 -> {"do":"setup","guide":"gst"}
 Q: how do I make a sales return -> {"do":"help","answer":"Open a Credit Note from F10 (Other Vouchers), pick the party and the items coming back, and save with Ctrl+A.","screen":"credit_note"}`;
 
 // ---------- periods ----------
@@ -165,7 +197,7 @@ export function periodOf(p: string | undefined, today: string): { from: string; 
 }
 
 // ---------- finding a party or item by a loosely typed name ----------
-const norm = (s: string) => s.toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+export const norm = (s: string) => s.toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 const STOP = new Set(['m', 's', 'ms', 'the', 'and', 'shop', 'store', 'stores', 'traders', 'trader', 'enterprises', 'agency', 'agencies']);
 export function matchNames<T extends { name: string }>(rows: T[], wanted: string): { best: T | null; close: T[] } {
   const w = norm(wanted);
@@ -194,7 +226,17 @@ export function matchNames<T extends { name: string }>(rows: T[], wanted: string
 // ---------- reading the AI's reply ----------
 export interface Intent {
   do: string; party?: string; item?: string; kind?: string; period?: string; by?: string; type?: string; screen?: string; answer?: string;
-  salesman?: string; area?: string;
+  salesman?: string; area?: string; metric?: string; against?: string; days?: number; guide?: string;
+  /** When one question asks several things. */
+  asks?: Intent[];
+}
+function toIntent(o: any): Intent {
+  const s = (v: unknown) => (typeof v === 'string' ? v.slice(0, 400) : undefined);
+  const n = Number(o.days);
+  return {
+    do: String(o.do).slice(0, 40), party: s(o.party), item: s(o.item), kind: s(o.kind), period: s(o.period), by: s(o.by), type: s(o.type), screen: s(o.screen),
+    answer: s(o.answer), salesman: s(o.salesman), area: s(o.area), metric: s(o.metric), against: s(o.against), guide: s(o.guide), ...(Number.isFinite(n) && n > 0 ? { days: n } : {}),
+  };
 }
 export function readIntent(text: string): Intent | null {
   const start = text.indexOf('{');
@@ -210,8 +252,11 @@ export function readIntent(text: string): Intent | null {
       try {
         const o = JSON.parse(text.slice(start, i + 1));
         if (o && typeof o === 'object' && typeof o.do === 'string') {
-          const s = (v: unknown) => (typeof v === 'string' ? v.slice(0, 400) : undefined);
-          return { do: o.do, party: s(o.party), item: s(o.item), kind: s(o.kind), period: s(o.period), by: s(o.by), type: s(o.type), screen: s(o.screen), answer: s(o.answer), salesman: s(o.salesman), area: s(o.area) };
+          return toIntent(o);
+        }
+        // Several questions at once: {"asks":[{...},{...}]}, the first stands for all of them here.
+        if (o && Array.isArray(o.asks) && o.asks.length && typeof o.asks[0]?.do === 'string') {
+          return { ...toIntent(o.asks[0]), asks: o.asks.filter((x: any) => x && typeof x.do === 'string').slice(0, 3).map(toIntent) };
         }
       } catch { /* not JSON */ }
       return null;
@@ -220,12 +265,12 @@ export function readIntent(text: string): Intent | null {
   return null;
 }
 
-const NOT_ALLOWED: AskReply = { text: 'Your login cannot see this. An Owner or Manager can.' };
-const failed = (status: number, body: any): AskReply =>
+export const NOT_ALLOWED: AskReply = { text: 'Your login cannot see this. An Owner or Manager can.' };
+export const failed = (status: number, body: any): AskReply =>
   status === 403 ? NOT_ALLOWED : { text: `Stockwell could not read that just now${body?.error ? `: ${body.error}` : ''}. Please try again.` };
 
 // ---------- the answers, read from the books ----------
-async function partyNamed(d: AskDeps, wanted: string | undefined, ask: (name: string) => string): Promise<{ party?: any; reply?: AskReply }> {
+export async function partyNamed(d: AskDeps, wanted: string | undefined, ask: (name: string) => string): Promise<{ party?: any; reply?: AskReply }> {
   if (!wanted?.trim()) return { reply: { text: 'Which party? Type its name, for example "How much does Ramesh Stores owe?"' } };
   const r = await d.get(`/api/ledgers?asOf=${d.today}`);
   if (r.status !== 200) return { reply: failed(r.status, r.body) };
@@ -317,9 +362,10 @@ async function outstanding(d: AskDeps, i: Intent, onlyLate = false): Promise<Ask
 }
 
 async function sales(d: AskDeps, i: Intent): Promise<AskReply> {
-  const p = periodOf(i.period, d.today);
-  const by = ['party', 'item', 'salesman', 'beat', 'month'].includes(i.by ?? '') ? i.by! : 'total';
-  const q = new URLSearchParams({ by: by === 'total' ? 'month' : by, from: p.from, asOf: p.to });
+  const by = ['party', 'item', 'brand', 'salesman', 'beat', 'month'].includes(i.by ?? '') ? i.by! : 'total';
+  // Every item's lines over a long period is a heavy read: item by item, 3 months at most (see ITEM_DAYS).
+  const { p, note } = by === 'item' || by === 'brand' ? capped(periodOf(i.period, d.today)) : { p: periodOf(i.period, d.today), note: '' };
+  const q = new URLSearchParams({ by: by === 'total' ? 'month' : by === 'brand' ? 'stock_group' : by, from: p.from, asOf: p.to });
   let about = '';
   if (i.party?.trim()) {
     const { party, reply } = await partyNamed(d, i.party, (n) => `Sales to ${n} ${p.label}`);
@@ -343,9 +389,10 @@ async function sales(d: AskDeps, i: Intent): Promise<AskReply> {
   const amount = itemLevel ? totals.value : totals.total;
   const open = [screenFor('sales_analysis', d.role)!, screenFor('sales_register', d.role)!];
   if (!rows.length || !amount) return { text: `No sales${about} ${p.label}.`, open };
-  const head = `Sales${about} ${p.label}: ${rupees(amount)}${itemLevel ? ' before GST' : ''}${totals.bills ? ` from ${plural(totals.bills, 'bill')}` : ''}.`;
+  let head = `Sales${about} ${p.label}: ${rupees(amount)}${itemLevel ? ' before GST' : ''}${totals.bills ? ` from ${plural(totals.bills, 'bill')}` : ''}.`;
   if (by === 'total') return { text: head, open, chips: [`Top customers ${p.label.replace(/^in /, '')}`, `Top items ${p.label.replace(/^in /, '')}`] };
-  const name = { party: 'Party', item: 'Item', salesman: 'Salesman', beat: 'Area', month: 'Month' }[by]!;
+  if (note) head += note;
+  const name = { party: 'Party', item: 'Item', brand: 'Brand', salesman: 'Salesman', beat: 'Area', month: 'Month' }[by]!;
   const list = by === 'month' ? rows : rows.filter((x) => (itemLevel ? x.value : x.total) > 0).slice(0, 10);
   // By salesman or area: what they collected and what is still due from their parties, as Sales Analysis shows.
   const money = !itemLevel && (by === 'salesman' || by === 'beat');
@@ -361,7 +408,7 @@ async function sales(d: AskDeps, i: Intent): Promise<AskReply> {
   };
 }
 
-const monthName = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+export const monthName = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
 
 /** A salesman or area named loosely ("ravi", "old town"), matched to the names used on bills and parties. */
 async function salesmanOrArea(d: AskDeps, i: Intent): Promise<{ salesman?: string; area?: string; reply?: AskReply }> {
@@ -614,8 +661,19 @@ async function vouchers(d: AskDeps, i: Intent): Promise<AskReply> {
   };
 }
 
-/** Without the AI (allowance used up, or it failed): the guide's lines that share the most words with the question. */
+/** A setup guide, step by step, as written in askGuides.ts (never by the AI). */
+export function guideReply(g: Guide, role: Role): AskReply {
+  const s = screenFor(g.screen, role);
+  return {
+    text: `${g.title}:\n${g.steps.map((x, k) => `${k + 1}. ${x}`).join('\n')}${g.tip ? `\n\nTip: ${g.tip}` : ''}${g.owner && role === 'operator' ? '\n\nThis is done by an Owner or Manager: ask one of them.' : ''}`,
+    ...(s ? { open: [s] } : {}),
+  };
+}
+
+/** Without the AI (allowance used up, or it failed): a setup guide that fits, else the guide's lines that share the most words with the question. */
 export function offline(question: string, role: Role): AskReply {
+  const g = findGuide(question);
+  if (g) return guideReply(g, role);
   const words = norm(question).split(' ').filter((w) => w.length > 2 && !['how', 'the', 'what', 'can', 'does', 'make', 'where', 'show', 'with'].includes(w));
   const lines = HOW_TO.split('\n').map((l) => l.replace(/^- /, ''));
   const best = lines.map((l) => ({ l, s: words.filter((w) => norm(l).includes(w)).length })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s).slice(0, 2);
@@ -625,6 +683,8 @@ export function offline(question: string, role: Role): AskReply {
     : { text: 'Press Alt+G (Go To) and type the name of what you are looking for, for example "receipt" or "stock".' };
 }
 
+const CAN_DO = 'I can tell you how the business is doing, compare periods and say what changed, and tell you about any party or item, customers who stopped buying, slow stock, margins, sales, purchases, collections, dues, reminders, profit, expenses, cash and bank, GST and stock, and how to do things in Stockwell.';
+
 /** Answers one question. */
 export async function answer(question: string, earlier: string[], d: AskDeps): Promise<AskReply> {
   const q = question.trim().slice(0, 500);
@@ -633,11 +693,34 @@ export async function answer(question: string, earlier: string[], d: AskDeps): P
   // The last few questions, so "and last month?" can follow on.
   for (const e of earlier.slice(-3)) messages.push({ role: 'user', content: `Earlier question (for context only): ${String(e).slice(0, 300)}` });
   messages.push({ role: 'user', content: q });
-  let intent: Intent | null = null;
-  const said = await d.model(messages);
-  intent = readIntent(said);
+  const said = await d.model(messages, 'route');
+  const intent = readIntent(said);
   if (!intent) return said.trim() && !said.includes('{') ? { text: said.trim().slice(0, 600) } : offline(q, d.role);
+  if (intent.asks && intent.asks.length > 1) {
+    // One after another, not all at once: each is a read of the books, and this keeps the load on them small.
+    const parts: AskReply[] = [];
+    for (const one of intent.asks) parts.push(await answerOne(one, q, d));
+    const [first, ...rest] = parts;
+    return { ...first, more: [...(first.more ?? []), ...rest], chips: undefined, open: dedupe(parts.flatMap((x) => x.open ?? [])).slice(0, 4) };
+  }
+  return answerOne(intent, q, d);
+}
+
+const dedupe = (list: AskOpen[]) => list.filter((x, k) => list.findIndex((y) => y.label === x.label) === k);
+
+async function answerOne(intent: Intent, q: string, d: AskDeps): Promise<AskReply> {
   switch (intent.do) {
+    case 'setup': {
+      const g = guideById(intent.guide) ?? findGuide(q);
+      return g ? guideReply(g, d.role) : offline(q, d.role);
+    }
+    case 'brief': return brief(d, q);
+    case 'compare': return compare(d, intent, q);
+    case 'party': return partyProfile(d, intent, q);
+    case 'item': return itemProfile(d, intent, q);
+    case 'lapsed': return lapsed(d, intent, q);
+    case 'slow_stock': return slowStock(d, intent, q);
+    case 'margin': return margin(d, intent, q);
     case 'balance': return balance(d, intent);
     case 'bills': return bills(d, intent);
     case 'outstanding': return outstanding(d, intent);
@@ -662,33 +745,59 @@ export async function answer(question: string, earlier: string[], d: AskDeps): P
       return { text: (intent.answer || offline(q, d.role).text).slice(0, 700), ...(s ? { open: [s] } : {}) };
     }
     default:
-      return { text: intent.answer?.trim() ? `${intent.answer.slice(0, 300)}\nI can tell you about this firm's sales, purchases, collections, dues, reminders, profit, expenses, cash and bank, GST and stock, and how to do things in Stockwell.` : 'I can tell you about this firm\'s sales, purchases, collections, dues, reminders, profit, expenses, cash and bank, GST and stock, and how to do things in Stockwell.' };
+      return { text: `${intent.answer?.trim() ? `${intent.answer.slice(0, 300)}\n` : ''}${CAN_DO}` };
   }
 }
 
 // ---------- Cloudflare's AI ----------
 /**
- * The models tried, smallest-cost first. Cloudflare gives every account 10,000 free "neurons" a day (renewed at
- * 5:30 am in India); a question here takes one short call, about 20-60 neurons on these models. A model that is not
- * on the free plan (or retired) is skipped and the next one tried; the one that worked is tried first next time.
+ * The models tried, best value first. Cloudflare gives every account 10,000 free "neurons" a day (renewed at 5:30 am
+ * in India). Qwen3 30B-A3B is a much stronger model than Llama 3.1 8B at a fraction of the price: a question here takes
+ * one call to work out what is asked (about 20 neurons) and, for the questions about how the business is doing, one
+ * more to write "What this means" (about 10), so even 150 questions a day stay under half the free allowance.
+ * A model that is not on the free plan, is retired or answers nothing is skipped and the next one tried.
  */
-export const DEFAULT_MODELS = ['@cf/meta/llama-3.1-8b-instruct-fast', '@cf/meta/llama-3.1-8b-instruct', '@cf/meta/llama-3.2-3b-instruct', '@cf/meta/llama-3.2-1b-instruct'];
+export const DEFAULT_MODELS = ['@cf/qwen/qwen3-30b-a3b-fp8', '@cf/google/gemma-4-26b-a4b-it', '@cf/meta/llama-3.1-8b-instruct-fast', '@cf/meta/llama-3.1-8b-instruct-fp8', '@cf/meta/llama-3.2-3b-instruct'];
 
 const isLimit = (msg: string) => /4006|daily free allocation|neurons? (limit|allocation)|exceeded.*(neuron|allocation)|capacity.*free/i.test(msg);
 
+/** The text of a model's answer, in either of the shapes Workers AI gives, without any thinking it shows. */
+export function modelText(out: unknown): string {
+  const o = out as { response?: unknown; choices?: { message?: { content?: unknown } }[] } | string | null;
+  let t = '';
+  if (typeof o === 'string') t = o;
+  else if (typeof o?.response === 'string') t = o.response;
+  else if (o?.response && typeof o.response === 'object') t = JSON.stringify(o.response);
+  else if (typeof o?.choices?.[0]?.message?.content === 'string') t = o.choices[0].message.content as string;
+  return t.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^[\s\S]*<\/think>/i, '').trim();
+}
+
+/** Qwen3 thinks aloud before answering unless told not to: that costs neurons and time, and is not needed here. */
+export function forModel(model: string, messages: AskMessage[]): AskMessage[] {
+  if (!/qwen3/i.test(model) || !messages.length) return messages;
+  const last = messages[messages.length - 1];
+  return [...messages.slice(0, -1), { ...last, content: `${last.content} /no_think` }];
+}
+
+/**
+ * Tries the models in order. The one that worked is remembered with the list it came from, and tried first next time;
+ * when the list changes (a better model added), the remembered one no longer counts and the list's order wins again.
+ */
 export async function runModels(opts: {
   models: string[]; first?: string; messages: AskMessage[];
   call(model: string, messages: AskMessage[]): Promise<unknown>;
-  worked(model: string): void;
+  worked(remember: string): void;
 }): Promise<string> {
-  const order = opts.first && opts.models.includes(opts.first) ? [opts.first, ...opts.models.filter((m) => m !== opts.first)] : opts.models;
+  const sig = opts.models.join(',');
+  const [list, m0] = (opts.first ?? '').includes('::') ? (opts.first as string).split('::') : ['', ''];
+  const first = list === sig && opts.models.includes(m0) ? m0 : undefined;
+  const order = first ? [first, ...opts.models.filter((m) => m !== first)] : opts.models;
   let last = '';
   for (const m of order) {
     try {
-      const out = await opts.call(m, opts.messages) as { response?: unknown } | string;
-      const text = typeof out === 'string' ? out : typeof out?.response === 'string' ? out.response : out?.response ? JSON.stringify(out.response) : '';
+      const text = modelText(await opts.call(m, forModel(m, opts.messages)));
       if (!text) { last = 'empty answer'; continue; }
-      opts.worked(m);
+      if (m !== first) opts.worked(`${sig}::${m}`);
       return text;
     } catch (e) {
       last = String((e as Error)?.message ?? e);

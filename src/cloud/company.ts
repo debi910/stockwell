@@ -886,12 +886,14 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
         return { status: res.status, body };
       };
       const models = (env.AI_MODELS ?? '').split(',').map((m) => m.trim()).filter(Boolean);
-      const model = async (messages: AskMessage[]) => runModels({
+      const remembered = await dir.askModel();
+      const model = async (messages: AskMessage[], purpose: 'route' | 'explain' = 'route') => runModels({
         models: models.length ? models : DEFAULT_MODELS,
-        first: await dir.askModel(),
+        first: remembered,
         messages,
         call: async (m, msgs) => {
-          const input = { messages: msgs, max_tokens: 320, temperature: 0 };
+          // Short answers only: a line of JSON, or a few sentences.
+          const input = { messages: msgs, max_tokens: purpose === 'explain' ? 300 : 260, temperature: purpose === 'explain' ? 0.2 : 0 };
           if (env.AI_TEST_URL) {
             const res = await fetch(env.AI_TEST_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m, ...input }) });
             const out = await res.json() as { response?: string; error?: string };
