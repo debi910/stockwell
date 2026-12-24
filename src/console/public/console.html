@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Stockwell Console</title>
+<link rel="icon" href="./logo.svg" />
+<style>
+  :root { --navy: #1f3a5f; --amber: #f2b33d; --cream: #fbf8f1; --ink: #1b2430; --muted: #5d6b7a; --line: #d9dee5; --bad: #b42318; --warn: #a15c07; --good: #1d7a46; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--cream); font: 14px/1.5 "Segoe UI", system-ui, sans-serif; color: var(--ink); }
+  header { background: var(--navy); color: #fff; display: flex; align-items: center; gap: 10px; padding: 10px 20px; }
+  header img { width: 28px; height: 28px; }
+  header b { font-size: 18px; }
+  header .sp { flex: 1; }
+  main { max-width: 1180px; margin: 0 auto; padding: 18px 16px 40px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; margin-bottom: 16px; }
+  h2 { font-size: 15px; margin: 0 0 10px; color: var(--navy); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.copy { cursor: pointer; }
+  tr.copy:hover, tr.copy.open { background: #f4f6f9; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+  .good { color: var(--good); } .good .dot, .dot.good { background: var(--good); }
+  .warn { color: var(--warn); } .warn .dot, .dot.warn { background: var(--amber); }
+  .bad { color: var(--bad); } .bad .dot, .dot.bad { background: var(--bad); }
+  .info { color: var(--muted); }
+  ul.p { margin: 4px 0 0; padding-left: 18px; }
+  .btn { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--navy); background: #fff; color: var(--navy); cursor: pointer; }
+  .btn.primary { background: var(--navy); color: #fff; }
+  header .btn { border-color: #fff; background: transparent; color: #fff; }
+  .btn.danger { border-color: var(--bad); color: var(--bad); }
+  input { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; }
+  input:focus { outline: 2px solid var(--amber); border-color: var(--navy); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row input { flex: 1; min-width: 220px; }
+  .err { color: var(--bad); min-height: 20px; }
+  .muted { color: var(--muted); }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; background: var(--cream); padding: 2px 6px; border-radius: 4px; word-break: break-all; }
+  .login { max-width: 380px; margin: 12vh auto; }
+  .login .brand { display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 700; color: var(--navy); margin-bottom: 6px; }
+  .login input { width: 100%; margin: 8px 0; }
+  .summary { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .summary .card { flex: 1; min-width: 160px; margin: 0; }
+  .summary .big { font-size: 26px; font-weight: 700; }
+  .detail td { background: #fafbfc; }
+  .key { background: #fff8e6; border: 1px solid var(--amber); border-radius: 8px; padding: 12px 14px; margin-top: 12px; }
+  .small { font-size: 12px; }
+  .people { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .people h3 { font-size: 14px; margin: 0 0 6px; color: var(--navy); }
+  .people table { margin-bottom: 8px; }
+  .people td .btn { padding: 3px 9px; font-size: 12px; margin: 0 4px 4px 0; }
+  .tag { display: inline-block; padding: 0 8px; border-radius: 99px; font-size: 12px; background: #eef1f5; }
+  .tag.good { background: #e6f4ec; } .tag.bad { background: #fdecea; } .tag.warn { background: #fff4dc; }
+  .help { background: #fff8e6; border: 1px solid var(--amber); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+</style>
+<script src="./console.js" defer></script>
+</head>
+<body>
+<div id="login" class="login card" hidden>
+  <div class="brand"><img src="./logo.svg" alt="" width="30" height="30" />Stockwell Console</div>
+  <p class="muted">Every firm's Stockwell, at a glance.</p>
+  <form id="loginForm">
+    <input id="pw" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password" />
+    <div class="err" id="loginErr" role="alert"></div>
+    <button class="btn primary" type="submit">Log in</button>
+  </form>
+</div>
+<div id="app" hidden>
+  <header><img src="./logo.svg" alt="" /><b>Stockwell Console</b><span class="sp"></span><a class="btn" href="./" style="text-decoration:none">Front page</a><span id="updated" class="small"></span><button class="btn" id="refresh" type="button">Refresh</button><button class="btn" id="logout" type="button">Log out</button></header>
+  <main>
+    <div class="summary" id="summary"></div>
+    <div class="card">
+      <h2>Firms' copies</h2>
+      <table>
+        <thead><tr><th>Firm</th><th>State</th><th>Version</th><th class="n">Companies</th><th class="n">Logins</th><th class="n">Logged in now</th><th class="n">Requests today</th><th>Last backup</th><th>Last report</th></tr></thead>
+        <tbody id="copies"></tbody>
+      </table>
+      <p class="muted small" id="none" hidden>No copies yet. Firms that register on the <a href="./">front page</a> join by themselves, or add one below.</p>
+    </div>
+    <div class="card">
+      <h2>Add a firm's copy</h2>
+      <form id="addForm" class="row">
+        <input id="addName" placeholder="Firm's name" aria-label="Firm's name" />
+        <input id="addUrl" placeholder="https://stockwell.firmname.workers.dev" aria-label="Web address" />
+        <button class="btn primary" type="submit">Add</button>
+      </form>
+      <div class="err" id="addErr" role="alert"></div>
+      <div id="keyBox" class="key" hidden></div>
+    </div>
+    <div class="card">
+      <h2>What happened</h2>
+      <table><tbody id="events"></tbody></table>
+    </div>
+    <p class="muted small">Copies send a report every hour (version, use of Cloudflare's free allowance, backups, plan, and their logins' names and login times unless the firm's Owner switched support off). They never send the books. The console checks each one is answering every 15 minutes. Open a firm to see who logged in and to help with its logins.</p>
+  </main>
+</div>
+</body>
+</html>

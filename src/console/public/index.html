@@ -3,93 +3,72 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Stockwell Console</title>
+<title>Stockwell: billing, GST and stock for distributors</title>
+<meta name="description" content="Tally-style billing, GST returns, stock and payment reminders for distributors and wholesalers. Runs in the browser, on your own free Cloudflare account." />
 <link rel="icon" href="./logo.svg" />
-<style>
-  :root { --navy: #1f3a5f; --amber: #f2b33d; --cream: #fbf8f1; --ink: #1b2430; --muted: #5d6b7a; --line: #d9dee5; --bad: #b42318; --warn: #a15c07; --good: #1d7a46; }
-  * { box-sizing: border-box; }
-  [hidden] { display: none !important; }
-  body { margin: 0; background: var(--cream); font: 14px/1.5 "Segoe UI", system-ui, sans-serif; color: var(--ink); }
-  header { background: var(--navy); color: #fff; display: flex; align-items: center; gap: 10px; padding: 10px 20px; }
-  header img { width: 28px; height: 28px; }
-  header b { font-size: 18px; }
-  header .sp { flex: 1; }
-  main { max-width: 1180px; margin: 0 auto; padding: 18px 16px 40px; }
-  .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; margin-bottom: 16px; }
-  h2 { font-size: 15px; margin: 0 0 10px; color: var(--navy); }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
-  td.n { text-align: right; font-variant-numeric: tabular-nums; }
-  tr.copy { cursor: pointer; }
-  tr.copy:hover, tr.copy.open { background: #f4f6f9; }
-  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
-  .good { color: var(--good); } .good .dot, .dot.good { background: var(--good); }
-  .warn { color: var(--warn); } .warn .dot, .dot.warn { background: var(--amber); }
-  .bad { color: var(--bad); } .bad .dot, .dot.bad { background: var(--bad); }
-  .info { color: var(--muted); }
-  ul.p { margin: 4px 0 0; padding-left: 18px; }
-  .btn { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--navy); background: #fff; color: var(--navy); cursor: pointer; }
-  .btn.primary { background: var(--navy); color: #fff; }
-  header .btn { border-color: #fff; background: transparent; color: #fff; }
-  .btn.danger { border-color: var(--bad); color: var(--bad); }
-  input { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; }
-  input:focus { outline: 2px solid var(--amber); border-color: var(--navy); }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .row input { flex: 1; min-width: 220px; }
-  .err { color: var(--bad); min-height: 20px; }
-  .muted { color: var(--muted); }
-  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; background: var(--cream); padding: 2px 6px; border-radius: 4px; word-break: break-all; }
-  .login { max-width: 380px; margin: 12vh auto; }
-  .login .brand { display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 700; color: var(--navy); margin-bottom: 6px; }
-  .login input { width: 100%; margin: 8px 0; }
-  .summary { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
-  .summary .card { flex: 1; min-width: 160px; margin: 0; }
-  .summary .big { font-size: 26px; font-weight: 700; }
-  .detail td { background: #fafbfc; }
-  .key { background: #fff8e6; border: 1px solid var(--amber); border-radius: 8px; padding: 12px 14px; margin-top: 12px; }
-  .small { font-size: 12px; }
-</style>
-<script src="./console.js" defer></script>
+<link rel="stylesheet" href="./site.css" />
+<script src="./site.js" defer></script>
 </head>
 <body>
-<div id="login" class="login card" hidden>
-  <div class="brand"><img src="./logo.svg" alt="" width="30" height="30" />Stockwell Console</div>
-  <p class="muted">Every firm's Stockwell, at a glance.</p>
-  <form id="loginForm">
-    <input id="pw" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password" />
-    <div class="err" id="loginErr" role="alert"></div>
-    <button class="btn primary" type="submit">Log in</button>
-  </form>
-</div>
-<div id="app" hidden>
-  <header><img src="./logo.svg" alt="" /><b>Stockwell Console</b><span class="sp"></span><span id="updated" class="small"></span><button class="btn" id="refresh" type="button">Refresh</button><button class="btn" id="logout" type="button">Log out</button></header>
-  <main>
-    <div class="summary" id="summary"></div>
-    <div class="card">
-      <h2>Firms' copies</h2>
-      <table>
-        <thead><tr><th>Firm</th><th>State</th><th>Version</th><th class="n">Companies</th><th class="n">Logins</th><th class="n">Requests today</th><th>Last backup</th><th>Last report</th></tr></thead>
-        <tbody id="copies"></tbody>
-      </table>
-      <p class="muted small" id="none" hidden>No copies yet. Add the first one below.</p>
+<header class="top">
+  <a class="brand" href="./"><img src="./logo.svg" alt="" width="30" height="30" />Stockwell</a>
+  <nav>
+    <a href="#login">Log in</a>
+    <a class="btn primary" href="./register">Register your business</a>
+  </nav>
+</header>
+
+<section class="hero">
+  <div class="hero-text">
+    <h1>Billing, GST and stock for distributors.<br /><span>Works like Tally, opens in any browser.</span></h1>
+    <p>Bills with the keys your staff already know, GST files ready to upload, stock by batch and expiry, and payment reminders to retailers. Each business gets its own copy on its own free Cloudflare account, so the books stay yours.</p>
+    <div class="cta">
+      <a class="btn primary big" href="./register">Register your business</a>
+      <a class="btn big" href="#login">Log in to your company</a>
     </div>
-    <div class="card">
-      <h2>Add a firm's copy</h2>
-      <form id="addForm" class="row">
-        <input id="addName" placeholder="Firm's name" aria-label="Firm's name" />
-        <input id="addUrl" placeholder="https://stockwell.firmname.workers.dev" aria-label="Web address" />
-        <button class="btn primary" type="submit">Add</button>
-      </form>
-      <div class="err" id="addErr" role="alert"></div>
-      <div id="keyBox" class="key" hidden></div>
+  </div>
+
+  <div class="card login" id="login">
+    <h2>Log in to your company</h2>
+    <div id="known" hidden>
+      <p class="muted">On this computer:</p>
+      <ul id="knownList" class="known"></ul>
+      <p class="muted small">Or another company:</p>
     </div>
-    <div class="card">
-      <h2>What happened</h2>
-      <table><tbody id="events"></tbody></table>
-    </div>
-    <p class="muted small">Copies send a report every hour (version, use of Cloudflare's free allowance, backups, plan). They never send the books. The console checks each one is answering every 15 minutes.</p>
-  </main>
-</div>
+    <form id="findForm">
+      <label for="code">Company code</label>
+      <input id="code" name="code" autocomplete="organization" spellcheck="false" placeholder="e.g. knopff" aria-describedby="codeHelp" />
+      <p class="muted small" id="codeHelp">Your Owner has it. It is also the name in your firm's Stockwell address.</p>
+      <label class="check"><input type="checkbox" id="remember" checked /> Remember on this computer</label>
+      <div class="err" id="findErr" role="alert"></div>
+      <button class="btn primary" type="submit">Continue</button>
+    </form>
+    <p class="muted small">Forgot your password? Press <b>Forgot password</b> on your company's login page.</p>
+  </div>
+</section>
+
+<section class="features">
+  <div><h3>Tally keys, no retraining</h3><p>F8 for sales, F9 purchase, F5 receipt, Alt+C to create on the fly. Gateway, Day Book and reports where staff expect them.</p></div>
+  <div><h3>GST done the free way</h3><p>GSTR-1 and GSTR-3B files, e-Way Bill JSON and HSN summary, made from your bills and ready to upload on the portal.</p></div>
+  <div><h3>Stock you can trust</h3><p>Batches and expiry, free quantity and schemes, and stock that matches every bill.</p></div>
+  <div><h3>Money comes in sooner</h3><p>Outstandings by bill, MSME 45-day alerts, WhatsApp bills and email reminders to retailers from your own Gmail.</p></div>
+  <div><h3>Owner, Manager, Billing operator</h3><p>Each person gets their own login and role. The Owner sees who logged in, and can switch on two-step login.</p></div>
+  <div><h3>Backed up every night</h3><p>An encrypted copy goes to your Google Drive, and an office PC can keep a copy too and bill offline when the internet drops.</p></div>
+</section>
+
+<section class="how">
+  <h2>Get started in about ten minutes</h2>
+  <ol>
+    <li><b>Register.</b> Give your business's name and make a free Cloudflare account. Stockwell is put on it for you, with nothing to install.</li>
+    <li><b>Make the Owner's login.</b> Your Stockwell opens at its own address. Add your staff's logins and bring your data in from Tally.</li>
+    <li><b>Start billing.</b> Staff log in from this page with your company code, or straight from your Stockwell's address.</li>
+  </ol>
+  <a class="btn primary big" href="./register">Register your business</a>
+</section>
+
+<footer>
+  <span>Stockwell</span>
+  <a href="./console">Stockwell team</a>
+</footer>
 </body>
 </html>

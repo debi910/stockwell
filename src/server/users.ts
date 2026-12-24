@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Books, BooksError } from './books';
+import { isEmail } from './mail/mime';
 import { base32Encode, matchStep, newSecret, otpauthUri } from './totp';
 
 /** owner: everything. manager: everything except Owners' and Managers' logins. operator: Billing operator. */
@@ -46,8 +47,22 @@ export class Users {
     return !!this.db.prepare(`SELECT 1 FROM users WHERE active=1 LIMIT 1`).get();
   }
 
-  list(): User[] {
-    return this.db.prepare(`SELECT ${USER_COLS} FROM users ORDER BY CASE WHEN role='owner' THEN 0 WHEN manager=1 THEN 1 ELSE 2 END, name`).all() as User[];
+  list(): (User & { last_login_at: string; email: string })[] {
+    return this.db.prepare(`SELECT ${USER_COLS}, last_login_at, email FROM users ORDER BY CASE WHEN role='owner' THEN 0 WHEN manager=1 THEN 1 ELSE 2 END, name`).all() as (User & { last_login_at: string; email: string })[];
+  }
+
+  /** Who logged in when: each login with its last login, how many of its logins are open now and when one was last used. */
+  activity(): (User & { last_login_at: string; email: string; open: number; last_seen: string })[] {
+    const open = new Map((this.db.prepare(`SELECT uid, COUNT(*) n, MAX(last_seen) seen FROM sessions WHERE kind='login' AND last_seen>=? GROUP BY uid`)
+      .all(Date.now() - IDLE_MS) as { uid: number; n: number; seen: number }[]).map((r) => [r.uid, r]));
+    return this.list().map((u) => ({ ...u, open: open.get(u.id)?.n ?? 0, last_seen: open.get(u.id) ? new Date(open.get(u.id)!.seen).toISOString() : '' }));
+  }
+
+  /** Logs one user out everywhere (their open logins end; the login itself stays). */
+  signOut(id: number) {
+    const u = this.get(id);
+    this.endSessions(id);
+    this.books.audit('user', id, 'signed-out', { name: u.name });
   }
 
   get(id: number): User {
@@ -76,13 +91,15 @@ export class Users {
     })();
   }
 
-  update(id: number, patch: { role?: Role; active?: boolean; password?: string; twoStep?: boolean }): User {
+  update(id: number, patch: { role?: Role; active?: boolean; password?: string; twoStep?: boolean; email?: string }): User {
     if (!patch || typeof patch !== 'object') fail('Nothing to change.');
     const before = this.get(id);
     const role = patch.role ?? before.role;
     if (!ROLES.includes(role)) fail(ROLE_MSG);
     const active = patch.active === undefined ? before.active : patch.active ? 1 : 0;
     if (patch.password !== undefined) this.checkPassword(patch.password);
+    const email = patch.email === undefined ? undefined : typeof patch.email === 'string' ? patch.email.trim().toLowerCase() : fail('Type an email address.');
+    if (email && (email.length > 120 || !isEmail(email))) fail('That email address does not look right.');
     // An Owner can only switch someone's two-step login off (for a lost phone); each user turns it on for themselves.
     if (patch.twoStep !== undefined && patch.twoStep !== false) fail('Each user turns on two-step login for themselves, from their own login.');
     const twoStepOff = patch.twoStep === false && !!before.two_step;
@@ -97,8 +114,9 @@ export class Users {
         const salt = crypto.randomBytes(16).toString('hex');
         this.db.prepare(`UPDATE users SET salt=?, hash=? WHERE id=?`).run(salt, hashOf(patch.password, salt), id);
       }
+      if (email !== undefined) this.db.prepare(`UPDATE users SET email=? WHERE id=?`).run(email, id);
       if (twoStepOff) this.db.prepare(`UPDATE users SET totp_secret='', totp_pending='', totp_step=0, recovery='[]' WHERE id=?`).run(id);
-      this.books.audit('user', id, 'update', { role, active, passwordChanged: patch.password !== undefined, ...(twoStepOff ? { twoStep: 'off' } : {}) });
+      this.books.audit('user', id, 'update', { role, active, passwordChanged: patch.password !== undefined, ...(email !== undefined ? { email } : {}), ...(twoStepOff ? { twoStep: 'off' } : {}) });
     })();
     // A new password, a new role, a disabled login or two-step switched off ends that user's open sessions.
     if (!active || patch.password !== undefined || role !== before.role || twoStepOff) this.endSessions(id);
@@ -164,6 +182,7 @@ export class Users {
       if (usedRecovery) this.db.prepare(`UPDATE users SET recovery=? WHERE id=?`).run(JSON.stringify(usedRecovery), row!.id);
       this.db.prepare(`DELETE FROM sessions WHERE (kind='login' AND last_seen<?) OR (kind='ticket' AND expires<?)`).run(Date.now() - IDLE_MS, Date.now());
       this.db.prepare(`INSERT INTO sessions (key, uid, kind, last_seen, expires) VALUES (?, ?, 'login', ?, 0)`).run(tokenKey(token), row!.id, Date.now());
+      this.db.prepare(`UPDATE users SET last_login_at=? WHERE id=?`).run(new Date().toISOString(), row!.id);
       this.books.audit('login', row!.id, 'login', { name: row!.name, from, ...(usedRecovery ? { recoveryCode: true, recoveryLeft: usedRecovery.length } : {}) });
     })();
     return { token, user: this.get(row!.id) };

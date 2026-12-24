@@ -1,6 +1,6 @@
 // Stockwell Console (`npm run test:cloud`): the vendor's page over every firm's copy. A console and one firm's copy run
 // side by side on this computer: the copy is added in the console, its hourly report arrives with the key made there,
-// the report carries use and backups but none of the books, the console's check notices a copy that stops answering,
+// the report carries use, backups and login names but none of the books, the console's check notices a copy that stops answering,
 // and only the password opens the page.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -86,7 +86,9 @@ describe.runIf(onCloud)('Stockwell Console', () => {
     expect(k.report.companies[0]).toMatchObject({ id: '100000', customer: 'main', logins: 1, last_backup: null });
     expect(k.report.version).toBeTruthy();
     const text = JSON.stringify(k.report);
-    for (const secret of ['Hidden Party', 'Papa Secretname', 'Knopff Trading', 'owner-pass']) expect(text).not.toContain(secret);
+    // The books never; the logins' names and login times only (support's help with logins, see console-accounts).
+    for (const secret of ['Hidden Party', 'owner-pass']) expect(text).not.toContain(secret);
+    expect(k.report.people.companies[0].users.map((u: any) => u.name)).toEqual(['Papa Secretname']);
     // No backup place is set up on this copy: that is a problem, shown first.
     expect(k.problems.map((p: any) => p.text)).toContain('No backup place is set up (Google Drive or GitHub)');
 
@@ -117,7 +119,7 @@ describe.runIf(onCloud)('Stockwell Console', () => {
       page.setDefaultTimeout(8000);
       const errors: string[] = [];
       page.on('pageerror', (e) => errors.push(e.message));
-      await page.goto(consoleBase);
+      await page.goto(consoleBase + '/console');
       await page.getByLabel('Password').fill('nope');
       await page.getByRole('button', { name: 'Log in' }).click();
       await page.getByText('Wrong password.').waitFor();

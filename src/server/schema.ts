@@ -308,6 +308,10 @@ function migrate(db: DB) {
   // A Manager: sees and manages everything except Owners' logins. Kept as role 'operator' + manager=1, so the
   // role column's old CHECK stays valid and an older Stockwell reading these books treats a Manager as limited.
   add('users', 'manager', 'INTEGER NOT NULL DEFAULT 0');
+  // When each login last logged in (UTC, ISO), for the Users screen and the support console's list of who logged in.
+  add('users', 'last_login_at', "TEXT NOT NULL DEFAULT ''");
+  // The login's own email, for a code when the password is forgotten (cloud, with the firm's Gmail connected).
+  add('users', 'email', "TEXT NOT NULL DEFAULT ''");
   // ---- v0.4: brought in from TallyPrime ----
   add('vouchers', 'tally_id', 'TEXT DEFAULT NULL'); // the voucher's GUID in Tally, so importing again skips it
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS vouchers_tally_id ON vouchers(tally_id) WHERE tally_id IS NOT NULL`);

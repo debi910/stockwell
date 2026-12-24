@@ -18,10 +18,10 @@ import { backupPlaces, sendEverywhere, type PlaceResult } from './backup';
 import { driveAvailable, driveRevoke, driveSignInUrl } from './drive';
 import { MAIN_CUSTOMER, type Licence } from './directory';
 import { cloudConnect, mailServer } from './mail';
-import { checkAccount, DAILY_CAP, emailLog, MailSetupError, runDailyEmails, sendPartyReminder, sentToday, testLog, type MailDeps, type RunResult } from '../server/mail/run';
+import { checkAccount, sendOne, DAILY_CAP, emailLog, MailSetupError, runDailyEmails, sendPartyReminder, sentToday, testLog, type MailDeps, type RunResult } from '../server/mail/run';
 import { emailSettings, partyStatement, reminderCandidates } from '../server/mail/alerts';
 import { explainSmtp } from '../server/mail/smtp';
-import { isEmail } from '../server/mail/mime';
+import { escHtml, isEmail } from '../server/mail/mime';
 import { answer, AskLimitError, DEFAULT_MODELS, offline, runModels, type AskMessage, type Role as AskRole } from './ask';
 
 export const CLOUD_VERSION = '0.5.0';
@@ -30,6 +30,8 @@ export interface CompanyInfo {
   id: string; name: string; books_from: string; gstin: string; city: string; folder: string; vouchers: number | null; last_entry: string | null;
 }
 type UserRow = UserCopy & { role: Role };
+/** One login as Stockwell support's console sees it: no password, no email address, no books. */
+export interface PersonRow { name: string; role: Role; active: boolean; two_step: boolean; has_email: boolean; last_login_at: string; open: number; last_seen: string }
 const USER_COPY = USER_COPY_COLUMNS;
 export interface InitInput {
   id: string;
@@ -276,6 +278,78 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       id, bytes: this.ctx.storage.sql.databaseSize, requests_today: today, requests_30d: req30, logins,
       last_backup: last ? { at: last.at, ok: !!last.ok, places } : null, last_good_backup: good?.at ?? '',
     };
+  }
+
+  // ----- logins: for Stockwell support (vendor.ts) and forgotten passwords (account.ts) -----
+
+  /**
+   * Who can log in and when each last did, and the last logins and wrong tries, for Stockwell support's console.
+   * Names and times only, never the books. The edit log is read only in its newest 3,000 rows, so this stays light.
+   */
+  people(id: string): { users: PersonRow[]; recent: { at: string; name: string; ok: boolean }[] } | null {
+    if (!this.exists() || this.moveJob()) return null;
+    const { books, users } = this.open(id);
+    const top = Number((books.db.prepare(`SELECT MAX(id) n FROM audit`).get() as { n: number | null }).n ?? 0);
+    const rows = books.db.prepare(`SELECT at, action, data FROM audit WHERE id > ? AND entity='login' ORDER BY id DESC LIMIT 30`).all(top - 3000) as { at: string; action: string; data: string | null }[];
+    const recent = rows.map((r) => {
+      let name = '';
+      try { name = String((JSON.parse(r.data || '{}') as { name?: unknown }).name ?? ''); } catch { /* old row */ }
+      return { at: /Z$/.test(r.at) ? r.at : `${r.at.replace(' ', 'T')}Z`, name: name.slice(0, 60), ok: r.action === 'login' };
+    });
+    return {
+      users: users.activity().map((u) => ({ name: u.name, role: u.role, active: !!u.active, two_step: !!u.two_step, has_email: !!u.email, last_login_at: u.last_login_at, open: u.open, last_seen: u.last_seen })),
+      recent,
+    };
+  }
+
+  /** One of support's actions on a login, asked from the console (vendor.ts). Written in the edit log as support's. */
+  supportUser(id: string, name: string, action: 'enable' | 'disable' | 'signout' | 'password', password?: string): { done: boolean; error?: string } {
+    if (!this.exists() || this.moveJob()) return { done: false, error: 'This company is not open.' };
+    const { users, books } = this.open(id);
+    const u = users.list().find((x) => x.name.toLowerCase() === String(name ?? '').trim().toLowerCase());
+    if (!u) return { done: false };
+    try {
+      this.ctx.storage.transactionSync(() => {
+        if (action === 'signout') users.signOut(u.id);
+        else if (action === 'password') users.update(u.id, { password: password ?? '' });
+        else users.update(u.id, { active: action === 'enable' });
+        books.audit('user', u.id, `support-${action}`, { name: u.name });
+      });
+      return { done: true };
+    } catch (e) { return { done: false, error: (e as Error).message }; }
+  }
+
+  /** A login's own email, for a forgotten-password code (empty when it has none, or is switched off). */
+  loginEmail(id: string, name: string): string {
+    if (!this.exists()) return '';
+    const { books } = this.open(id);
+    const r = books.db.prepare(`SELECT email FROM users WHERE name=? AND active=1`).get(String(name ?? '').trim()) as { email: string } | undefined;
+    return r?.email ?? '';
+  }
+
+  /** Emails the code for a forgotten password from the firm's Gmail. */
+  async sendResetCode(id: string, to: string, name: string, code: string): Promise<void> {
+    const { books } = this.open(id);
+    const deps = await this.mailDeps(id);
+    if (!deps.account) throw new Error('The firm\'s Gmail is not connected.');
+    const firm = books.company().name;
+    await sendOne(deps, [to], `${code} is your Stockwell code`,
+      `Hello ${name},\n\nSomeone (hopefully you) asked to set a new Stockwell password for ${firm}.\n\nYour code: ${code}\n\nIt works for 15 minutes. If you did not ask, ignore this email: your password stays as it is.`,
+      `<p>Hello ${escHtml(name)},</p><p>Someone (hopefully you) asked to set a new Stockwell password for <b>${escHtml(firm)}</b>.</p><p style="font-size:24px;letter-spacing:4px"><b>${code}</b></p><p>It works for 15 minutes. If you did not ask, ignore this email: your password stays as it is.</p>`,
+      `${firm} (Stockwell)`);
+  }
+
+  /** A new password after the emailed code was typed right (account.ts). Open logins of that person end. */
+  resetPassword(id: string, name: string, password: string): boolean {
+    if (!this.exists() || this.moveJob()) return false;
+    const { users, books } = this.open(id);
+    const u = users.list().find((x) => x.name.toLowerCase() === String(name ?? '').trim().toLowerCase() && x.active);
+    if (!u) return false;
+    this.ctx.storage.transactionSync(() => {
+      users.update(u.id, { password });
+      books.audit('user', u.id, 'password-reset-by-email', { name: u.name });
+    });
+    return true;
   }
 
   // ----- moving the whole copy to another Cloudflare account (relocate.ts) -----
@@ -911,6 +985,26 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
         console.error('ask', (e as Error)?.message ?? e);
         return { ...offline(question, role), note: 'The AI helper could not answer just now, so only quick tips are shown. Please try again in a minute.' };
       }
+    });
+    // Stockwell support's access to the firm's logins (the Owner's switch), and who asked for help with a forgotten
+    // password. Named under /api/users so a Billing operator cannot reach them (rules.ts).
+    r.get('/api/users-support', async (req) => {
+      const dir = directoryOf(env);
+      const own = (await customerOf(req.site.id)) === MAIN_CUSTOMER;
+      return { ...(await dir.support()), linked: !!(env.CONSOLE_URL && env.CONSOLE_KEY), own, help: own ? await dir.passwordHelp() : [], mail: own && !!(await dir.mailAccount()) };
+    });
+    r.put('/api/users-support', async (req) => {
+      if (req.user?.role !== 'owner') { const e = new BooksError('Only an Owner can change what Stockwell support may do.'); e.status = 403; throw e; }
+      if ((await customerOf(req.site.id)) !== MAIN_CUSTOMER) throw new BooksError('This company cannot change this.');
+      const on = (req.body as { on?: unknown } | null)?.on;
+      if (typeof on !== 'boolean') throw new BooksError('Say on or off.');
+      await directoryOf(env).setSupport(on, req.user?.name ?? '');
+      req.site.books.audit('company', 1, 'support', { on });
+      return directoryOf(env).support();
+    });
+    r.delete('/api/users-help/:name', async (req) => {
+      await directoryOf(env).passwordHelped(decodeURIComponent(String((req.params as { name: string }).name)));
+      return { ok: true };
     });
     // The usage meter for all of this customer's companies, against Cloudflare's free allowance.
     r.get('/api/usage', async (req) => {

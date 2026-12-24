@@ -1,11 +1,13 @@
 // What a firm's Stockwell Cloud tells the console of whoever looks after Stockwell (the vendor console, see
 // src/console): that it is up, which version runs, how much of Cloudflare's free allowance it uses, whether last
-// night's backups worked, and its plan. Never the books: no parties, bills, amounts or names of staff.
+// night's backups worked, and its plan. Never the books: no parties, bills or amounts. Staff login names, roles and
+// login times are sent too (vendor.ts), unless the firm's Owner switched Stockwell support off in Users and Passwords.
 //
 // Sent every hour to CONSOLE_URL with the copy's own CONSOLE_KEY (both set on Cloudflare when the copy is joined to
 // the console). A copy without them sends nothing.
 import { companyOf, directoryOf, type CloudEnv } from './env';
 import { CLOUD_VERSION } from './company';
+import { people, type People } from './vendor';
 
 export interface CopyReport {
   format: 'stockwell-report';
@@ -17,6 +19,8 @@ export interface CopyReport {
   customers: { id: string; plan: string; status: string; valid_until: string; companies: number }[];
   companies: CompanyHealth[];
   backup_places: string[];
+  /** Who can log in and when each last did; empty lists when the Owner switched support off. */
+  people?: People;
 }
 
 export interface CompanyHealth {
@@ -47,6 +51,7 @@ export async function makeReport(env: CloudEnv): Promise<CopyReport> {
     moved_to: moved,
     customers: customers.map((c) => ({ id: c.id, plan: c.plan, status: c.status, valid_until: c.valid_until, companies: c.companies.length })),
     companies, backup_places: places,
+    people: moved ? undefined : await people(env).catch(() => undefined),
   };
 }
 

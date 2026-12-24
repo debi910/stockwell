@@ -30,12 +30,16 @@ Built for a distributor in Bhubaneswar, Odisha, that handles Patanjali, Parag Mi
 
 The books live on the firm's own free Cloudflare account and open in any browser. The Windows app on the office PC keeps an hourly copy and goes on billing when the internet is down.
 
-1. **Install it with the setup wizard.** Open `/install` on an existing Stockwell Cloud (the site that gave you the link). It walks you through making a free Cloudflare account and an install code, then puts Stockwell on your account in under a minute. No terminal and no GitHub.
+1. **Register your business** on Stockwell's front page (the console's address, for example `https://stockwell-console.<name>.workers.dev`). It walks you through making a free Cloudflare account and an install code, then puts Stockwell on your account in under a minute and joins it to Stockwell support. No terminal and no GitHub. At the end it shows your **company code**. (The older `/install` page on any Stockwell Cloud still works, without joining support.)
 2. **Press "Open Stockwell"** at the end of the wizard. Type the firm's name and the Owner's name and password. You are logged in straight away.
 3. **Link the office PC.** In the browser, the backup screen shows **Link an office PC** with an 8-digit code. On the office PC, install the Windows app, choose **Use Stockwell Cloud → I have an 8-digit code instead**, type the web address and the code, and press **Link this PC**.
-4. **Add staff** from F3 → Users and passwords, and give them the web address.
+4. **Add staff** from F3 → Users and passwords, and give them the web address or the company code. On the front page, **Log in to your company** takes the code and opens the firm's own Stockwell.
 
-For developers: `npm run cloud:deploy` still deploys from this folder, and also builds the wizard's install package (`npm run build:install`). `tests/live/install-trial.ts` tries the installer on a real account under a throwaway name and deletes it again.
+**Forgotten passwords.** The login page has **Forgot password?**. If that login has an email (Users and passwords → Add email) and the firm's Gmail is connected (Alerts → Set up email alerts), a 6-digit code is emailed and the person sets a new password. Otherwise the Owner sees the request in Users and passwords, and Stockwell support sees it in the console; either gives a new password.
+
+**Stockwell support** (the console) sees each firm's logins: names, roles, last login and who is logged in now, never the books. It can log someone out everywhere, switch a login off or on, give a new password, and pause or restart the account. Each action is written in the firm's edit log. The Owner can switch support's access to logins off in Users and passwords.
+
+For developers: `npm run console:deploy` deploys the front page and console (it carries the install package for Register); `npm run cloud:deploy` still deploys a firm's copy from this folder, and also builds the wizard's install package (`npm run build:install`). `tests/live/install-trial.ts` tries the installer on a real account under a throwaway name and deletes it again.
 
 Google Drive backup is optional. It needs Google sign-in keys added once (`GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`); without them the office PC's copy and "Download the books" keep the books safe.
 

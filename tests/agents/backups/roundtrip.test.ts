@@ -28,12 +28,14 @@ const REPORTS = [
   '/api/reports/stock-summary?asOf=2027-03-31', '/api/reports/outstanding?side=receivable&asOf=2027-03-31', '/api/reports/outstanding?side=payable&asOf=2027-03-31',
   '/api/reports/day-book?from=2026-04-01&to=2027-03-31', '/api/vouchers?from=2026-04-01&to=2027-03-31', '/api/gst/gstr1?period=2026-10',
 ];
+const withoutLoginTimes = (users: any) => (Array.isArray(users) ? users.map(({ last_login_at: _t, ...u }: any) => u) : users);
 async function reportsOf(c: Ctx, token: string) {
   const out: Record<string, unknown> = {};
   for (const url of REPORTS) {
     const r = await as(c, token, 'GET', url);
     expect(r.status, url).toBe(200);
-    out[url] = r.body;
+    // Logging in to the restored books is itself a new login: the time of the last one is not part of the books.
+    out[url] = url === '/api/users' ? withoutLoginTimes(r.body) : r.body;
   }
   // Each voucher in full, too.
   const list = (await as(c, token, 'GET', '/api/vouchers?from=2026-04-01&to=2027-03-31')).body as any[];
@@ -76,7 +78,9 @@ describe('backup → restore round trip (PC)', () => {
     // Every table, row for row (apart from things a restore should not carry).
     const s1 = takeSnapshot(ctx.books.db, { app: 't', company: { id: '1', name: 'x' } });
     const s2 = takeSnapshot(other.books.db, { app: 't', company: { id: '1', name: 'x' } });
-    for (const t of Object.keys(s1.tables)) if (t !== 'audit_log' && t !== 'audit') expect(s2.tables[t], t).toEqual(s1.tables[t]);
+    // Logging in after the restore sets the time of the last login: that is not part of what was restored.
+    const noLoginTime = (t: any) => { const i = t.columns.indexOf('last_login_at'); return { ...t, rows: t.rows.map((r: unknown[]) => r.map((v, j) => (j === i ? '' : v))) }; };
+    for (const t of Object.keys(s1.tables)) if (t !== 'audit_log' && t !== 'audit') expect(t === 'users' ? noLoginTime(s2.tables[t]) : s2.tables[t], t).toEqual(t === 'users' ? noLoginTime(s1.tables[t]) : s1.tables[t]);
   });
 
   it('the PC download → from-backup route keeps the same books and the Manager', async () => {
@@ -96,7 +100,8 @@ describe('backup → restore round trip (PC)', () => {
       const tok = JSON.parse(lr.body).token;
       for (const url of ['/api/reports/trial-balance?asOf=2027-03-31', '/api/reports/stock-summary?asOf=2027-03-31', '/api/users', '/api/ledgers']) {
         const got = JSON.parse((await pc.app.inject({ method: 'GET', url, headers: { 'x-stockwell-company': made.id, 'x-stockwell-token': tok } })).body);
-        expect(got, url).toEqual((await as(ctx, ownerTok, 'GET', url)).body);
+        const want = (await as(ctx, ownerTok, 'GET', url)).body;
+        expect(url === '/api/users' ? withoutLoginTimes(got) : got, url).toEqual(url === '/api/users' ? withoutLoginTimes(want) : want);
       }
     } finally { await pc.app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   });

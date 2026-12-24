@@ -1,11 +1,14 @@
 // Stockwell Console (src/console): runs on the account of whoever looks after Stockwell, never a firm's.
-// Deploy: npx wrangler deploy -c wrangler.console.jsonc ; password: npx wrangler secret put CONSOLE_PASSWORD -c wrangler.console.jsonc
+// Deploy: npm run console:deploy (builds the firm's install package too, for the front page's Register); password: npx wrangler secret put CONSOLE_PASSWORD -c wrangler.console.jsonc
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "stockwell-console",
   "main": "src/console/worker.ts",
   "compatibility_date": "2026-07-01",
-  "assets": { "directory": "src/console/public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  // The register steps (src/cloud/install.ts) use node:crypto and Buffer.
+  "compatibility_flags": ["nodejs_compat"],
+  // Built by scripts/build-console.mjs. /_firm/ and /_install/ (the firm's install package) are hidden by the Worker.
+  "assets": { "directory": "dist/console", "binding": "ASSETS", "run_worker_first": ["/api/*", "/_firm/*", "/_install/*"] },
   "durable_objects": { "bindings": [{ "name": "STORE", "class_name": "ConsoleStore" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ConsoleStore"] }],
   // Is each firm's copy answering? Every 15 minutes.

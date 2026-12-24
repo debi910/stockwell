@@ -30,7 +30,7 @@ export interface InstallPackage {
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
-interface Ctx {
+export interface InstallCtx {
   /** Reads this site's own files (env.ASSETS.fetch). */
   readFile: (path: string) => Promise<Response>;
   fetch: Fetch;
@@ -38,10 +38,12 @@ interface Ctx {
   apiBase?: string;
   /** Tests only: another Worker name, so a trial install never touches a real "stockwell". */
   script?: string;
+  /** More settings for the new copy, given at the last step (the console's address and the copy's report key). */
+  extraBindings?: (url: string) => Promise<{ type: 'plain_text' | 'secret_text'; name: string; text: string }[]>;
 }
-const scriptOf = (ctx: Ctx) => ctx.script || SCRIPT_NAME;
+const scriptOf = (ctx: InstallCtx) => ctx.script || SCRIPT_NAME;
 
-async function cf<T>(ctx: Ctx, token: string, path: string, init: RequestInit = {}): Promise<T> {
+async function cf<T>(ctx: InstallCtx, token: string, path: string, init: RequestInit = {}): Promise<T> {
   let r: Response;
   try {
     r = await ctx.fetch((ctx.apiBase || API) + path, { ...init, headers: { authorization: `Bearer ${token}`, ...(init.headers ?? {}) } });
@@ -64,7 +66,7 @@ export function plainError(status: number, errors: { code: number; message: stri
 }
 
 /** Reads the install package that this site carries. */
-export async function loadPackage(ctx: Ctx): Promise<InstallPackage> {
+export async function loadPackage(ctx: InstallCtx): Promise<InstallPackage> {
   const r = await ctx.readFile('/_install/manifest.json');
   if (!r.ok) fail('This Stockwell cannot install new copies. Use the setup page of the site that gave you the link.', 404);
   return r.json() as Promise<InstallPackage>;
@@ -86,7 +88,7 @@ export function suggestName(firm: string): string {
   const s = firm.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '');
   return s.length >= 3 ? s : `firm-${crypto.randomBytes(3).toString('hex')}`;
 }
-const checkName = (n: unknown) => {
+export const checkName = (n: unknown) => {
   const s = typeof n === 'string' ? n.trim().toLowerCase() : '';
   if (!/^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/.test(s)) fail('The web address name may have only small letters, digits and hyphens (3 to 63), not starting or ending with a hyphen.');
   return s;
@@ -98,7 +100,7 @@ export const copyUrl = (subdomain: string, script = SCRIPT_NAME) => `https://${s
  * Step 1: is the code good, which account, and is Stockwell already there? Also gives the account's workers.dev name
  * if it has one (every address on it ends with that name), or a suggestion to make one.
  */
-export async function check(ctx: Ctx, b: { token?: unknown; account?: unknown; firm?: unknown }) {
+export async function check(ctx: InstallCtx, b: { token?: unknown; account?: unknown; firm?: unknown }) {
   const t = token(b);
   await loadPackage(ctx);
   const accounts = await cf<{ id: string; name: string }[]>(ctx, t, '/accounts');
@@ -117,7 +119,7 @@ export async function check(ctx: Ctx, b: { token?: unknown; account?: unknown; f
 }
 
 /** Step 2: make the account's workers.dev name if it has none, then tell Cloudflare which screen files are coming. */
-export async function start(ctx: Ctx, b: { token?: unknown; account?: unknown; name?: unknown }) {
+export async function start(ctx: InstallCtx, b: { token?: unknown; account?: unknown; name?: unknown }) {
   const t = token(b);
   const acc = accountId(b);
   const pkg = await loadPackage(ctx);
@@ -141,7 +143,7 @@ const TYPES: Record<string, string> = {
 };
 
 /** Step 3 (once per bucket Cloudflare asked for): send those screen files. Uses the upload's own pass, not the firm's code. */
-export async function upload(ctx: Ctx, b: { account?: unknown; jwt?: unknown; hashes?: unknown }) {
+export async function upload(ctx: InstallCtx, b: { account?: unknown; jwt?: unknown; hashes?: unknown }) {
   const acc = accountId(b);
   const jwt = typeof b.jwt === 'string' ? b.jwt : fail('The upload pass is missing. Start again.');
   const hashes = Array.isArray(b.hashes) ? b.hashes.map(String) : [];
@@ -165,7 +167,7 @@ export async function upload(ctx: Ctx, b: { account?: unknown; jwt?: unknown; ha
  * nightly backup's timer set. Answers the address and the setup key, which the page hands to the new copy's own
  * first-setup page (in the part of the link after #, which browsers never send anywhere).
  */
-export async function finish(ctx: Ctx, b: { token?: unknown; account?: unknown; jwt?: unknown; subdomain?: unknown }) {
+export async function finish(ctx: InstallCtx, b: { token?: unknown; account?: unknown; jwt?: unknown; subdomain?: unknown }) {
   const t = token(b);
   const acc = accountId(b);
   const jwt = typeof b.jwt === 'string' && b.jwt ? b.jwt : fail('The screens were not uploaded. Start again.');
@@ -174,9 +176,10 @@ export async function finish(ctx: Ctx, b: { token?: unknown; account?: unknown; 
   const code = await ctx.readFile('/_install/worker.js');
   if (!code.ok) fail('This Stockwell cannot install new copies.', 404);
   const setupKey = crypto.randomBytes(18).toString('base64url');
+  const extra = ctx.extraBindings ? await ctx.extraBindings(copyUrl(sub, scriptOf(ctx))) : [];
   const metadata = {
     main_module: 'worker.js',
-    bindings: [...pkg.bindings, { type: 'secret_text', name: 'SETUP_KEY', text: setupKey }],
+    bindings: [...pkg.bindings, { type: 'secret_text', name: 'SETUP_KEY', text: setupKey }, ...extra],
     compatibility_date: pkg.compatibility_date,
     compatibility_flags: pkg.compatibility_flags,
     migrations: pkg.migrations,
@@ -199,7 +202,7 @@ export async function finish(ctx: Ctx, b: { token?: unknown; account?: unknown; 
 }
 
 /** Step 5, asked every few seconds: is the new copy answering yet? (A brand-new address can take a few minutes.) */
-export async function ready(ctx: Ctx, b: { url?: unknown }, allowed: RegExp = /^https:\/\/stockwell\.[a-z0-9-]{3,63}\.workers\.dev$/) {
+export async function ready(ctx: InstallCtx, b: { url?: unknown }, allowed: RegExp = /^https:\/\/stockwell\.[a-z0-9-]{3,63}\.workers\.dev$/) {
   const url = typeof b.url === 'string' ? b.url : '';
   if (!allowed.test(url)) fail('That is not the address of a new Stockwell.');
   try {
@@ -210,7 +213,7 @@ export async function ready(ctx: Ctx, b: { url?: unknown }, allowed: RegExp = /^
 }
 
 /** The wizard's routes: POST /api/install/{check,start,upload,finish,ready}. */
-export async function handleInstall(step: string, body: Record<string, unknown>, ctx: Ctx, readyUrl?: RegExp) {
+export async function handleInstall(step: string, body: Record<string, unknown>, ctx: InstallCtx, readyUrl?: RegExp) {
   switch (step) {
     case 'check': return check(ctx, body);
     case 'start': return start(ctx, body);
