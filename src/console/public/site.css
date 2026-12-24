@@ -90,7 +90,7 @@ table.bill td { padding: 8px 4px; border-bottom: 1px dashed #e6e9ee; }
 .f-wa { right: -64px; top: 60%; }
 .f-gst { left: -24px; top: -26px; }
 .f-login { left: 0; bottom: 4px; animation-delay: -2s; }
-.f-chart { right: -10px; top: -6px; display: block; width: 180px; }
+.f-chart { right: -10px; top: -58px; display: block; width: 180px; }
 .f-chart b { display: block; margin-bottom: 6px; }
 .bars { display: flex; align-items: end; gap: 5px; height: 54px; margin-bottom: 6px; }
 .bars i { flex: 1; height: var(--h); border-radius: 4px 4px 2px 2px; background: linear-gradient(180deg, var(--amber), #e59e1d); transform: scaleY(0); transform-origin: bottom; transition: transform 700ms var(--out); }
