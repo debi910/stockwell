@@ -3,6 +3,7 @@ import { api } from '../api';
 import { Menu, MenuEntry } from '../components/Menu';
 import { isOwner, useBooksVersion, useNav } from '../nav';
 import { formatINR, shortDate } from '../format';
+import { changeMyPassword } from './Settings';
 import { financialYear } from '../../core/dates';
 
 /** Owner-only menu entries: shown to an Owner; for a Billing operator they are hidden, but their key says why. */
@@ -85,6 +86,7 @@ export function Gateway({ active }: { active: boolean }) {
           { label: 'Day Book', hot: 'K', run: go('day-book') },
           { section: 'Utilities' },
           { label: 'Select Company', hot: 'T', run: go('companies') },
+          ...(nav.user ? [{ label: 'Change my password', hot: 'M', run: () => { changeMyPassword(nav); } }] : []),
           ...ownerOnly([{ label: 'Import from Tally', hot: 'I', run: go('import-tally') }, { label: 'Export to Tally (XML)', hot: 'X', run: go('export-companies') }]),
           ...ownerOnly([{ label: 'Backup', hot: 'U', run: go('backup') }]),
           { section: 'Reports' },
@@ -127,6 +129,7 @@ export function AlterMenu() {
   const nav = useNav();
   const go = (kind: string) => () => nav.push({ name: 'master-list', props: { kind, mode: 'alter' } });
   const simple = (kind: string) => () => nav.push({ name: 'simple-masters', props: { kind } });
+  const ownerOnly = useOwnerOnly();
   return (
     <div style={{ padding: 24 }}>
       <Menu title="Alter" entries={[
@@ -137,7 +140,7 @@ export function AlterMenu() {
         { label: 'Stock Group (Company / Brand)', hot: 'S', run: simple('stock-group') },
         { label: 'Stock Item', hot: 'I', run: go('item') },
         { label: 'Unit', run: simple('unit') },
-        { label: 'GST rate of many items', hot: 'T', run: () => nav.push({ name: 'gst-rate' }) },
+        ...ownerOnly([{ label: 'GST rate of many items', hot: 'T', run: () => nav.push({ name: 'gst-rate' }) }]),
         { label: 'Godowns', hot: 'D', run: () => nav.push({ name: 'godowns' }) },
         { section: 'Sales team' },
         { label: 'Salesmen', hot: 'M', run: () => nav.push({ name: 'salesmen' }) },

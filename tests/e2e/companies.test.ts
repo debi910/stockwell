@@ -88,7 +88,7 @@ describe('several companies on the screens', () => {
     await field('Company name').fill('Uniq Oils');
     await page.keyboard.press('Control+a');
     await page.getByRole('option', { name: /Uniq Oils/ }).waitFor();
-    if (onCloud) expect((await call('/api/companies/list')).companies.map((c: any) => c.name)).toContain('Uniq Oils');
+    if (onCloud) expect((await page.evaluate(() => fetch('/api/companies/list').then((r) => r.json()))).companies.map((c: any) => c.name)).toContain('Uniq Oils');
     else expect(fs.existsSync(path.join(dir, 'data', 'Companies', '100002', 'stockwell.db'))).toBe(true);
     await page.keyboard.press('Escape');
     await gateway();
@@ -110,7 +110,7 @@ describe('several companies on the screens', () => {
     await page.getByRole('button', { name: 'Open', exact: true }).click();
     await gateway();
     expect(await page.locator('.topbar .company').innerText()).toBe('Bhoi Telecom Books');
-    const id = (await call('/api/companies/list')).companies.find((c: any) => c.name === 'Bhoi Telecom Books').id;
+    const id = (onCloud ? await page.evaluate(() => fetch('/api/companies/list').then((r) => r.json())) : await call('/api/companies/list')).companies.find((c: any) => c.name === 'Bhoi Telecom Books').id;
     // Asked from the browser itself: in the cloud the login for the new company is the browser's own cookie.
     const ledgers = await (await page.request.get(`${base}/api/ledgers`, { headers: { 'x-stockwell-company': id } })).json();
     expect(ledgers.find((l: any) => l.name === 'Cash').balance).toBe(200000);

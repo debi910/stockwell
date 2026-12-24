@@ -71,6 +71,8 @@ export class Directory extends DurableObject<CloudEnv> {
         id INTEGER PRIMARY KEY, customer TEXT NOT NULL REFERENCES customers(id), label TEXT NOT NULL,
         hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used TEXT NOT NULL DEFAULT '')`);
     if (!sql.exec(`PRAGMA table_info(copy_keys)`).toArray().some((r) => r.name === 'made_by')) sql.exec(`ALTER TABLE copy_keys ADD COLUMN made_by TEXT NOT NULL DEFAULT ''`);
+    // Each office PC's letter (A, B, …) in its offline bill numbers (SXA/2026-27/1), so two PCs never number alike.
+    if (!sql.exec(`PRAGMA table_info(copy_keys)`).toArray().some((r) => r.name === 'mark')) sql.exec(`ALTER TABLE copy_keys ADD COLUMN mark TEXT NOT NULL DEFAULT ''`);
     // The firm's own settings made from the screens: the Google Drive connection, the backup key made at setup.
     sql.exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
   }
@@ -396,7 +398,7 @@ export class Directory extends DurableObject<CloudEnv> {
    * The office PC brings the code: a right one gives that PC its copy key (once). Wrong codes are counted for the
    * whole service: after 20 in 15 minutes every waiting code is cancelled, so guessing one is hopeless.
    */
-  async claimLinkCode(raw: string, label: string): Promise<{ key: string } | { error: string }> {
+  async claimLinkCode(raw: string, label: string): Promise<{ key: string; pc?: string } | { error: string }> {
     const code = String(raw ?? '').replace(/\D/g, '');
     const now = Date.now();
     const fails = JSON.parse(this.setting('link_fails') ?? '{"n":0,"since":0}') as { n: number; since: number };
@@ -414,7 +416,23 @@ export class Directory extends DurableObject<CloudEnv> {
     const name = String(label ?? '').trim().slice(0, 60);
     if (/ \(Windows app\)$/.test(name)) this.sql.exec(`DELETE FROM copy_keys WHERE customer=? AND label=?`, x.customer, name);
     const made = await this.addCopyKey(x.customer, label, x.by);
-    return { key: made.key };
+    const pc = await this.copyKeyMark(made.key);
+    return { key: made.key, ...(pc ? { pc } : {}) };
+  }
+
+  /**
+   * A PC copy key's own letter (its mark in that PC's offline bill numbers: SXA/2026-27/1), or null. Given on first
+   * ask: the first letter no other key of the customer has (a PC linked again usually gets its old letter back).
+   */
+  async copyKeyMark(key: string): Promise<string | null> {
+    if (typeof key !== 'string' || !/^swc_[0-9a-f]{48}$/.test(key)) return null;
+    const r = this.sql.exec(`SELECT id, customer, mark FROM copy_keys WHERE hash=?`, await sha256(key)).toArray()[0];
+    if (!r) return null;
+    if (r.mark) return String(r.mark);
+    const used = new Set(this.sql.exec(`SELECT mark FROM copy_keys WHERE customer=? AND id<>?`, r.customer, r.id).toArray().map((x) => String(x.mark)));
+    const mark = 'ABCDEFGHJKLMNPQRSTUVWYZ'.split('').find((l) => !used.has(l)) ?? null;
+    if (mark) this.sql.exec(`UPDATE copy_keys SET mark=? WHERE id=?`, mark, r.id);
+    return mark;
   }
 
   /** The customer a PC copy key belongs to (and notes its use), or null. A paused customer gets nothing. */

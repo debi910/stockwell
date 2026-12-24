@@ -17,7 +17,7 @@ export interface CloudCopySettings {
   dir: string;
 }
 export interface CloudCopyRun { at: string; ok: boolean; companies: { id: string; name: string; file?: string; bytes?: number; vouchers?: number; restoreTested?: boolean; error?: string }[]; error?: string }
-export interface CloudCopyState extends CloudCopySettings { last?: CloudCopyRun; lastGood?: string }
+export interface CloudCopyState extends CloudCopySettings { last?: CloudCopyRun; lastGood?: string; /** This PC's own mark from the cloud (a letter), in its offline bill numbers: SXA/2026-27/1. */ pc?: string }
 
 const SETTINGS_FILE = 'cloud-copy.json';
 export const KEEP_HOURLY = 48;
@@ -94,7 +94,8 @@ export class CloudCopy {
   set(input: Partial<CloudCopySettings> & { keepKey?: boolean }) {
     const before = this.state();
     const next = checkCopySettings({ ...input, key: input.keepKey && !input.key ? before.key : input.key });
-    this.save({ ...before, ...next });
+    // Another key is another PC's: its mark comes with the next copy.
+    this.save({ ...before, ...next, ...(next.key !== before.key ? { pc: undefined } : {}) });
     this.schedule();
     return this.view();
   }
@@ -111,11 +112,11 @@ export class CloudCopy {
     try {
       r = await this.fetchImpl(`${url}/api/copy/link`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, label: String(input.label ?? '').trim() || 'Office PC' }), signal: AbortSignal.timeout(30_000) });
     } catch (e) { return fail(`Cannot reach Stockwell Cloud at ${url} (${(e as Error).message}). Check the address and the internet on this PC.`); }
-    let data: { key?: string; error?: string } = {};
+    let data: { key?: string; error?: string; pc?: unknown } = {};
     try { data = await r.json(); } catch { /* not JSON */ }
     if (!r.ok || !data.key) fail(data.error ?? `Stockwell Cloud answered ${r.status}. Check the address.`);
     const before = this.state();
-    this.save({ ...before, ...checkCopySettings({ on: true, url, key: data.key, dir: before.dir }) });
+    this.save({ ...before, ...checkCopySettings({ on: true, url, key: data.key, dir: before.dir }), pc: pcMark(data.pc) });
     this.schedule();
     return this.run().then(() => this.view(), () => this.view());
   }
@@ -177,6 +178,7 @@ export class CloudCopy {
     const s = this.state();
     const now = new Date();
     const run: CloudCopyRun = { at: now.toISOString(), ok: false, companies: [] };
+    let mark: string | undefined;
     try {
       if (!s.url || !s.key) fail('Set Stockwell Cloud\'s address and the PC copy key first.');
       const get = async (p: string) => {
@@ -191,7 +193,8 @@ export class CloudCopy {
         }
         return r;
       };
-      const list = (await (await get('/api/copy/companies')).json()) as { companies: { id: string; name: string }[] };
+      const list = (await (await get('/api/copy/companies')).json()) as { companies: { id: string; name: string }[]; pc?: unknown };
+      mark = pcMark(list.pc);
       const root = this.folder(s);
       for (const c of list.companies) {
         const row: CloudCopyRun['companies'][number] = { id: c.id, name: c.name };
@@ -242,7 +245,16 @@ export class CloudCopy {
       run.error = (e as Error).message;
     }
     const latest = this.state();
-    this.save({ ...latest, last: run, ...(run.ok ? { lastGood: run.at } : {}) });
+    this.save({ ...latest, last: run, ...(run.ok ? { lastGood: run.at } : {}), ...(mark ? { pc: mark } : {}) });
     return run;
   }
+
+  /** This PC's mark for its offline bill numbers ('' until the cloud has told it). */
+  pcMark(): string { return this.state().pc ?? ''; }
+}
+
+/** The PC's mark as the cloud sends it: one capital letter, or nothing. */
+function pcMark(v: unknown): string | undefined {
+  const t = String(v ?? '');
+  return /^[A-Z]$/.test(t) ? t : undefined;
 }

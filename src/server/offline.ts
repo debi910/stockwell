@@ -93,10 +93,14 @@ export class Outbox {
   }
 }
 
-/** The next number of the offline series of a voucher type: SX/2026-27/1, RX/2026-27/1, … */
-export function offlineNumber(books: Books, type: VoucherType, date: string): string {
+/**
+ * The next number of the offline series of a voucher type: SXA/2026-27/1, RXA/2026-27/1, … where A is this PC's own
+ * letter from the cloud, so two office PCs billing without internet at the same time never give out the same number.
+ * (SX/2026-27/1 until the PC has had its mark, on its first copy after linking.)
+ */
+export function offlineNumber(books: Books, type: VoucherType, date: string, pc = ''): string {
   const fy = financialYear(date).label;
-  const head = `${VOUCHER_TYPES[type].prefix}X/${fy}/`;
+  const head = `${VOUCHER_TYPES[type].prefix}X${/^[A-Z]$/.test(pc) ? pc : ''}/${fy}/`;
   const rows = books.db.prepare(`SELECT number FROM vouchers WHERE type=? AND number LIKE ?`).all(type, `${head}%`) as { number: string }[];
   let n = 0;
   for (const r of rows) { const k = Number(r.number.slice(head.length)); if (Number.isInteger(k) && k > n) n = k; }
@@ -116,7 +120,7 @@ const ALWAYS = new Set(['/api/login', '/api/logout', '/api/client-error', '/api/
  * Wraps the PC server: lets through what may be done offline, gives new vouchers their offline number, and notes
  * each new entry in the outbox.
  */
-export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outbox; onChange?: () => void }): Fetch {
+export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outbox; onChange?: () => void; pcMark?: () => string }): Fetch {
   return async (req, env) => {
     const url = new URL(req.url);
     const p = url.pathname;
@@ -140,7 +144,7 @@ export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outb
       const type = String(b.type ?? '') as VoucherType;
       const real = Object.prototype.hasOwnProperty.call(VOUCHER_TYPES, type) && !VOUCHER_TYPES[type].memo && b.optional !== true;
       const input: Record<string, unknown> = { ...b, clientKey: typeof b.clientKey === 'string' && b.clientKey ? b.clientKey : `pc-${randomUUID()}` };
-      if (real && typeof b.date === 'string') input.number = offlineNumber(company.books, type, b.date);
+      if (real && typeof b.date === 'string') input.number = offlineNumber(company.books, type, b.date, o.pcMark?.() ?? '');
       const res = await send(input);
       if (res.ok) {
         const v = await res.clone().json() as { id: number; number: string };

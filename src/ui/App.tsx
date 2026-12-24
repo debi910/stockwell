@@ -6,7 +6,7 @@ import { api, downloadText, saveTextFile, desktop, getToken, setToken, whenLogge
 import { CompanyPicker, type CompanyRow } from './screens/Companies';
 import { AskPanel } from './components/Ask';
 import { OfflineNote } from './components/Offline';
-import { DepthContext, KeyAction, Nav, NavContext, Screen, keyName, reportList } from './nav';
+import { DepthContext, KeyAction, Nav, NavContext, Screen, keyName, reportList, unsavedWork } from './nav';
 import { VOUCHER_LABEL, parseDate, shortDate, todayISO } from './format';
 import { TYPE_KEYS } from './screens/Voucher';
 import { SCREENS, screenTitle } from './screens';
@@ -312,6 +312,27 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
     setScreenKeysState(drop);
     setTitles(drop);
     for (const d of Object.keys(handlers.current)) if (Number(d) >= depth) handlers.current[Number(d)] = null;
+    for (const d of Object.keys(keySlots.current)) if (Number(d) >= depth) delete keySlots.current[Number(d)];
+    for (const d of Object.keys(handlerSlots.current)) if (Number(d) >= depth) delete handlerSlots.current[Number(d)];
+  };
+  // A screen may set its keys from more than one place (Accept from one hook, Delete from another): each place keeps
+  // its own share, and the screen's keys are all of them together, so one never wipes out the other.
+  const keySlots = useRef<Record<number, Map<string, KeyAction[]>>>({});
+  const handlerSlots = useRef<Record<number, Map<string, (e: KeyboardEvent) => boolean | void>>>({});
+  const setKeysIn = (d: number, k: KeyAction[], slot = '') => {
+    const m = (keySlots.current[d] ??= new Map());
+    m.set(slot, k);
+    // The same key from two places: the one set last (the screen around a part) wins, as before.
+    const byKey = new Map<string, KeyAction>();
+    for (const a of [...m.values()].flat()) { byKey.delete(a.key); byKey.set(a.key, a); }
+    const all = [...byKey.values()];
+    setScreenKeysState((s) => ({ ...s, [d]: all }));
+  };
+  const registerIn = (d: number, h: ((e: KeyboardEvent) => boolean | void) | null, slot = '') => {
+    const m = (handlerSlots.current[d] ??= new Map());
+    if (h) m.set(slot, h); else m.delete(slot);
+    const list = [...m.values()];
+    handlers.current[d] = list.length ? (e) => { for (const f of list) if (f(e)) return true; return false; } : null;
   };
   const nav: Nav = useMemo(() => ({
     stack,
@@ -323,10 +344,16 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
     toast: (text, error) => (error ? toast.error(text, { id: 'sw-error', duration: 6000 }) : (toast.dismiss('sw-error'), toast.success(text))),
     user,
     company, meta, refreshCompany, workDate, setWorkDate,
-    openCompany: (id: string) => openCompany(id),
-    setScreenKeys: (d, k) => setScreenKeysState((s) => ({ ...s, [d]: k })),
+    openCompany: (id: string) => {
+      // Another company closes every open screen: a half-filled voucher would be lost without a word.
+      const lost = [...new Set(unsavedWork.values())];
+      if (!lost.length || id === getCompany()) { openCompany(id); return; }
+      confirmBox(`Open another company? The ${lost.join(' and ')} you are typing is not saved and will be lost.`, { yes: 'Open it', no: 'Keep typing' })
+        .then((y) => { if (y) { unsavedWork.clear(); openCompany(id); } });
+    },
+    setScreenKeys: (d, k, slot) => setKeysIn(d, k, slot),
     setTitle: (d, t) => setTitles((s) => (s[d] === t ? s : { ...s, [d]: t })),
-    registerHandler: (d, h) => { handlers.current[d] = h; },
+    registerHandler: (d, h, slot) => registerIn(d, h, slot),
     depth: 0,
   }), [stack, company, meta, refreshCompany, workDate, user, openCompany]);
 
@@ -399,16 +426,20 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
   const cloud = meta?.host === 'cloud';
   useEffect(() => {
     let seen = -1;
+    let seenCompany: number | undefined;
     let busy = false;
     const poll = async () => {
       // In the cloud every request counts against the free daily allowance: a hidden window does not ask.
       if (busy || (cloud && document.visibilityState === 'hidden')) return;
       busy = true;
       try {
-        const { v, pcs } = await api.get('/api/changes');
+        const { v, pcs, c } = await api.get('/api/changes');
         setPcs(pcs ?? 0);
         if (seen >= 0 && v !== seen) window.dispatchEvent(new Event('stockwell:changed'));
+        // Company settings changed (here or by someone else): every screen uses the current GSTIN, state and limits.
+        if (seenCompany !== undefined && c !== seenCompany) refreshCompany().catch(() => {});
         seen = v;
+        seenCompany = c;
       } catch { /* the server is busy or restarting; try again next time */ } finally { busy = false; }
     };
     poll(); // know where the books stand from the start, so the first change is not missed
@@ -417,7 +448,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
     const back = () => { if (document.visibilityState === 'visible') poll(); };
     if (cloud) { document.addEventListener('visibilitychange', back); window.addEventListener('focus', back); }
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', back); window.removeEventListener('focus', back); };
-  }, [cloud]);
+  }, [cloud, refreshCompany]);
 
   const globalKeys: KeyAction[] = [
     { key: 'F2', label: 'Date', run: () => setAskDate(true) },
@@ -502,7 +533,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
             return (
               <DepthContext.Provider key={`${i}-${s.name}-${s.uid ?? 0}`} value={i}>
                 <div data-depth={i} style={{ display: i === top ? 'block' : 'none', height: '100%' }}>
-                  <ErrorBoundary onBack={() => nav.pop()} onError={() => { handlers.current[i] = null; setScreenKeysState((k) => ({ ...k, [i]: [] })); }}>
+                  <ErrorBoundary onBack={() => nav.pop()} onError={() => { handlers.current[i] = null; delete handlerSlots.current[i]; delete keySlots.current[i]; setScreenKeysState((k) => ({ ...k, [i]: [] })); }}>
                     {C ? <C {...(s.props ?? {})} active={i === top} /> : <div className="empty-state">Unknown screen {s.name}</div>}
                   </ErrorBoundary>
                 </div>

@@ -2,6 +2,7 @@
 import { useMemo, useState } from 'react';
 import { Menu } from '../components/Menu';
 import { isOwner, useNav, useScreenKeys, type Nav } from '../nav';
+import { changeMyPassword } from './Settings';
 
 /** Voucher types grouped the way TallyPrime's F10 list groups them, with their keys. */
 const GROUPS: { section: string; types: [string, string, string][] }[] = [
@@ -86,6 +87,7 @@ const DESTS: Dest[] = [
   { label: 'Company Features (F11)', group: 'Company', open: screen('features'), owner: true },
   { label: 'Company Settings', group: 'Company', open: screen('company'), owner: true },
   { label: 'Users and Passwords', group: 'Company', open: screen('users'), owner: true },
+  { label: 'Change my password', group: 'Company', open: (nav) => { if (nav.user) changeMyPassword(nav); else nav.toast('Logins are off: there is no password to change.', true); } },
   { label: 'Backup / Restore', group: 'Data', open: screen('backup'), owner: true },
   { label: 'Import from Tally', group: 'Data', open: screen('import-tally'), owner: true },
   { label: 'Export to Tally (XML)', group: 'Data', open: screen('export-companies'), owner: true },
@@ -122,7 +124,7 @@ export function GoTo() {
               <span>{d.label}</span><span className="subtle">{d.group}</span>
             </div>
           ))}
-          {!list.length && <div className="subtle" style={{ padding: 8 }}>{locked ? `${locked.label} is for the Owner only.` : 'Nothing matches.'}</div>}
+          {!list.length && <div className="subtle" style={{ padding: 8 }}>{locked ? `${locked.label} is for the Owner or Manager only.` : 'Nothing matches.'}</div>}
         </div>
       </div>
     </div>

@@ -162,7 +162,11 @@ async function pcCopy(req: Request, url: URL, env: CloudEnv): Promise<Response> 
     return json(r.status, { ...(r.body ?? {}), ...(r.kept ? { kept: r.kept } : {}) });
   }
   if (req.method !== 'GET') return json(405, { error: 'Only reading is allowed with a PC copy key.' });
-  if (url.pathname === '/api/copy/companies') return json(200, { companies: companies.map((c) => ({ id: c.id, name: c.name })) });
+  if (url.pathname === '/api/copy/companies') {
+    // pc: this PC's letter for its offline bill numbers, so two PCs never number alike.
+    const pc = await dir.copyKeyMark(auth.slice(7).trim());
+    return json(200, { companies: companies.map((c) => ({ id: c.id, name: c.name })), ...(pc ? { pc } : {}) });
+  }
   const m = /^\/api\/copy\/companies\/(\d{6})$/.exec(url.pathname);
   if (!m || !companies.some((c) => c.id === m[1])) return json(404, { error: 'That company was not found.' });
   const bytes = await companyOf(env, m[1]).packed(m[1]);
@@ -177,15 +181,19 @@ async function copyLink(req: Request, env: CloudEnv): Promise<Response> {
   try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood. Please try again.' }); }
   const label = typeof b.label === 'string' && b.label.trim() ? b.label.trim().slice(0, 60) : 'Office PC';
   const got = await directoryOf(env).claimLinkCode(typeof b.code === 'string' ? b.code : String(b.code ?? ''), label);
-  return 'key' in got ? json(200, { key: got.key }) : json(403, { error: got.error });
+  return 'key' in got ? json(200, { key: got.key, ...(got.pc ? { pc: got.pc } : {}) }) : json(403, { error: got.error });
 }
 
 async function companyList(req: Request, env: CloudEnv, asked: string | null): Promise<Response> {
   const dir = directoryOf(env);
   const customer = (asked && COMPANY_ID.test(asked) ? await dir.customerOf(asked) : null) ?? MAIN_CUSTOMER;
   const listed = await dir.list(customer);
-  const infos = await Promise.all(listed.map(async (c) => (await companyOf(env, c.id).info(c.id, loginToken(req, c.id))) as CompanyInfo | null));
-  const companies = infos.map((x, i) => x ?? { id: listed[i].id, name: listed[i].name, books_from: '', gstin: '', city: '', folder: '', vouchers: null, last_entry: null, error: 'Could not be opened.' });
+  // Only the companies this browser is logged in to: nobody learns the firm's (or another firm's) company names
+  // without a login, as the login page shows none either.
+  const mine = listed.filter((c) => loginToken(req, c.id));
+  const infos = await Promise.all(mine.map(async (c) => (await companyOf(env, c.id).info(c.id, loginToken(req, c.id))) as CompanyInfo | null));
+  const companies = infos.map((x, i) => x ?? { id: mine[i].id, name: mine[i].name, books_from: '', gstin: '', city: '', folder: '', vouchers: null, last_entry: null, error: 'Could not be opened.' })
+    .filter((x) => x.vouchers !== null || 'error' in x);
   const current = asked && companies.some((c) => c.id === asked) ? asked : companies[0]?.id ?? null;
   return json(200, { multi: true, current, companies });
 }
@@ -204,8 +212,19 @@ async function cloudLogin(req: Request, env: CloudEnv): Promise<Response> {
   if (!listed.length) return json(404, { error: 'Stockwell is not set up yet. Ask whoever runs it to make the first company.', code: 'no-company' });
   const has = await Promise.all(listed.map((c) => companyOf(env, c.id).hasLogin(c.id, name).catch(() => false)));
   // An unknown name is still tried in one company, so the answer takes as long and wrong tries are still counted.
-  const tryIn = listed.filter((_, i) => has[i]);
-  if (!tryIn.length) tryIn.push(listed[0]);
+  let tryIn = listed.filter((_, i) => has[i]);
+  if (!tryIn.length) {
+    // A login switched off everywhere is tried where it exists, so the answer can say it is switched off.
+    const off = await Promise.all(listed.map((c) => companyOf(env, c.id).hasLogin(c.id, name, true).catch(() => false)));
+    tryIn.push(listed[off.indexOf(true)] ?? listed[0]);
+  }
+  // A person whose password differs from one company to another: where the password is right, only those companies
+  // are logged in to, so the others do not count a wrong try (which would lock the name out there). When it is right
+  // nowhere, every company counts it, as before.
+  if (tryIn.length > 1) {
+    const right = await Promise.all(tryIn.map((c) => companyOf(env, c.id).passwordMatches(c.id, name, b.password as string).catch(() => false)));
+    if (right.some(Boolean)) tryIn = tryIn.filter((_, i) => right[i]);
+  }
   const body = JSON.stringify({ name, password: b.password, code: b.code });
   const tries = await Promise.all(tryIn.map(async (c) => {
     const fwd = new Request(new URL('/api/login', req.url), { method: 'POST', headers: req.headers, body });
@@ -216,7 +235,7 @@ async function cloudLogin(req: Request, env: CloudEnv): Promise<Response> {
   const ok = tries.filter((t) => t.r.ok && t.data?.user);
   if (!ok.length) {
     // The clearest refusal: a two-step code asked for, then a lock-out, then a plain wrong password.
-    const pick = tries.find((t) => t.data?.code === 'two-step') ?? tries.find((t) => /Wait/.test(t.data?.error ?? '')) ?? tries[0];
+    const pick = tries.find((t) => t.data?.code === 'two-step') ?? tries.find((t) => /Wait/.test(t.data?.error ?? '')) ?? tries.find((t) => t.data?.code === 'disabled') ?? tries[0];
     return json(pick.r.status === 200 ? 401 : pick.r.status, pick.data ?? { error: 'Wrong name or password.' });
   }
   const res = json(200, { user: ok[0].data.user, companies: ok.map((t) => ({ id: t.c.id, name: t.c.name, role: t.data.user.role })) });

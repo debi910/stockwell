@@ -53,7 +53,14 @@ export const Combo = forwardRef<HTMLInputElement, Props>(function Combo(
   // What the user typed is kept while the list is open; otherwise (or when nothing was typed yet, e.g. the
   // default Cash account arriving after the screen opened) the box shows the chosen master's name.
   const typed = useRef(false);
-  useEffect(() => { if (!open || !typed.current) setText(current?.label ?? ''); }, [current?.label, open]);
+  useEffect(() => {
+    if (open && typed.current) return;
+    setText(current?.label ?? '');
+    // A name filled in while the cursor is already in the box (the party's salesman, picked a moment ago) is
+    // highlighted, as on entering the box, so typing replaces it instead of adding to it.
+    const el = inputRef.current;
+    if (el && document.activeElement === el && !typed.current) setTimeout(() => { if (document.activeElement === el && !typed.current) el.select(); }, 0);
+  }, [current?.label, open]);
 
   const filtered = useMemo(() => {
     const t = text.trim().toLowerCase();

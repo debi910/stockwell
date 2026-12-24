@@ -85,11 +85,30 @@ describe('users and passwords', () => {
     await expect(login('Papa', 'secret1')).rejects.toThrow(/Too many wrong tries/);
   });
 
-  it('ends open logins when a password changes', async () => {
+  it('ends open logins when a password changes, except the one that changed its own', async () => {
     const papa = await ctx.call('POST', '/api/users', { name: 'Papa', role: 'owner', password: 'secret1' });
     const t = await login('Papa', 'secret1');
+    const other = await login('Papa', 'secret1');
     await as(t, 'PUT', `/api/users/${papa.id}`, { password: 'secret2' });
-    expect((await as(t, 'GET', '/api/ledgers')).status).toBe(401);
+    expect((await as(other, 'GET', '/api/ledgers')).status).toBe(401);
+    expect((await as(t, 'GET', '/api/ledgers')).status).toBe(200);
+  });
+
+  it('lets anyone change their own password with the current one, and says when a login is switched off', async () => {
+    await ctx.call('POST', '/api/users', { name: 'Papa', role: 'owner', password: 'secret1' });
+    const owner = await login('Papa', 'secret1');
+    const ravi = (await as(owner, 'POST', '/api/users', { name: 'Ravi', role: 'operator', password: 'ravi-pass-1' })).body;
+    const r = await login('Ravi', 'ravi-pass-1');
+    const r2 = await login('Ravi', 'ravi-pass-1');
+    expect((await as(r, 'PUT', '/api/me/password', { current: 'wrong-one', password: 'ravi-new-2' })).status).toBe(400);
+    expect((await as(r, 'PUT', '/api/me/password', { current: 'ravi-pass-1', password: 'ravi-new-2' })).status).toBe(200);
+    expect((await as(r, 'GET', '/api/ledgers')).status).toBe(200);
+    expect((await as(r2, 'GET', '/api/ledgers')).status).toBe(401);
+    await expect(login('Ravi', 'ravi-pass-1')).rejects.toThrow(/Wrong/);
+    // A Billing operator still cannot change anyone's login through Users and Passwords, nor switch off their own.
+    expect((await as(r, 'PUT', `/api/users/${ravi.id}`, { role: 'owner' })).status).toBe(403);
+    expect((await as(owner, 'PUT', `/api/users/${ravi.id}`, { active: false })).status).toBe(200);
+    await expect(login('Ravi', 'ravi-new-2')).rejects.toThrow(/switched off/);
   });
 
   it('prints with a one-use pass, never the login token in the link', async () => {

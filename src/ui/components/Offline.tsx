@@ -51,7 +51,7 @@ export function OfflineNote() {
             <p className="hint">
               {st.online
                 ? 'What was made on this PC goes up to Stockwell Cloud by itself. Continue on the cloud when you are ready: everyone then sees the same books.'
-                : 'These are the books as they were in Stockwell Cloud a few minutes before the internet went. New bills, receipts and other vouchers, and new parties and items, can be made here. They go up to Stockwell Cloud by themselves when the internet is back. Bills made here are numbered in their own series (SX/…), so their numbers never clash with the cloud\'s. Changing older entries and settings waits for the internet.'}
+                : 'These are the books as they were in Stockwell Cloud a few minutes before the internet went. New bills, receipts and other vouchers, and new parties and items, can be made here. They go up to Stockwell Cloud by themselves when the internet is back. Bills made here are numbered in this PC\'s own series (SXA/…, with this PC\'s letter), so their numbers never clash with the cloud\'s or another PC\'s. Changing older entries and settings waits for the internet.'}
             </p>
             {st.recent.length > 0 && (
               <table className="r" style={{ width: '100%', marginTop: 8 }}>
