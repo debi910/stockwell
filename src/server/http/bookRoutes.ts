@@ -28,6 +28,9 @@ export interface BookRouteOptions {
   shareLinks?: boolean;
   /** Checked before a new login is made: the cloud's plan may limit how many users a company has. */
   beforeUserCreate?(site: Site): Promise<void> | void;
+  /** After a login's password was changed or it was switched off or on: the cloud does the same in the firm's other
+   *  companies (one login opens them all). by: who made the change. */
+  afterUserChange?(site: Site, c: { by: { id: number; name: string; role: string }; name: string; patch: { password?: string; active?: boolean } }): Promise<void> | void;
   /** More for the screens in /api/meta (the cloud's licence state). */
   metaExtras?(site: Site): Promise<Record<string, unknown>> | Record<string, unknown>;
 }
@@ -86,9 +89,22 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
   r.post('/api/users', async (req) => { await opts.beforeUserCreate?.(req.site); return users.create(req.body as never); });
   r.put('/api/users/:id', async (req) => {
     const id = Number((req.params as Q).id);
+    const patch = (req.body ?? {}) as { active?: unknown; password?: unknown; role?: unknown };
+    const self = req.user?.id === id;
+    if (self && patch.active === false) throw new BooksError('You cannot switch off your own login. Ask an Owner.');
     // Switching a disabled login back on counts against the plan's users, like a new one.
-    if ((req.body as { active?: unknown } | null)?.active === true && !users.get(id).active) await opts.beforeUserCreate?.(req.site);
-    return users.update(id, req.body as never);
+    if (patch.active === true && !users.get(id).active) await opts.beforeUserCreate?.(req.site);
+    const before = users.get(id);
+    const after = users.update(id, req.body as never, self ? req.token : null);
+    if (req.user) await opts.afterUserChange?.(req.site, { by: req.user, name: before.name, patch: { ...(typeof patch.password === 'string' ? { password: patch.password } : {}), ...(typeof patch.active === 'boolean' ? { active: patch.active } : {}) } });
+    return after;
+  });
+  // Anyone logged in changes their own password (a Billing operator too), with the current one.
+  r.put('/api/me/password', async (req) => {
+    const b = (req.body ?? {}) as { current?: unknown; password?: unknown };
+    const u = await users.changeOwnPassword(me(req).id, b.current, b.password, req.token);
+    await opts.afterUserChange?.(req.site, { by: req.user!, name: u.name, patch: { password: b.password as string } });
+    return { ok: true };
   });
 
   // The whole company as one .swbk file (not locked): the Owner keeps it, or brings it in elsewhere
@@ -126,13 +142,29 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
     const now = Date.now();
     lastSeen.set(req.ip, now);
     for (const [ip, t] of lastSeen) if (now - t > 20_000) lastSeen.delete(ip);
-    return { v: (books.db.prepare(`SELECT COALESCE(MAX(id),0) AS v FROM audit`).get() as { v: number }).v, pcs: lastSeen.size };
+    // c: a short fingerprint of the company settings (one row), so open screens pick up a change made elsewhere.
+    let c = 5381;
+    for (const ch of JSON.stringify(books.company())) c = ((c * 33) ^ ch.charCodeAt(0)) >>> 0;
+    return { v: (books.db.prepare(`SELECT COALESCE(MAX(id),0) AS v FROM audit`).get() as { v: number }).v, pcs: lastSeen.size, c };
   });
   r.get('/api/company', async (req) => ({
     ...books.company(), fy: financialYear(todayISO()), ...(opts.companyExtras?.(req.site) ?? { default_backup_dir: '', backup_subfolder: '' }),
+    // The main PC's folders mean nothing on another PC, and are not for every PC on the network to read.
+    ...(opts.host === 'pc' && !req.isLocal ? { backup_dir: '', cloud_backup_dir: '', default_backup_dir: '' } : {}),
     id: req.site.id,
   }));
-  r.put('/api/company', async (req) => books.updateCompany(req.body as Record<string, never>));
+  r.put('/api/company', async (req) => {
+    // _before: the settings as the screen showed them, for the fields it changes. If someone else changed one of
+    // those meanwhile, the save is refused, so nobody's change is silently undone (the lock date above all).
+    const { _before, ...patch } = (req.body ?? {}) as Record<string, unknown> & { _before?: Record<string, unknown> };
+    if (_before && typeof _before === 'object') {
+      const now = books.company() as unknown as Record<string, unknown>;
+      const same = (a: unknown, b: unknown) => String(a ?? '').trim() === String(b ?? '').trim() || (a !== '' && b !== '' && a != null && b != null && Number(a) === Number(b));
+      const clash = Object.keys(patch).filter((k) => k in _before && k in now && !same(_before[k], now[k]) && !same(patch[k], now[k]));
+      if (clash.length) throw new BooksError(`Someone else changed ${clash.map((k) => k.replace(/_/g, ' ')).join(', ')} after you opened this screen. Press Esc and open it again to see their change, then make yours.`);
+    }
+    return books.updateCompany(patch as Record<string, never>);
+  });
 
   // ----- accounting masters -----
   r.get('/api/groups', async () => books.groups());

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { api, blankWindow, openWhatsApp } from '../api';
 import { isOwner, useKeyBar, useNav, useScreenKeys, useTitle, useBooksVersion, reportList } from '../nav';
 import { confirmBox } from '../components/Dialog';
@@ -84,8 +84,13 @@ export function DayBook({ active }: { active: boolean }) {
   const { sel, setSel } = useRows(rows, (r) => nav.push({ name: 'voucher', props: { type: r.type, id: r.id } }));
   const reload = () => api.get(dayBookUrl).then(setRows);
   const cur = rows[sel];
+  // The row chosen as of the latest render: a key pressed the instant a row is clicked acts on that row, never on
+  // the one the key bar was last set up with.
+  const curRef = useRef<any>(cur);
+  curRef.current = cur;
   // TallyPrime's Day Book keys: Alt+2 duplicate, Alt+X cancel, Alt+D delete the selected voucher.
   const act = async (what: 'dup' | 'cancel' | 'delete') => {
+    const cur = curRef.current;
     if (!cur) return;
     if (what === 'dup') { nav.push({ name: 'voucher', props: { type: cur.type, copyFrom: cur.id } }); return; }
     const label = `${VOUCHER_LABEL[cur.type]} ${cur.number}`;
@@ -103,7 +108,7 @@ export function DayBook({ active }: { active: boolean }) {
     { key: 'Alt+F2', label: 'Period', run: () => (document.querySelector('[aria-label="From date"]') as HTMLInputElement)?.focus() },
     { key: 'Alt+2', label: 'Duplicate', run: () => act('dup'), disabled: !cur },
     ...(owner ? [{ key: 'Alt+X', label: 'Cancel voucher', run: () => act('cancel'), disabled: !cur || !!cur?.cancelled }, { key: 'Alt+D', label: 'Delete', run: () => act('delete'), disabled: !cur }]
-      : [{ key: 'Alt+X', label: 'Cancel voucher', hidden: true, run: () => nav.toast('Only an Owner can cancel or delete a voucher.', true) }, { key: 'Alt+D', label: 'Delete', hidden: true, run: () => nav.toast('Only an Owner can cancel or delete a voucher.', true) }]),
+      : [{ key: 'Alt+X', label: 'Cancel voucher', hidden: true, run: () => nav.toast('Only an Owner or Manager can cancel or delete a voucher.', true) }, { key: 'Alt+D', label: 'Delete', hidden: true, run: () => nav.toast('Only an Owner or Manager can cancel or delete a voucher.', true) }]),
   ], [cur, owner, range]);
   // Orders, notes, memoranda and optional vouchers are listed but are not money in the books.
   const BOOK_TYPES = ['sales', 'purchase', 'credit_note', 'debit_note', 'receipt', 'payment', 'contra', 'journal'];

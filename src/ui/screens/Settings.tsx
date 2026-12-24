@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, isCloud, desktop, downloadFile, openExternal, saveTextFile, setToken, getToken, getCompany } from '../api';
 import { Row, Select, Text } from '../components/Field';
 import { confirmBox, promptBox } from '../components/Dialog';
 import { LinkOfficePc } from './BackupSetup';
-import { isRealOwner, ROLE_LABEL, useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle } from '../nav';
+import { isRealOwner, ROLE_LABEL, useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle, type Nav } from '../nav';
 import { formatINR, rupeesText, shortDate, paiseOf } from '../format';
 
 function useSave(save: () => void | Promise<void>) {
@@ -17,25 +17,41 @@ function useSave(save: () => void | Promise<void>) {
 // ---------------- Company settings (F3) ----------------
 export function CompanySettings() {
   const nav = useNav();
-  const [c, setC] = useState<any>({ ...nav.company, ewb_rupees: rupeesText(nav.company.ewb_threshold) });
+  const shown = (x: any) => ({ ...x, ewb_rupees: rupeesText(x.ewb_threshold) });
+  // What the screen opened with: only the fields changed from it are sent, with their old values, so two people
+  // changing different settings both keep their change, and a change made meanwhile is never silently undone.
+  const [base, setBase] = useState<any>(() => shown(nav.company));
+  const [c, setC] = useState<any>(() => shown(nav.company));
+  const touched = useRef(false);
+  useEffect(() => {
+    api.get('/api/company').then((fresh) => { setBase(shown(fresh)); if (!touched.current) setC(shown(fresh)); }).catch(() => {});
+  }, []);
   const cloud = nav.meta?.host === 'cloud';
   useTitle('Company Alteration');
-  const set = (k: string) => (v: any) => setC((x: any) => ({ ...x, [k]: v }));
+  const set = (k: string) => (v: any) => { touched.current = true; setC((x: any) => ({ ...x, [k]: v })); };
   const save = useCallback(async () => {
-    try {
-      const { fy, ewb_rupees, ...rest } = c;
-      await api.put('/api/company', {
+    const out = (x: any) => {
+      const { fy, ewb_rupees, ...rest } = x;
+      return {
         ...rest,
         ewb_threshold: paiseOf(Number(ewb_rupees) || 0),
-        msme_interest_rate: Number(c.msme_interest_rate) || 0,
-        expiry_alert_days: Number(c.expiry_alert_days) || 0,
-        backup_every_hours: Number(c.backup_every_hours) || 0,
-      });
+        msme_interest_rate: Number(x.msme_interest_rate) || 0,
+        expiry_alert_days: Number(x.expiry_alert_days) || 0,
+        backup_every_hours: Number(x.backup_every_hours) || 0,
+      };
+    };
+    const now = out(c);
+    const was = out(base);
+    const patch: Record<string, unknown> = {};
+    const before: Record<string, unknown> = {};
+    for (const k of Object.keys(now)) if (String(now[k] ?? '') !== String(was[k] ?? '')) { patch[k] = now[k]; before[k] = was[k]; }
+    try {
+      if (Object.keys(patch).length) await api.put('/api/company', { ...patch, _before: before });
       await nav.refreshCompany();
-      nav.toast('Company details saved');
+      nav.toast(Object.keys(patch).length ? 'Company details saved' : 'Nothing was changed');
       nav.pop();
     } catch (e: any) { nav.toast(e.message, true); }
-  }, [c, nav]);
+  }, [c, base, nav]);
   useSave(save);
   // Backups are made by the main PC, so folders are picked there (a folder on this PC means nothing to the main PC).
   const [mode, setMode] = useState<'main' | 'client' | 'cloud' | ''>('');
@@ -180,6 +196,32 @@ function SupportPanel({ owner, users }: { owner: boolean; users: any[] }) {
   );
 }
 
+/** A new password, typed twice so a typo cannot lock the person out. null when they cancel. */
+async function newPasswordTwice(label: string, toast: (m: string, bad?: boolean) => void): Promise<string | null> {
+  for (;;) {
+    const p = await promptBox(label, { secret: true });
+    if (!p) return null;
+    if (p.length < 6) { toast('A password must be at least 6 characters.', true); continue; }
+    const again = await promptBox('Type the new password again', { secret: true });
+    if (again === null) return null;
+    if (again === p) return p;
+    toast('The two passwords were not the same. Type them again.', true);
+  }
+}
+
+/** Anyone logged in (a Billing operator too) changes their own password, with the current one. Stays logged in here. */
+export async function changeMyPassword(nav: Nav): Promise<boolean> {
+  const current = await promptBox('Your current password', { secret: true });
+  if (!current) return false;
+  const p = await newPasswordTwice('Your new password (at least 6 characters)', nav.toast);
+  if (!p) return false;
+  try {
+    await api.put('/api/me/password', { current, password: p });
+    nav.toast(isCloud() ? 'Password changed, in every company you log in to. Your other open logins have ended.' : 'Password changed. Your other open logins have ended.');
+    return true;
+  } catch (e: any) { nav.toast(e.message, true); return false; }
+}
+
 // ---------------- Users and passwords ----------------
 export function UsersScreen({ active }: { active: boolean }) {
   const nav = useNav();
@@ -202,8 +244,14 @@ export function UsersScreen({ active }: { active: boolean }) {
     try { await api.put(`/api/users/${id}`, patch); load(); nav.toast('Saved'); } catch (e: any) { nav.toast(e.message, true); }
   };
   const resetPassword = async (u: any) => {
-    const p = await promptBox(`New password for ${u.name}`, { secret: true });
+    if (u.id === nav.user?.id) { if (await changeMyPassword(nav)) load(); return; }
+    const p = await newPasswordTwice(`New password for ${u.name}${isCloud() ? ' (in every company they log in to)' : ''}`, nav.toast);
     if (p) update(u.id, { password: p });
+  };
+  const toggleActive = async (u: any) => {
+    const every = isCloud() ? ' in every company of the firm where you look after their login' : '';
+    if (u.active && !(await confirmBox(`Switch off ${u.name}'s login${every}? They are logged out now and cannot log in until it is switched on again.`, { yes: 'Switch off', danger: true }))) return;
+    update(u.id, { active: !u.active });
   };
   const setEmail = async (u: any) => {
     const e = await promptBox(`Email for ${u.name}: a code is sent there if the password is forgotten (needs the firm's Gmail connected in Alerts). Leave it empty for none.`, { value: u.email ?? '' });
@@ -241,10 +289,10 @@ export function UsersScreen({ active }: { active: boolean }) {
                   <button className="btn small" onClick={() => resetPassword(u)}>Change password</button>{' '}
                   {isCloud() && <><button className="btn small" onClick={() => setEmail(u)}>{u.email ? 'Change email' : 'Add email'}</button>{' '}</>}
                   {!!u.two_step && <><button className="btn small" onClick={() => switchOffTwoStep(u)}>Switch off two-step</button>{' '}</>}
-                  {u.id !== nav.user?.id && <button className="btn small" onClick={() => update(u.id, { active: !u.active })}>{u.active ? 'Disable' : 'Enable'}</button>}
+                  {u.id !== nav.user?.id && <button className="btn small" onClick={() => toggleActive(u)}>{u.active ? 'Disable' : 'Enable'}</button>}
                   {isRealOwner(nav) && u.id !== nav.user?.id && (
                     <select className="f small" aria-label={`Role of ${u.name}`} value={u.role} style={{ marginLeft: 6, width: 'auto' }}
-                      onChange={async (e) => { if (await confirmBox(`Make ${u.name} ${ROLE_LABEL[e.target.value]}? They are logged out and log in again with the new role.`)) update(u.id, { role: e.target.value }); }}>
+                      onChange={async (e) => { const role = e.target.value; if (await confirmBox(`Make ${u.name} ${ROLE_LABEL[role]}? They are logged out and log in again with the new role.`)) update(u.id, { role }); }}>
                       {Object.entries(ROLE_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                     </select>
                   )}

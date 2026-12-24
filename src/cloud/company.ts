@@ -9,7 +9,10 @@ import { DurableSqlDb, type DurableStorageLike } from '../server/sql/durable';
 import { Users, type Role } from '../server/users';
 import { Router, cookieName, securityHeaders, type Host, type Site } from '../server/http/router';
 import { bookRoutes } from '../server/http/bookRoutes';
-import { financialYear, todayISO } from '../core/dates';
+import { addDays, financialYear, todayISO } from '../core/dates';
+
+/** How far back an entry sent up by an office PC (made without internet) may be dated. */
+const OFFLINE_BACK_DAYS = 7;
 import { companyOf, directoryOf, type CloudEnv } from './env';
 import { bringIn, copyUsers, fileFromBody, finishBringIn, fingerprint, freeName, packSnapshot, restoreBegin, restoreCheck, restorePiece, restorePlan, snapshotFingerprint, takeSnapshot, unpackSnapshot, USER_COPY_COLUMNS, type RestorePiece, type UserCopy } from '../server/snapshot';
 import { rebuildTotalsPart, totalsDiffer } from '../server/totals';
@@ -319,6 +322,48 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     } catch (e) { return { done: false, error: (e as Error).message }; }
   }
 
+  /**
+   * A login's password was changed, or it was switched off or on, in another company of the firm (see afterUserChange):
+   * the same here, when the person who made it may do that here too (an Owner here; a Manager here for a Billing
+   * operator; anyone for their own password). Written in the edit log with the company it came from.
+   */
+  async followLogin(id: string, c: { by: string; name: string; patch: { password?: string; active?: boolean }; from: string }): Promise<boolean> {
+    if (!this.exists() || this.moveJob()) return false;
+    const { users, books } = this.open(id);
+    const low = (x: string) => String(x ?? '').trim().toLowerCase();
+    const list = users.list();
+    const target = list.find((u) => low(u.name) === low(c.name));
+    const by = list.find((u) => low(u.name) === low(c.by) && u.active);
+    if (!target || !by) return false;
+    const self = target.id === by.id;
+    const may = by.role === 'owner' || (by.role === 'manager' && (target.role === 'operator' || self)) || (self && c.patch.active === undefined);
+    if (!may) return false;
+    const patch: { password?: string; active?: boolean } = {};
+    if (c.patch.password !== undefined) patch.password = c.patch.password;
+    // Never the last Owner switched off here, and never one switched on beyond the plan's users.
+    if (c.patch.active !== undefined && !!target.active !== c.patch.active) {
+      if (c.patch.active) {
+        const l = await this.licenceNow(id);
+        const n = (books.db.prepare(`SELECT COUNT(*) n FROM users WHERE active=1`).get() as { n: number }).n;
+        if (l?.max_users == null || n < l.max_users) patch.active = true;
+      } else patch.active = false;
+    }
+    if (!Object.keys(patch).length) return false;
+    try {
+      this.ctx.storage.transactionSync(() => {
+        users.update(target.id, patch);
+        books.audit('user', target.id, 'update-in-other-company', { name: target.name, by: by.name, company: c.from, ...(patch.active !== undefined ? { active: patch.active } : {}), passwordChanged: patch.password !== undefined });
+      });
+      return true;
+    } catch { return false; }
+  }
+
+  /** Whether the password is right for this login here, without counting a wrong try (the cloud login asks first). */
+  async passwordMatches(id: string, name: string, password: string): Promise<boolean> {
+    if (!this.exists() || this.moveJob()) return false;
+    return this.open(id).users.passwordMatches(name, password);
+  }
+
   /** A login's own email, for a forgotten-password code (empty when it has none, or is switched off). */
   loginEmail(id: string, name: string): string {
     if (!this.exists()) return '';
@@ -475,10 +520,10 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
   }
 
   /** Whether this company has an active login with this exact name (the cloud login asks before trying a password). */
-  hasLogin(id: string, name: string): boolean {
+  hasLogin(id: string, name: string, evenOff = false): boolean {
     if (!this.exists() || typeof name !== 'string') return false;
     const { books } = this.open(id);
-    return !!books.db.prepare(`SELECT 1 FROM users WHERE name=? AND active=1`).get(name.trim());
+    return !!books.db.prepare(`SELECT 1 FROM users WHERE name=? ${evenOff ? '' : 'AND active=1'}`).get(name.trim());
   }
 
   info(id: string, token?: string | null): CompanyInfo | null {
@@ -505,8 +550,45 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
   private async offlineSaving(id: string, origin: string, o: { user: string; kind: 'voucher' | 'ledger' | 'item'; input: Record<string, unknown> }): Promise<{ status: number; body: any; kept?: { id: number; number: string } }> {
     if (!this.exists()) return { status: 404, body: { error: 'That company was not found.' } };
     const site = this.open(id);
+    /** Keeps a bill that cannot be saved as an optional voucher (outside the books), with the reason. */
+    const keep = (who: string, why: string) => {
+      const narration = `[Made on the office PC without internet by ${who}${o.input.number ? `, numbered ${o.input.number}` : ''}. Not saved because: ${why} Check it and make it regular (Ctrl+L), or delete it.] ${String(o.input.narration ?? '')}`.slice(0, 500);
+      const rest: Record<string, unknown> = { ...o.input };
+      delete rest.number;
+      const v = site.books.createVoucher({ ...rest, optional: true, narration } as never) as unknown as { id: number; number: string };
+      site.books.audit('voucher', v.id, 'offline-kept-optional', { by: who, number: o.input.number ?? '', why });
+      return { id: v.id, number: v.number };
+    };
+    // What an office PC sends is a day's work made while the internet was down: dated in the last few days, and
+    // numbered in an office PC's own series (SX…/…) or not at all. Anything else (an old date, a regular number) is
+    // not taken into the books on the key's word alone: it is kept as an optional voucher for an Owner to check.
+    if (o.kind === 'voucher') {
+      const date = String(o.input.date ?? '');
+      const num = o.input.number === undefined || o.input.number === null ? '' : String(o.input.number);
+      const odd = !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < addDays(todayISO(), -OFFLINE_BACK_DAYS) ? `It is dated ${date || 'without a date'}, more than ${OFFLINE_BACK_DAYS} days back for an entry made without internet.`
+        : num && !/^[A-Z]{1,4}X[A-Z]?\//.test(num) ? `Its number ${num} is not in an office PC's own series.` : '';
+      if (odd) {
+        try { return { status: 400, body: { error: odd }, kept: keep(o.user || 'someone', odd) }; } catch (e) { return { status: 400, body: { error: `${odd} ${(e as Error).message}` } }; }
+      }
+    }
     const user = site.users.list().find((u) => u.name === o.user && u.active);
-    if (!user) return { status: 403, body: { error: `${o.user || 'The person who made it'} has no active login in Stockwell Cloud.` } };
+    if (!user) {
+      // The maker's login was switched off online meanwhile (or never was here). What they made is not lost: a bill
+      // is kept as an optional voucher with the reason, and a party or item is made as it was, for an Owner to check.
+      const who = o.user || 'someone';
+      const why = `${who} has no active login in Stockwell Cloud (it may have been switched off).`;
+      try {
+        if (o.kind === 'voucher') return { status: 403, body: { error: why }, kept: keep(who, why) };
+        const name = typeof o.input?.name === 'string' ? o.input.name.trim().toLowerCase() : '';
+        const same = ((o.kind === 'ledger' ? site.books.ledgers() : site.books.items()) as unknown as { id: number; name: string }[]).find((x) => x.name.toLowerCase() === name);
+        if (same) return { status: 200, body: same };
+        const made = (o.kind === 'ledger' ? site.books.createLedger(o.input as never) : site.books.createItem(o.input as never)) as unknown as { id: number };
+        site.books.audit(o.kind, made.id, 'offline-made', { by: who, why });
+        return { status: 200, body: made };
+      } catch (e) {
+        return { status: 403, body: { error: `${why} ${(e as Error).message}` } };
+      }
+    }
     const token = site.users.sessionFor(user.name);
     if (!token) return { status: 403, body: { error: 'Could not log in as the person who made it.' } };
     const path = o.kind === 'voucher' ? '/api/vouchers' : o.kind === 'ledger' ? '/api/ledgers' : '/api/items';
@@ -527,13 +609,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       if (res.ok || o.kind !== 'voucher' || res.status >= 500 || ['licence-paused', 'licence-ended', 'moved'].includes(body?.code)) return { status: res.status, body };
       // Refused: keep it as an optional voucher with the reason, made directly (it does not touch the books).
       try {
-        const why = String(body?.error ?? 'refused').slice(0, 200);
-        const narration = `[Made on the office PC without internet by ${user.name}${o.input.number ? `, numbered ${o.input.number}` : ''}. Not saved because: ${why} Check it and make it regular (Ctrl+L), or delete it.] ${String(o.input.narration ?? '')}`.slice(0, 500);
-        const rest: Record<string, unknown> = { ...o.input };
-        delete rest.number;
-        const v = site.books.createVoucher({ ...rest, optional: true, narration } as never) as unknown as { id: number; number: string };
-        site.books.audit('voucher', v.id, 'offline-kept-optional', { by: user.name, number: o.input.number ?? '', why });
-        return { status: res.status, body, kept: { id: v.id, number: v.number } };
+        return { status: res.status, body, kept: keep(user.name, String(body?.error ?? 'refused').slice(0, 200)) };
       } catch { return { status: res.status, body }; }
     } finally {
       site.users.logout(token);
@@ -684,6 +760,18 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       metaExtras: async (site) => {
         const l = await this.licenceNow(site.id);
         return { licence: l ? { state: l.state, plan: l.plan, valid_until: l.valid_until } : null };
+      },
+      // One login opens every company of the firm: a new password, or switching a login off or on, is done in the
+      // firm's other companies too, wherever the person who made the change may make it there.
+      afterUserChange: async (site, c) => {
+        if (c.patch.password === undefined && c.patch.active === undefined) return;
+        const dir = directoryOf(env);
+        // A request for a new password is answered once one is set.
+        if (c.patch.password !== undefined) await dir.passwordHelped(c.name).catch(() => {});
+        this.customer ??= await dir.customerOf(site.id);
+        const others = (await dir.list(this.customer ?? undefined)).filter((x) => x.id !== site.id);
+        await Promise.all(others.map((x) => companyOf(env, x.id).followLogin(x.id, { by: c.by.name, name: c.name, patch: c.patch, from: site.books.company().name })
+          .catch((e) => console.error(`[follow login ${x.id}]`, (e as Error)?.message ?? e))));
       },
       // The plan may limit how many people log in to a company.
       beforeUserCreate: async (site) => {

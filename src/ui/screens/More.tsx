@@ -1,5 +1,5 @@
 // Registers, analysis and the other TallyPrime reports added in v0.2, plus godowns, bulk GST rate change and F11 features.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { Combo } from '../components/Combo';
 import { Row, Select, Text, YesNo } from '../components/Field';
@@ -526,18 +526,29 @@ export function GstRateChange({ active }: { active: boolean }) {
 // ---------------- F11 Features ----------------
 export function Features() {
   const nav = useNav();
-  const c = nav.company;
-  const [f, setF] = useState({ allow_negative_stock: !!c.allow_negative_stock, gst_filing: c.gst_filing ?? 'monthly', price_levels: c.price_levels ?? '', expiry_alert_days: String(c.expiry_alert_days ?? 30) });
+  const shown = (c: any) => ({ allow_negative_stock: !!c.allow_negative_stock, gst_filing: c.gst_filing ?? 'monthly', price_levels: c.price_levels ?? '', expiry_alert_days: String(c.expiry_alert_days ?? 30) });
+  const [f, setFState] = useState(() => shown(nav.company));
+  // Only the features changed here are sent, with what they were, so someone else's change made meanwhile stays.
+  const [base, setBase] = useState(() => shown(nav.company));
+  const touched = useRef(false);
+  const setF = (v: ReturnType<typeof shown>) => { touched.current = true; setFState(v); };
+  useEffect(() => { api.get('/api/company').then((c) => { setBase(shown(c)); if (!touched.current) setFState(shown(c)); }).catch(() => {}); }, []);
   useTitle('Company Features (F11)');
   const save = async () => {
+    const out = (x: ReturnType<typeof shown>) => ({ allow_negative_stock: x.allow_negative_stock ? 1 : 0, gst_filing: x.gst_filing, price_levels: x.price_levels, expiry_alert_days: Number(x.expiry_alert_days) || 0 });
+    const now: Record<string, unknown> = out(f);
+    const was: Record<string, unknown> = out(base);
+    const patch: Record<string, unknown> = {};
+    const before: Record<string, unknown> = {};
+    for (const k of Object.keys(now)) if (String(now[k]) !== String(was[k])) { patch[k] = now[k]; before[k] = was[k]; }
     try {
-      await api.put('/api/company', { allow_negative_stock: f.allow_negative_stock ? 1 : 0, gst_filing: f.gst_filing, price_levels: f.price_levels, expiry_alert_days: Number(f.expiry_alert_days) || 0 });
+      if (Object.keys(patch).length) await api.put('/api/company', { ...patch, _before: before });
       await nav.refreshCompany();
       nav.toast('Features saved. Reopen open screens to see price levels.');
       nav.pop();
     } catch (e: any) { nav.toast(e.message, true); }
   };
-  useKeyBar([{ key: 'Ctrl+A', label: 'Accept', run: save }], [f]);
+  useKeyBar([{ key: 'Ctrl+A', label: 'Accept', run: save }], [f, base]);
   useScreenKeys((e) => { if (e.ctrlKey && e.key.toLowerCase() === 'a') { save(); return true; } return false; });
   return (
     <div className="form" data-form style={{ maxWidth: 680 }}>

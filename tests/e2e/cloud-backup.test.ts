@@ -26,6 +26,13 @@ async function raw(path: string, init: { method?: string; body?: unknown; cookie
   return res;
 }
 const asJson = async (r: Response) => ({ status: r.status, body: await r.json() });
+
+/** The firm's companies as the Owner, logged in, sees them (without a login the list names none). */
+async function firmIds(): Promise<string[]> {
+  const r = await fetch(srv.base + '/api/cloud/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(CLOUD_OWNER) });
+  const cookie = r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+  return (await (await fetch(srv.base + '/api/companies/list', { headers: { cookie } })).json()).companies.map((c: any) => c.id);
+}
 async function cookieFor(name: string, password: string) {
   const r = await raw('/api/login', { body: { name, password } });
   return r.headers.getSetCookie()[0].split(';')[0];
@@ -83,7 +90,7 @@ describe.runIf(onCloud)('Stockwell Cloud backups', () => {
     expect(r.body.drill).toMatchObject({ ok: true, place: 'Google Drive' });
     expect(r.body.drill.checked).toMatchObject({ vouchers: 2, users: 2 });
     // No scratch company is made.
-    expect((await asJson(await raw('/api/companies/list'))).body.companies.map((c: any) => c.id)).toEqual(['100000']);
+    expect((await firmIds())).toEqual(['100000']);
   });
 
   it('lets the Owner download the books as one file, and keeps it from a Billing operator', async () => {
@@ -160,12 +167,12 @@ describe.runIf(onCloud)('Stockwell Cloud backups', () => {
 
   it('brings back a locked nightly copy with its key, and leaves nothing behind when the key is wrong', async () => {
     const nightlyCopy = newestFile([...fake.github.assets.values()]).bytes.toString('base64');
-    const before = (await asJson(await raw('/api/companies/list'))).body.companies.length;
+    const before = (await firmIds()).length;
     const wrong = await asJson(await raw('/api/companies/from-backup', { body: { data: nightlyCopy, key: 'WRNG-KEY0-ABCD-EFGH-JKLM-NPQR-STUV-WXYZ' }, cookie: owner }));
     expect(wrong.status).toBe(400);
     expect(wrong.body.error).toMatch(/Wrong backup key/);
     expect((await asJson(await raw('/api/companies/from-backup', { body: { data: nightlyCopy }, cookie: owner }))).body.error).toMatch(/locked/);
-    expect((await asJson(await raw('/api/companies/list'))).body.companies.length).toBe(before);
+    expect((await firmIds()).length).toBe(before);
     const ok = await asJson(await raw('/api/companies/from-backup', { body: { data: nightlyCopy, key: KEY.toLowerCase(), name: 'Samal Restored' }, cookie: owner }));
     expect(ok.status).toBe(200);
     expect(ok.body).toMatchObject({ name: 'Samal Restored', vouchers: 2, addedLogin: false });
@@ -191,7 +198,7 @@ describe.runIf(onCloud)('Stockwell Cloud backups', () => {
       const run = JSON.parse((await pc.app.inject({ method: 'POST', url: '/api/cloud-copy/now', payload: {} as never })).body);
       expect(run.error).toBeUndefined();
       expect(run.ok).toBe(true);
-      const cloudIds = (await asJson(await raw('/api/companies/list'))).body.companies.map((c: any) => c.id);
+      const cloudIds = (await firmIds());
       expect(run.companies.map((c: any) => c.id)).toEqual(cloudIds);
       for (const c of run.companies) {
         expect(fs.existsSync(c.file)).toBe(true);

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 
 export interface Screen {
   name: string;
@@ -31,9 +31,10 @@ export interface Nav {
   openCompany(id: string): void;
   workDate: string;
   setWorkDate(d: string): void;
-  setScreenKeys(depth: number, keys: KeyAction[]): void;
+  /** slot: which part of the screen these keys come from (each hook has its own; they are shown together). */
+  setScreenKeys(depth: number, keys: KeyAction[], slot?: string): void;
   setTitle(depth: number, title: string): void;
-  registerHandler(depth: number, h: ((e: KeyboardEvent) => boolean | void) | null): void;
+  registerHandler(depth: number, h: ((e: KeyboardEvent) => boolean | void) | null, slot?: string): void;
   depth: number;
 }
 
@@ -46,15 +47,27 @@ export function useNav(): Nav & { depth: number } {
   return { ...nav, depth };
 }
 
+/** Work typed but not saved yet, on any open screen (a half-filled voucher): leaving the company asks first. */
+export const unsavedWork = new Map<string, string>();
+/** Notes this screen's unsaved work while `dirty` is true (label: what would be lost, e.g. "Sales voucher"). */
+export function useUnsaved(dirty: boolean, label: string) {
+  const id = useId();
+  useEffect(() => {
+    if (dirty) unsavedWork.set(id, label); else unsavedWork.delete(id);
+    return () => { unsavedWork.delete(id); };
+  }, [dirty, label, id]);
+}
+
 /** Register a keyboard handler for the screen on top; return true when the key was used. */
 export function useScreenKeys(handler: (e: KeyboardEvent) => boolean | void) {
   const nav = useContext(NavContext);
   const depth = useContext(DepthContext);
   const ref = useRef(handler);
   ref.current = handler;
+  const slot = useId();
   useEffect(() => {
-    nav.registerHandler(depth, (e) => ref.current(e));
-    return () => nav.registerHandler(depth, null);
+    nav.registerHandler(depth, (e) => ref.current(e), slot);
+    return () => nav.registerHandler(depth, null, slot);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [depth]);
 }
@@ -63,8 +76,9 @@ export function useScreenKeys(handler: (e: KeyboardEvent) => boolean | void) {
 export function useKeyBar(keys: KeyAction[], deps: unknown[]) {
   const nav = useContext(NavContext);
   const depth = useContext(DepthContext);
+  const slot = useId();
   useEffect(() => {
-    nav.setScreenKeys(depth, keys);
+    nav.setScreenKeys(depth, keys, slot);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 }

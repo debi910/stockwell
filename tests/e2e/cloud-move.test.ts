@@ -18,6 +18,13 @@ async function raw(path: string, init: { method?: string; body?: unknown; cookie
   });
 }
 const asJson = async (r: Response) => ({ status: r.status, body: await r.json() });
+
+/** The firm's companies as the Owner, logged in, sees them (without a login the list names none). */
+async function firmIds(): Promise<string[]> {
+  const r = await fetch(srv.base + '/api/cloud/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(CLOUD_OWNER) });
+  const cookie = r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+  return (await (await fetch(srv.base + '/api/companies/list', { headers: { cookie } })).json()).companies.map((c: any) => c.id);
+}
 async function cookieFor(name: string, password: string, company?: string) {
   const r = await raw('/api/login', { body: { name, password }, company });
   expect(r.status, `login ${name}`).toBe(200);
@@ -58,7 +65,7 @@ describe.runIf(onCloud)('moving big books up in parts', () => {
     expect(r.status).toBe(200);
     expect(r.body.moving).toMatchObject({ id: '100001', name: 'Samal Moved', state: 'moving' });
     expect(r.body.moving.nights_left).toBeGreaterThan(0);
-    const list = async () => (await asJson(await raw('/api/companies/list'))).body.companies.map((c: any) => c.id);
+    const list = async () => (await firmIds());
     expect(await list()).toEqual(['100000']);
     const op = await cookieFor('Billing', 'bill-pass-1');
     expect((await raw('/api/companies/moving', { cookie: op })).status).toBe(403);
@@ -124,9 +131,9 @@ describe.runIf(onCloud)('stopping a move', () => {
       await panel.waitFor({ state: 'detached' });
     } finally { await browser.close(); }
     expect((await asJson(await raw('/api/companies/moving', { cookie: owner }))).body).toEqual([]);
-    expect((await asJson(await raw('/api/companies/list'))).body.companies.map((c: any) => c.id)).toEqual(['100000']);
+    expect((await firmIds())).toEqual(['100000']);
     expect((await raw('/api/companies/moving/100001', { method: 'DELETE', cookie: owner })).status).toBe(400);
     await wait(2500); // a part booked before the stop must not bring it back
-    expect((await asJson(await raw('/api/companies/list'))).body.companies.map((c: any) => c.id)).toEqual(['100000']);
+    expect((await firmIds())).toEqual(['100000']);
   }, 60_000);
 });

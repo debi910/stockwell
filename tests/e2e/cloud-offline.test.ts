@@ -64,7 +64,7 @@ describe.runIf(onCloud)('Windows app without internet', () => {
   it('makes bills, a receipt and a new party offline, in their own number series', async () => {
     const s = await local('POST', '/api/vouchers', ravi, { type: 'sales', date: today, partyId: ids.ramesh, lines: [{ itemId: ids.ghee, qty: 2, rate: 60000 }] });
     expect(s.status, JSON.stringify(s.body)).toBe(200);
-    expect(s.body.number).toBe(`SX/${fy}/1`);
+    expect(s.body.number).toBe(`SXA/${fy}/1`);
     first = s.body.id;
     // Corrected before it went up: the correction is what goes.
     const fix = await local('PUT', `/api/vouchers/${first}`, ravi, { type: 'sales', date: today, partyId: ids.ramesh, lines: [{ itemId: ids.ghee, qty: 3, rate: 60000 }] });
@@ -73,10 +73,10 @@ describe.runIf(onCloud)('Windows app without internet', () => {
     const mart = await local('POST', '/api/ledgers', ravi, { name: 'Offline Mart', group_id: groups.find((x: any) => x.name === 'Sundry Debtors').id });
     expect(mart.status).toBe(200);
     const s2 = await local('POST', '/api/vouchers', ravi, { type: 'sales', date: today, partyId: mart.body.id, lines: [{ itemId: ids.ghee, qty: 1, rate: 60000 }] });
-    expect(s2.body.number).toBe(`SX/${fy}/2`);
+    expect(s2.body.number).toBe(`SXA/${fy}/2`);
     second = s2.body.id;
     const rc = await local('POST', '/api/vouchers', ravi, { type: 'receipt', date: today, accountId: ids.bank, entries: [{ ledgerId: mart.body.id, amount: 30000 }] });
-    expect(rc.body.number).toBe(`RX/${fy}/1`);
+    expect(rc.body.number).toBe(`RXA/${fy}/1`);
     // A bill that the cloud will refuse: online, the rest of the stock is sold meanwhile.
     const big = await local('POST', '/api/vouchers', ravi, { type: 'sales', date: today, partyId: ids.ramesh, lines: [{ itemId: ids.ghee, qty: 12, rate: 60000 }] });
     expect(big.status, JSON.stringify(big.body)).toBe(200);
@@ -107,7 +107,7 @@ describe.runIf(onCloud)('Windows app without internet', () => {
       expect(await pill.innerText()).toMatch(/5 to send/);
       await pill.click();
       const box = page.getByRole('dialog', { name: 'Working without internet' });
-      await box.getByText(`SX/${fy}/1`).waitFor();
+      await box.getByText(`SXA/${fy}/1`).waitFor();
       await box.getByText('Offline Mart').first().waitFor();
       await page.waitForTimeout(400);
       await page.screenshot({ path: '/mnt/project-files/screens-dec5/offline-pc.png' }).catch(() => {});
@@ -144,22 +144,22 @@ describe.runIf(onCloud)('Windows app without internet', () => {
     const st = (await local('GET', '/api/offline/status', ravi)).body;
     expect(st.waiting).toBe(0);
     const by = (n: string) => st.recent.find((r: any) => r.number === n);
-    expect(by(`SX/${fy}/1`)).toMatchObject({ state: 'sent', user: 'Ravi' });
-    expect(by(`SX/${fy}/2`)).toMatchObject({ state: 'sent' });
-    expect(by(`RX/${fy}/1`)).toMatchObject({ state: 'sent' });
-    const kept = by(`SX/${fy}/3`);
+    expect(by(`SXA/${fy}/1`)).toMatchObject({ state: 'sent', user: 'Ravi' });
+    expect(by(`SXA/${fy}/2`)).toMatchObject({ state: 'sent' });
+    expect(by(`RXA/${fy}/1`)).toMatchObject({ state: 'sent' });
+    const kept = by(`SXA/${fy}/3`);
     expect(kept).toMatchObject({ state: 'kept' });
     expect(kept.error).toMatch(/stock/i);
 
     // In the cloud: each once, with the offline numbers, the new party, and the corrected quantity.
     const book = await srv.call(`/api/reports/day-book?from=${today}&asOf=${today}`, undefined, 'GET');
     const nums = book.map((v: any) => v.number).sort();
-    expect(nums.filter((n: string) => n === `SX/${fy}/1`)).toHaveLength(1);
-    expect(nums).toEqual(expect.arrayContaining([`S/${fy}/1`, `S/${fy}/2`, `SX/${fy}/1`, `SX/${fy}/2`, `RX/${fy}/1`]));
-    const sx1 = book.find((v: any) => v.number === `SX/${fy}/1`);
+    expect(nums.filter((n: string) => n === `SXA/${fy}/1`)).toHaveLength(1);
+    expect(nums).toEqual(expect.arrayContaining([`S/${fy}/1`, `S/${fy}/2`, `SXA/${fy}/1`, `SXA/${fy}/2`, `RXA/${fy}/1`]));
+    const sx1 = book.find((v: any) => v.number === `SXA/${fy}/1`);
     expect(sx1.total).toBe(201600);
-    expect(book.find((v: any) => v.number === `SX/${fy}/2`).particulars).toBe('Offline Mart');
-    const opt = book.find((v: any) => v.optional && /office PC without internet by Ravi, numbered SX\//.test(v.narration));
+    expect(book.find((v: any) => v.number === `SXA/${fy}/2`).particulars).toBe('Offline Mart');
+    const opt = book.find((v: any) => v.optional && /office PC without internet by Ravi, numbered SXA\//.test(v.narration));
     expect(opt).toBeTruthy();
     // The regular series has no gap: the next online bill is S/…/3.
     const next = await srv.call('/api/vouchers', { type: 'sales', date: today, partyId: ids.ramesh, lines: [{ itemId: ids.ghee, qty: 1, rate: 60000 }] });

@@ -91,7 +91,8 @@ export class Users {
     })();
   }
 
-  update(id: number, patch: { role?: Role; active?: boolean; password?: string; twoStep?: boolean; email?: string }): User {
+  /** keepToken: the login making the change, when it changes its own password (it stays logged in; others end). */
+  update(id: number, patch: { role?: Role; active?: boolean; password?: string; twoStep?: boolean; email?: string }, keepToken?: string | null): User {
     if (!patch || typeof patch !== 'object') fail('Nothing to change.');
     const before = this.get(id);
     const role = patch.role ?? before.role;
@@ -119,12 +120,34 @@ export class Users {
       this.books.audit('user', id, 'update', { role, active, passwordChanged: patch.password !== undefined, ...(email !== undefined ? { email } : {}), ...(twoStepOff ? { twoStep: 'off' } : {}) });
     })();
     // A new password, a new role, a disabled login or two-step switched off ends that user's open sessions.
-    if (!active || patch.password !== undefined || role !== before.role || twoStepOff) this.endSessions(id);
+    if (!active || role !== before.role || twoStepOff) this.endSessions(id);
+    else if (patch.password !== undefined) this.endSessions(id, keepToken);
     return this.get(id);
   }
 
-  private endSessions(uid: number) {
-    this.db.prepare(`DELETE FROM sessions WHERE uid=?`).run(uid);
+  /** Ends a user's open logins, except the one given (the person who just changed their own password). */
+  private endSessions(uid: number, keepToken?: string | null) {
+    if (keepToken) this.db.prepare(`DELETE FROM sessions WHERE uid=? AND key<>?`).run(uid, tokenKey(keepToken));
+    else this.db.prepare(`DELETE FROM sessions WHERE uid=?`).run(uid);
+  }
+
+  /** Whether this active login's password is right. Counts no wrong try (the cloud login asks this first; see worker.ts). */
+  async passwordMatches(name: unknown, password: unknown): Promise<boolean> {
+    const n = typeof name === 'string' ? name.trim() : '';
+    const p = typeof password === 'string' ? password : '';
+    const row = this.db.prepare(`SELECT salt, hash FROM users WHERE name=? AND active=1`).get(n) as { salt: string; hash: string } | undefined;
+    const hash = await hashAsync(p, row?.salt ?? DUMMY_SALT());
+    return !!row && crypto.timingSafeEqual(Buffer.from(row.hash, 'hex'), Buffer.from(hash, 'hex'));
+  }
+
+  /** A user changes their own password: the current one must be right. Their other open logins end; this one stays. */
+  async changeOwnPassword(uid: number, current: unknown, password: unknown, keepToken?: string | null): Promise<User> {
+    const u = this.get(uid);
+    if (typeof current !== 'string' || !current) fail('Type your current password.');
+    if (!(await this.passwordMatches(u.name, current))) fail('Your current password is not right.');
+    this.checkPassword(password);
+    if (password === current) fail('The new password is the same as the current one.');
+    return this.update(uid, { password: password as string }, keepToken);
   }
 
   async login(name: unknown, password: unknown, from: string, code?: unknown): Promise<{ token: string; user: User }> {
@@ -168,6 +191,15 @@ export class Users {
         this.db.prepare(`DELETE FROM login_failures WHERE at<? AND until<?`).run(Date.now() - 86_400_000, Date.now());
         this.books.audit('login', row?.id ?? null, 'failed', { name: n.slice(0, 60), from, ...(passwordOk ? { reason: 'code' } : {}) });
       })();
+      // A switched-off login with the right password: say so, rather than "wrong password" (which leads to retries).
+      if (!row && n && p) {
+        const off = this.db.prepare(`SELECT salt, hash FROM users WHERE name=? AND active=0`).get(n) as { salt: string; hash: string } | undefined;
+        if (off && crypto.timingSafeEqual(Buffer.from(off.hash, 'hex'), Buffer.from(await hashAsync(p, off.salt), 'hex'))) {
+          const e = new BooksError('Your login is switched off. Ask your Owner or Manager to switch it on.');
+          e.code = 'disabled';
+          throw e;
+        }
+      }
       if (passwordOk) {
         const e = new BooksError('That code is not right. Codes change every 30 seconds, and each works once. Check the phone\'s time is set automatically.');
         e.code = 'two-step';

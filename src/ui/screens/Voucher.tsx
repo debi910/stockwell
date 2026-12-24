@@ -1,10 +1,10 @@
 import { flushSync } from 'react-dom';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, blankWindow, desktop, openWhatsApp, printUrl } from '../api';
+import { api, blankWindow, desktop, isCloud, openWhatsApp, printUrl } from '../api';
 import { Combo } from '../components/Combo';
 import { enterNext } from '../components/Field';
 import { confirmBox } from '../components/Dialog';
-import { isOwner, useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle, keyName } from '../nav';
+import { isOwner, useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle, useUnsaved, keyName } from '../nav';
 import { VOUCHER_LABEL, computeBill, drCr, focusNext, formatINR, isIntraState, parseDate, rateOn, rupeesText, schemeFreeQty, shortDate, paiseOf } from '../format';
 
 const INVENTORY = ['sales', 'purchase', 'credit_note', 'debit_note', 'sales_order', 'purchase_order', 'rejection_in', 'rejection_out', 'delivery_note', 'receipt_note'];
@@ -518,7 +518,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
       // Clear the form before the "saved" message shows, so an Esc pressed right after it never asks "Quit?".
       flushSync(() => { setLast(v); reset(); });
       const moved = !body.number && !optional && number && v.number !== number;
-      nav.toast(`${label} ${v.number} saved · ₹${formatINR(v.total)}${moved ? ` (No. ${number} was just used by another PC, so this bill got the next number)` : ''}`);
+      nav.toast(`${label} ${v.number} saved · ₹${formatINR(v.total)}${moved ? ` (No. ${number} was just used ${isCloud() ? 'by someone else' : 'by another PC'}, so this bill got the next number)` : ''}`);
       if (date) api.get(`/api/vouchers/next-number?type=${type}&date=${date}`).then((r) => setNumber(r.number)).catch(() => {});
       if (Object.keys(batches).length) Object.keys(batches).forEach((k) => loadBatches(Number(k)));
     } catch (e: any) {
@@ -618,6 +618,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
     return () => { document.removeEventListener('input', mark, true); document.removeEventListener('change', mark, true); };
   }, [depth]);
   const dirty = id ? edited.current : inventory ? !!partyId || filledLines.length > 0 || filledTax.length > 0 : acc.some((l) => l.ledgerId || l.amount);
+  useUnsaved(dirty, `${label} voucher`);
   useScreenKeys((e) => {
     const k = keyName(e);
     if (modal) {
@@ -1051,7 +1052,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
               }} />{text}
             </label>
           ))}
-          <p className="hint">These settings are kept on this PC. Free and discount values already typed are still saved.</p>
+          <p className="hint">These settings are kept {isCloud() ? 'in this browser' : 'on this PC'}. Free and discount values already typed are still saved.</p>
           <div className="actions"><button className="btn primary" autoFocus onClick={() => setShowConfig(false)}>Done</button></div>
         </Modal>
       )}

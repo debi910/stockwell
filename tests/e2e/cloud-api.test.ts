@@ -31,6 +31,15 @@ async function loginCookie(name: string, password: string, company = '100000') {
   return r.cookies[0].split(';')[0];
 }
 
+
+/** The firm's company list as a browser logged in as the Owner sees it (one login for every company). Without a
+ *  login the list names no company. */
+async function firmList(): Promise<any[]> {
+  const r = await raw('/api/cloud/login', { body: CLOUD_OWNER });
+  const cookie = r.cookies.map((c: string) => c.split(';')[0]).join('; ');
+  return (await raw('/api/companies/list', { cookie })).body.companies;
+}
+
 describe.runIf(onCloud)('Stockwell Cloud', () => {
   beforeAll(async () => { srv = await startServer({ name: 'cloud-api', company: 'Samal Distributors' }); }, 90_000);
   afterAll(async () => { await srv?.close(); });
@@ -40,8 +49,8 @@ describe.runIf(onCloud)('Stockwell Cloud', () => {
     expect(again.status).toBe(409);
     const wrong = await raw('/api/setup', { body: { key: 'nope', company: { name: 'X' }, owner: CLOUD_OWNER } });
     expect(wrong.status).toBe(403);
-    const list = await raw('/api/companies/list');
-    expect(list.body.companies.map((c: any) => c.name)).toEqual(['Samal Distributors']);
+    expect((await raw('/api/companies/list')).body.companies).toEqual([]);
+    expect((await firmList()).map((c: any) => c.name)).toEqual(['Samal Distributors']);
   });
 
   it('keeps the login in a cookie that page scripts and other sites cannot use', async () => {
@@ -78,7 +87,7 @@ describe.runIf(onCloud)('Stockwell Cloud', () => {
       expect(r.status).toBe(404);
       expect(r.body.code).toBe('no-company');
     }
-    expect((await raw('/api/companies/list')).body.companies).toHaveLength(1);
+    expect(await firmList()).toHaveLength(1);
     expect((await raw('/api/nothing-here', { cookie })).status).toBe(404);
   });
 
@@ -115,7 +124,7 @@ describe.runIf(onCloud)('Stockwell Cloud', () => {
     // Same name twice is refused; a rename shows in the list.
     expect((await raw('/api/companies', { body: { name: 'uniq oils' }, cookie: owner })).status).toBe(400);
     expect((await raw('/api/company', { method: 'PUT', body: { name: 'Uniq Oils & Fats' }, cookie: second, headers: { 'x-stockwell-company': '100001' } })).status).toBe(200);
-    expect((await raw('/api/companies/list')).body.companies.map((c: any) => c.name)).toEqual(['Samal Distributors', 'Uniq Oils & Fats']);
+    expect((await firmList()).map((c: any) => c.name)).toEqual(['Samal Distributors', 'Uniq Oils & Fats']);
   });
 
   it('says plainly which PC-only tools are not in the cloud yet', async () => {
@@ -232,11 +241,10 @@ describe.runIf(onCloud)('Stockwell Cloud', () => {
     expect(made.body.customer).toMatchObject({ id: 'acme', plan: 'basic', max_companies: 1, max_users: 2 });
 
     // The open company list shows one customer's companies, and their details only to someone logged in.
-    const mainList = (await raw('/api/companies/list')).body.companies;
-    expect(mainList.map((c: any) => c.id)).not.toContain(acme);
-    expect(mainList.every((c: any) => c.vouchers === null && c.gstin === '')).toBe(true);
-    const acmeList = (await raw(`/api/companies/list?company=${acme}`)).body;
-    expect(acmeList.companies.map((c: any) => c.name)).toEqual(['Acme Traders']);
+    // Without a login no company is named, of either customer (company numbers run in order, so they could be tried).
+    expect((await raw('/api/companies/list')).body.companies).toEqual([]);
+    expect((await raw(`/api/companies/list?company=${acme}`)).body.companies).toEqual([]);
+    expect((await firmList()).map((c: any) => c.id)).not.toContain(acme);
     const anil = await loginCookie('Anil', 'anil-pass-1', acme);
     const mine = (await raw(`/api/companies/list?company=${acme}`, { cookie: anil })).body.companies[0];
     expect(mine.vouchers).toBe(0);
@@ -318,7 +326,7 @@ describe.runIf(onCloud)('Stockwell Cloud', () => {
     for (let i = 0; i < 5; i++) await raw('/api/ledgers', { cookie: owner });
     const u = await raw('/api/usage', { cookie: owner });
     expect(u.status).toBe(200);
-    const mainIds = (await raw('/api/companies/list')).body.companies.map((c: any) => c.id);
+    const mainIds = (await firmList()).map((c: any) => c.id);
     expect(u.body.companies.map((c: any) => c.id)).toEqual(mainIds);
     const here = u.body.companies.find((c: any) => c.id === '100000');
     expect(here.today).toBeGreaterThanOrEqual(5);

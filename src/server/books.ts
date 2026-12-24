@@ -363,7 +363,7 @@ export class Books {
   }
 
   ledger(id: number): Ledger {
-    return (this.db.prepare(`SELECT * FROM ledgers WHERE id=?`).get(id) as Ledger) ?? fail(`Ledger ${id} not found.`);
+    return (this.db.prepare(`SELECT * FROM ledgers WHERE id=?`).get(id) as Ledger) ?? fail('A ledger on this entry was not found: it may have just been deleted by someone else. Pick the party or ledger again.');
   }
 
   ledgerByName(name: string): Ledger | undefined {
@@ -893,7 +893,7 @@ export class Books {
   }
 
   item(id: number): Item {
-    return (this.db.prepare(`SELECT * FROM items WHERE id=?`).get(id) as Item) ?? fail(`Item ${id} not found.`);
+    return (this.db.prepare(`SELECT * FROM items WHERE id=?`).get(id) as Item) ?? fail('A stock item on this entry was not found: it may have just been deleted by someone else. Pick the item again.');
   }
 
   createItem(input: Partial<Item> & { name: string; unit_id: number; opening_batch_no?: string; opening_expiry?: string | null }) {
@@ -2029,7 +2029,7 @@ export class Books {
     const rows = this.db.prepare(`SELECT * FROM audit WHERE date(at) BETWEEN date(?, '-1 day') AND date(?, '+1 day') ORDER BY id DESC LIMIT ?`)
       .all(opts.from || '0001-01-02', opts.to || '9998-12-30', limit) as { id: number; entity: string; entity_id: number | null; action: string; data: string | null; at: string; user_name: string | null }[];
     const vq = this.db.prepare(`SELECT number, type, date FROM vouchers WHERE id=?`);
-    const TABLE: Record<string, [string, string]> = { ledger: ['ledgers', 'name'], item: ['items', 'name'], group: ['groups', 'name'], 'stock group': ['stock_groups', 'name'], unit: ['units', 'symbol'], godown: ['godowns', 'name'], salesman: ['salesmen', 'name'] };
+    const TABLE: Record<string, [string, string]> = { ledger: ['ledgers', 'name'], item: ['items', 'name'], group: ['groups', 'name'], 'stock group': ['stock_groups', 'name'], unit: ['units', 'symbol'], godown: ['godowns', 'name'], salesman: ['salesmen', 'name'], user: ['users', 'name'], login: ['users', 'name'] };
     return rows.map((r) => {
       let d: Record<string, any> = {};
       try { d = JSON.parse(r.data ?? '{}') ?? {}; } catch { /* an old row with no details */ }
@@ -2057,6 +2057,14 @@ export class Books {
         const name = cur?.n ?? d.name ?? d.symbol ?? `#${r.entity_id}`;
         what = `${r.entity[0].toUpperCase()}${r.entity.slice(1)} ${name}`;
         if (typeof d.before === 'string' && d.before !== name) detail = `was "${d.before}"`;
+        if (r.entity === 'user') {
+          const bits: string[] = [];
+          if (d.role) bits.push(`role ${d.role === 'operator' ? 'Billing operator' : d.role === 'manager' ? 'Manager' : 'Owner'}`);
+          if (d.active === false || d.active === 0) bits.push('switched off');
+          if (d.passwordChanged) bits.push('new password');
+          if (d.company) bits.push(`from ${d.company}${d.by ? ` by ${d.by}` : ''}`);
+          detail = bits.join('; ');
+        }
       }
       return { id: r.id, at: r.at, user_name: r.user_name, entity: r.entity, entity_id: r.entity_id, action: r.action, what, detail, voucher };
     });

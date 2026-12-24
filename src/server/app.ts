@@ -285,7 +285,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
   // Without internet (the Windows app linked to the cloud): only new entries are let through, and each is noted.
   let app = inner;
   if (sync && outbox) {
-    const gate = offlineGate((req, env) => inner.fetch(req, env as NodeBindings), { store, outbox });
+    const gate = offlineGate((req, env) => inner.fetch(req, env as NodeBindings), { store, outbox, pcMark: () => cloudCopy?.pcMark() ?? '' });
     app = new Hono<{ Bindings: NodeBindings }>();
     app.all('*', (c) => gate(c.req.raw, c.env));
   }
