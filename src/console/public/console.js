@@ -27,6 +27,98 @@ const LABEL = { good: 'All well', warn: 'Needs a look', bad: 'Problem' };
 
 let open = null;
 let last = null;
+/** Logins fetched live from a copy (Refresh now), by copy id; otherwise the hourly report's are shown. */
+const live = {};
+/** A new password made for a login: shown once, under that firm. */
+const madePw = {};
+
+const ROLE = { owner: 'Owner', manager: 'Manager', operator: 'Billing operator' };
+const RANK = { owner: 0, manager: 1, operator: 2 };
+/** One row per person: the same name in several companies of a firm is one person with one login. */
+function persons(p) {
+  const by = new Map();
+  for (const co of p.companies) for (const u of co.users) {
+    const k = u.name.toLowerCase();
+    const x = by.get(k) ?? { name: u.name, role: u.role, companies: [], active: false, open: 0, last_login_at: '', last_seen: '', two_step: true, has_email: false };
+    x.companies.push(co.name);
+    if (RANK[u.role] < RANK[x.role]) x.role = u.role;
+    x.active ||= u.active;
+    x.open += u.open || 0;
+    if ((u.last_login_at || '') > x.last_login_at) x.last_login_at = u.last_login_at;
+    if ((u.last_seen || '') > x.last_seen) x.last_seen = u.last_seen;
+    x.two_step &&= !!u.two_step;
+    x.has_email ||= !!u.has_email;
+    by.set(k, x);
+  }
+  return [...by.values()].sort((a, b) => RANK[a.role] - RANK[b.role] || (b.last_login_at || '').localeCompare(a.last_login_at || ''));
+}
+const loggedInNow = (p) => (p ? persons(p).filter((x) => x.open > 0).length : 0);
+
+function peopleBox(c, note) {
+  const p = live[c.id]?.data ?? c.report?.people;
+  const act = async (fn) => { note.textContent = ''; try { await fn(); } catch (e) { note.textContent = e.message; } };
+  const refresh = async () => { live[c.id] = { data: await call(`/api/copies/${c.id}/people`), at: new Date().toISOString() }; render(last); };
+  const userAct = (name, action, ask) => act(async () => {
+    if (ask && !confirm(ask)) return;
+    const r = await call(`/api/copies/${c.id}/user`, { name, action });
+    if (r.password) madePw[c.id] = { name, password: r.password };
+    await refresh();
+  });
+  const box = el('div', { class: 'people' });
+  const head = el('div', { class: 'row' }, el('h3', { text: 'Logins' }),
+    el('span', { class: 'muted small', text: live[c.id] ? `Live, ${when(live[c.id].at)}` : c.report_at ? `From the hourly report, ${when(c.report_at)}` : '' }),
+    el('button', { class: 'btn', type: 'button', text: 'Refresh now', onclick: () => act(refresh) }));
+  box.append(head);
+  if (!p) { box.append(el('p', { class: 'muted', text: 'No logins reported yet. This copy may run an older version of Stockwell: update it, then press Refresh now.' })); return box; }
+  if (!p.support.on) {
+    box.append(el('p', { class: 'muted', text: `The firm's Owner has switched off support's access to logins${p.support.by ? ` (${p.support.by}, ${full(p.support.at)})` : ''}. Ask them to switch it on in Users and Passwords if they need help.` }));
+  } else {
+    if (madePw[c.id]) {
+      box.append(el('div', { class: 'key' },
+        el('b', { text: `New password for ${madePw[c.id].name}: ` }), el('span', { class: 'mono', text: madePw[c.id].password }),
+        el('p', { class: 'small', text: 'Shown only once. Tell them by phone, not in a group chat. They can change it after logging in. Their open logins have ended.' }),
+        el('button', { class: 'btn', type: 'button', text: 'Done', onclick: () => { delete madePw[c.id]; render(last); } })));
+    }
+    for (const h of p.help) {
+      box.append(el('div', { class: 'help' }, el('b', { text: h.name }), ` asked for a new password ${when(h.at)}. `,
+        el('button', { class: 'btn', type: 'button', text: 'Give a new password', onclick: () => userAct(h.name, 'password', `Give ${h.name} a new password? Their old one stops working.`) })));
+    }
+    const rows = persons(p);
+    box.append(el('table', {},
+      el('thead', {}, el('tr', {}, ...['Name', 'Role', 'Companies', 'Status', 'Last login', 'Now', 'Two-step', ''].map((h) => el('th', { text: h })))),
+      el('tbody', {}, ...rows.map((u) => el('tr', {},
+        el('td', {}, el('b', { text: u.name }), u.has_email ? el('div', { class: 'muted small', text: 'Can get a reset code by email' }) : null),
+        el('td', { text: ROLE[u.role] ?? u.role }),
+        el('td', { class: 'small', text: u.companies.join(', ') }),
+        el('td', {}, el('span', { class: `tag ${u.active ? 'good' : 'bad'}`, text: u.active ? 'Active' : 'Switched off' })),
+        el('td', { title: full(u.last_login_at), text: u.last_login_at ? when(u.last_login_at) : 'Never' }),
+        el('td', {}, u.open ? el('span', { class: 'tag good', text: `Logged in${u.open > 1 ? ` (${u.open})` : ''}` }) : el('span', { class: 'muted', text: '—' })),
+        el('td', { text: u.two_step ? 'On' : 'Off' }),
+        el('td', {},
+          el('button', { class: 'btn', type: 'button', text: 'New password', onclick: () => userAct(u.name, 'password', `Give ${u.name} a new password? Their old one stops working and they are logged out.`) }),
+          u.open ? el('button', { class: 'btn', type: 'button', text: 'Log out everywhere', onclick: () => userAct(u.name, 'signout', `Log ${u.name} out on every computer and phone?`) }) : null,
+          el('button', { class: `btn${u.active ? ' danger' : ''}`, type: 'button', text: u.active ? 'Switch off' : 'Switch on', onclick: () => userAct(u.name, u.active ? 'disable' : 'enable', u.active ? `Switch off ${u.name}'s login? They are logged out and cannot log in until it is switched on again.` : null) }),
+        ),
+      ))),
+    ));
+    const recent = p.companies.flatMap((co) => (co.recent ?? []).map((r) => ({ ...r, company: co.name }))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 15);
+    if (recent.length) {
+      box.append(el('h3', { text: 'Latest logins' }), el('table', {}, el('tbody', {}, ...recent.map((r) => el('tr', {},
+        el('td', { class: 'small muted', text: full(r.at) }), el('td', { text: r.name || '(unknown name)' }), el('td', { class: 'small', text: r.company }),
+        el('td', { class: r.ok ? 'good' : 'bad', text: r.ok ? 'Logged in' : 'Wrong password or code' }),
+      )))));
+    }
+  }
+  const paused = p.status === 'paused';
+  box.append(el('div', { class: 'row' },
+    el('span', {}, 'Account: ', el('span', { class: `tag ${paused ? 'bad' : 'good'}`, text: paused ? 'Paused' : 'Active' })),
+    el('button', { class: `btn${paused ? '' : ' danger'}`, type: 'button', text: paused ? 'Switch the account back on' : 'Pause the account', onclick: () => act(async () => {
+      if (!confirm(paused ? `Switch ${c.name}'s Stockwell back on?` : `Pause ${c.name}'s Stockwell? Nobody can open the books until you switch it back on. Nothing is deleted.`)) return;
+      await call(`/api/copies/${c.id}/firm`, { status: paused ? 'active' : 'paused' });
+      await refresh();
+    }) })));
+  return box;
+}
 
 function show(logged) {
   $('login').hidden = logged;
@@ -39,7 +131,8 @@ function summary(copies) {
   box.replaceChildren();
   const n = (s) => copies.filter((c) => c.status === s).length;
   const companies = copies.reduce((a, c) => a + (c.report && !c.report.moved_to ? c.report.companies.length : 0), 0);
-  for (const [label, value, cls] of [['Copies', copies.length, ''], ['All well', n('good'), 'good'], ['Need a look', n('warn'), 'warn'], ['Problems', n('bad'), 'bad'], ['Companies', companies, '']]) {
+  const now = copies.reduce((a, c) => a + (c.report?.people?.support?.on ? loggedInNow(live[c.id]?.data ?? c.report.people) : 0), 0);
+  for (const [label, value, cls] of [['Copies', copies.length, ''], ['All well', n('good'), 'good'], ['Need a look', n('warn'), 'warn'], ['Problems', n('bad'), 'bad'], ['Companies', companies, ''], ['Logged in now', now, '']]) {
     box.append(el('div', { class: 'card' }, el('div', { class: `big ${cls}`, text: String(value) }), el('div', { class: 'muted', text: label })));
   }
 }
@@ -49,7 +142,8 @@ function detail(c) {
   const kids = [];
   if (c.problems.length) kids.push(el('ul', { class: 'p' }, ...c.problems.map((p) => el('li', { class: p.level, text: p.text }))));
   else kids.push(el('p', { class: 'good', text: 'Nothing needs doing.' }));
-  kids.push(el('p', {}, 'Address: ', el('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', text: c.url })));
+  kids.push(el('p', {}, 'Address: ', el('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', text: c.url }), ` · Company code: `, el('b', { text: c.id })));
+  if (c.registered) kids.push(el('p', { class: 'small', text: `Registered ${full(c.registered.at)} by ${c.registered.owner}, ${c.registered.phone}${c.registered.email ? `, ${c.registered.email}` : ''}${c.registered.city ? `, ${c.registered.city}` : ''}.` }));
   kids.push(el('p', { class: 'muted small', text: `Last check: ${c.ping.at ? `${full(c.ping.at)}, ${c.ping.ok ? `answered in ${c.ping.ms} ms` : c.ping.error}` : 'not yet'}. Last report: ${c.report_at ? full(c.report_at) : 'none yet'}.${r?.deploy?.id ? ` Deploy ${r.deploy.id.slice(0, 8)}${r.deploy.at ? ` (${full(r.deploy.at)})` : ''}.` : ''}` }));
   if (r) {
     kids.push(el('table', {},
@@ -76,7 +170,8 @@ function detail(c) {
       await call(`/api/copies/${c.id}`, undefined, 'DELETE'); open = null; await load();
     }) }),
   ), note);
-  return el('tr', { class: 'detail' }, el('td', { colspan: '8' }, ...kids));
+  kids.push(peopleBox(c, note));
+  return el('tr', { class: 'detail' }, el('td', { colspan: '9' }, ...kids));
 }
 
 function render(d) {
@@ -95,6 +190,7 @@ function render(d) {
       el('td', { text: c.version || '—' }),
       el('td', { class: 'n', text: r ? String(r.companies.length) : '—' }),
       el('td', { class: 'n', text: r ? String(r.companies.reduce((a, x) => a + x.logins, 0)) : '—' }),
+      el('td', { class: 'n', text: r?.people?.support?.on ? String(loggedInNow(live[c.id]?.data ?? r.people)) : '—' }),
       el('td', { class: 'n', text: r ? r.companies.reduce((a, x) => a + x.requests_today, 0).toLocaleString('en-IN') : '—' }),
       el('td', { class: oldest ? (backups.every((b) => b.ok) ? 'good' : 'bad') : 'muted', text: oldest ? `${backups.every((b) => b.ok) ? 'OK' : 'Failed'}, ${when(oldest.at)}` : '—' }),
       el('td', { text: when(c.report_at) }),

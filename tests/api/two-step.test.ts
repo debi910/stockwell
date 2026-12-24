@@ -72,7 +72,7 @@ describe('two-step login', () => {
     expect((await send(token, 'GET', '/api/two-step')).body).toEqual({ on: true, recoveryLeft: 8 });
     // The secret is never handed out again, nor shown in the user list.
     const list = (await send(token, 'GET', '/api/users')).body;
-    expect(list[0]).toEqual({ id: 1, name: 'Papa', role: 'owner', active: 1, two_step: 1 });
+    expect(list[0]).toEqual({ id: 1, name: 'Papa', role: 'owner', active: 1, two_step: 1, email: '', last_login_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) });
     expect(JSON.stringify(list)).not.toContain(secret);
     expect((await send(token, 'POST', '/api/two-step/start')).body.error).toMatch(/already on/);
 

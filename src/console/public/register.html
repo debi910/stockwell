@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Register your business · Stockwell</title>
+<link rel="icon" href="./logo.svg" />
+<link rel="stylesheet" href="./site.css" />
+<script src="./register.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="./"><img src="./logo.svg" alt="" width="30" height="30" />Stockwell</a>
+  <nav><a href="./#login">Log in</a></nav>
+</header>
+<main class="page">
+  <div class="card">
+    <h1>Register your business</h1>
+    <p class="muted">Your own Stockwell, on your own free Cloudflare account, so the books are yours alone. It takes about ten minutes, once, and there is no software to install for this part.</p>
+
+    <ol class="steps">
+      <li id="s1">
+        <h2>Your business</h2>
+        <div class="grid2">
+          <div><label for="firm">Business name</label><input id="firm" autocomplete="organization" placeholder="e.g. Mahapatra Traders" /></div>
+          <div><label for="city">Town or city</label><input id="city" autocomplete="address-level2" placeholder="e.g. Bhubaneswar" /></div>
+          <div><label for="owner">Owner's name</label><input id="owner" autocomplete="name" /></div>
+          <div><label for="phone">Mobile number</label><input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="10 digits" /></div>
+          <div><label for="email">Email (optional)</label><input id="email" type="email" autocomplete="email" /></div>
+        </div>
+        <p class="muted small">Stockwell support uses these only to help you. They are never shared.</p>
+      </li>
+
+      <li id="s2">
+        <h2>Make a free Cloudflare account</h2>
+        <p>Cloudflare keeps your books on the internet, free for a business of your size. Use the business's email, then open the email Cloudflare sends and press its link. Already have an account? Skip this.</p>
+        <a class="btn" href="https://dash.cloudflare.com/sign-up" target="_blank" rel="noopener">Open Cloudflare sign-up</a>
+      </li>
+
+      <li id="s3">
+        <h2>Make an install code in Cloudflare</h2>
+        <ol class="how">
+          <li>Open <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">Cloudflare → My Profile → API Tokens</a> and press <kbd>Create Token</kbd>.</li>
+          <li>Next to <b>Edit Cloudflare Workers</b>, press <kbd>Use template</kbd>.</li>
+          <li>Under <b>Account Resources</b> choose your account; under <b>Zone Resources</b> choose <b>All zones</b>.</li>
+          <li>Press <kbd>Continue to summary</kbd>, then <kbd>Create Token</kbd>, then <kbd>Copy</kbd>.</li>
+        </ol>
+        <label for="token">Install code</label>
+        <input id="token" autocomplete="off" spellcheck="false" placeholder="Paste the code here" />
+        <div class="row" id="accrow" hidden><label for="account">Cloudflare account</label><select id="account"></select></div>
+        <div class="row"><button class="btn primary" id="check" type="button">Check the code</button></div>
+        <p class="muted small">The code is used only while installing and is not kept. You can delete it in Cloudflare afterwards.</p>
+      </li>
+
+      <li id="s4" class="off">
+        <h2>Install Stockwell</h2>
+        <div id="namerow" hidden>
+          <p>Choose your web address. Staff will open Stockwell at it, so keep it short.</p>
+          <div class="row"><span class="addr">https://stockwell.</span><input id="name" aria-label="Web address name" style="max-width:260px" spellcheck="false" /><span class="addr">.workers.dev</span></div>
+        </div>
+        <p id="willbe"></p>
+        <button class="btn primary" id="install" type="button">Install Stockwell</button>
+        <div id="progress" hidden><div class="bar"><span id="barfill"></span></div><div class="muted small" id="stage" role="status"></div></div>
+      </li>
+
+      <li id="s5" class="off">
+        <h2>Open your Stockwell</h2>
+        <div id="opened" hidden>
+          <p>Your Stockwell is at <a id="url" class="addr" target="_blank" rel="noopener"></a>. Bookmark it.</p>
+          <p id="codeline" hidden>Your company code is <span class="code" id="firmcode"></span>. Staff can log in with it from this website's front page.</p>
+          <div id="keyline">
+            <p>Its first page asks for the Owner's name and password. If you close this page before that, you will need this setup key there:</p>
+            <p><span class="key" id="key"></span></p>
+          </div>
+          <a class="btn primary big" id="open" target="_blank" rel="noopener">Open Stockwell and make the Owner's login</a>
+        </div>
+      </li>
+    </ol>
+    <div class="err" role="alert" id="err"></div>
+  </div>
+</main>
+</body>
+</html>

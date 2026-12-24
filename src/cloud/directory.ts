@@ -43,7 +43,7 @@ const todayIST = todayISO;
 /** The directory's tables a move to another account carries, parents first. */
 const RELOCATE_TABLES = ['customers', 'companies', 'copy_keys', 'settings'];
 /** Settings that last minutes or a day, and the moved mark itself: not carried to the new copy. */
-const TRANSIENT_SETTINGS = `key NOT LIKE 'drive_state:%' AND key NOT LIKE 'link:%' AND key <> 'link_fails' AND key NOT LIKE 'ask_count:%' AND key <> 'moved_to'`;
+const TRANSIENT_SETTINGS = `key NOT LIKE 'drive_state:%' AND key NOT LIKE 'link:%' AND key <> 'link_fails' AND key NOT LIKE 'ask_count:%' AND key <> 'moved_to' AND key NOT LIKE 'reset:%'`;
 
 export function licenceOf(c: Customer, today = todayIST()): Licence {
   const state = c.status === 'paused' ? 'paused' : c.valid_until && c.valid_until < today ? 'read-only' : 'ok';
@@ -161,6 +161,73 @@ export class Directory extends DurableObject<CloudEnv> {
 
   setMailAccount(m: { user: string; pass: string; at: string; by: string } | null) {
     this.setSetting('mail', m ? JSON.stringify(m) : null);
+  }
+
+  // ----- Stockwell support, and forgotten passwords -----
+
+  /** Whether Stockwell support (the vendor console) may see the firm's logins and help with them. On unless the Owner switched it off. */
+  support(): { on: boolean; by: string; at: string } {
+    const v = this.setting('support');
+    if (!v) return { on: true, by: '', at: '' };
+    const x = JSON.parse(v) as { on: boolean; by: string; at: string };
+    return { on: x.on !== false, by: x.by ?? '', at: x.at ?? '' };
+  }
+  setSupport(on: boolean, by: string) {
+    this.setSetting('support', JSON.stringify({ on: !!on, by, at: new Date().toISOString() }));
+  }
+
+  /**
+   * A 6-digit code for a forgotten password, kept here as a hash for 15 minutes. At most one a minute and five an hour
+   * for one name, so nobody can flood a person's inbox. Answers the code (to be emailed), or how long to wait.
+   */
+  async newResetCode(name: string): Promise<{ code: string } | { wait: number }> {
+    const key = `reset:${name.trim().toLowerCase().slice(0, 60)}`;
+    const now = Date.now();
+    this.sql.exec(`DELETE FROM settings WHERE key LIKE 'reset:%' AND CAST(json_extract(value, '$.window') AS INTEGER) < ?`, now - 3_600_000);
+    const old = this.setting(key);
+    const x = old ? JSON.parse(old) as { hash: string; until: number; tries: number; at: number; window: number; sent: number } : null;
+    if (x && now - x.at < 60_000) return { wait: Math.ceil((60_000 - (now - x.at)) / 1000) };
+    const inWindow = x && now - x.window < 3_600_000;
+    if (inWindow && x!.sent >= 5) return { wait: Math.ceil((3_600_000 - (now - x!.window)) / 1000) };
+    const b = new Uint32Array(1);
+    crypto.getRandomValues(b);
+    const code = String(b[0] % 1_000_000).padStart(6, '0');
+    this.setSetting(key, JSON.stringify({ hash: await sha256(`${key}|${code}`), until: now + 15 * 60_000, tries: 0, at: now, window: inWindow ? x!.window : now, sent: inWindow ? x!.sent + 1 : 1 }));
+    return { code };
+  }
+
+  /** Checks a code typed for a forgotten password: five tries, then a new code is needed. A right code is used up. */
+  async useResetCode(name: string, code: string): Promise<'ok' | 'wrong' | 'expired'> {
+    const key = `reset:${name.trim().toLowerCase().slice(0, 60)}`;
+    const v = this.setting(key);
+    if (!v) return 'expired';
+    const x = JSON.parse(v) as { hash: string; until: number; tries: number };
+    if (!x.hash || x.until < Date.now() || x.tries >= 5) return 'expired';
+    if ((await sha256(`${key}|${String(code).replace(/\D/g, '')}`)) !== x.hash) {
+      this.setSetting(key, JSON.stringify({ ...x, tries: x.tries + 1 }));
+      return x.tries + 1 >= 5 ? 'expired' : 'wrong';
+    }
+    // Used: the hash goes, the limits on asking stay.
+    this.setSetting(key, JSON.stringify({ ...x, hash: '', until: 0 }));
+    return 'ok';
+  }
+
+  /** People who asked for help with a forgotten password (no email to send a code to): the Owner and support see them. */
+  passwordHelp(): { name: string; at: string }[] {
+    const v = this.setting('password_help');
+    const list = v ? JSON.parse(v) as { name: string; at: string }[] : [];
+    return list.filter((h) => Date.now() - Date.parse(h.at) < 14 * 86_400_000);
+  }
+  askPasswordHelp(name: string) {
+    const n = name.trim().slice(0, 60);
+    const list = this.passwordHelp().filter((h) => h.name.toLowerCase() !== n.toLowerCase());
+    list.unshift({ name: n, at: new Date().toISOString() });
+    this.setSetting('password_help', JSON.stringify(list.slice(0, 20)));
+  }
+  passwordHelped(name: string) {
+    const list = this.passwordHelp();
+    const left = list.filter((h) => h.name.toLowerCase() !== name.trim().toLowerCase());
+    if (left.length !== list.length) this.setSetting('password_help', left.length ? JSON.stringify(left) : null);
   }
 
   private get sql() { return this.ctx.storage.sql; }

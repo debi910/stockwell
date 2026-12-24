@@ -329,3 +329,4 @@ ol.codes { columns: 2; max-width: 360px; font-size: 15px; letter-spacing: .04em;
 .offline-pill .count.bad { background: var(--danger-soft); color: var(--danger); }
 .offline-box { min-width: 640px; }
 .offline-box td.bad { color: var(--danger); }
+.login .linkish { color: var(--navy); text-decoration: underline; }

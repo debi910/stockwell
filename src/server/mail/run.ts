@@ -55,6 +55,13 @@ class Sender {
   async close() { await this.s?.close(); this.s = null; }
 }
 
+/** One email on its own (a forgotten-password code): logs in, sends, logs out. */
+export async function sendOne(deps: MailDeps, to: string[], subject: string, text: string, html: string, fromName: string): Promise<void> {
+  if (!deps.account) throw new MailSetupError('No Gmail account is connected.');
+  const sender = new Sender(deps, deps.account);
+  try { await sender.send(to, subject, text, html, fromName); } finally { await sender.close(); }
+}
+
 const isAccountProblem = (e: unknown) => !(e instanceof SmtpError) || !e.permanentForMessage;
 
 export interface RunResult {

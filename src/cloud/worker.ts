@@ -11,6 +11,8 @@ import { driveAvailable, driveFinishSignIn } from './drive';
 import { handleInstall, InstallError } from './install';
 import { relocate } from './relocate';
 import { sendReport } from './report';
+import { vendor, VendorError } from './vendor';
+import { AccountError, forgot, forgotReset } from './account';
 import { CLOUD_VERSION } from './company';
 
 export { CompanyBooks } from './company';
@@ -326,7 +328,7 @@ export default {
     const morning = new Date(event.scheduledTime).getUTCHours() === EMAIL_HOUR_UTC;
     ctx.waitUntil(morning ? morningEmails(env).finally(() => sendReport(env)) : sendReport(env));
   },
-  async fetch(request: Request, env: CloudEnv): Promise<Response> {
+  async fetch(request: Request, env: CloudEnv, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     // The install package is read only by the setup wizard below, never handed out.
     if (url.pathname.startsWith('/_install/')) return json(404, { error: 'Not found.' });
@@ -356,6 +358,23 @@ export default {
       if (url.pathname === '/api/copy/link' && request.method === 'POST') return await copyLink(request, env);
       if (url.pathname === '/api/cloud/login' && request.method === 'POST') return await cloudLogin(request, env);
       if (url.pathname === '/api/cloud/logout' && request.method === 'POST') return await cloudLogout(request, env);
+      if ((url.pathname === '/api/cloud/forgot' || url.pathname === '/api/cloud/forgot/reset') && request.method === 'POST') {
+        let b: Record<string, unknown>;
+        try { b = await request.json() as Record<string, unknown>; } catch { return json(400, { error: 'The request was not understood. Please try again.' }); }
+        try {
+          return json(200, url.pathname === '/api/cloud/forgot' ? await forgot(b ?? {}, env, ctx) : await forgotReset(b ?? {}, env));
+        } catch (e) {
+          if (e instanceof AccountError) return json(e.status, { error: e.message, ...(e.code ? { code: e.code } : {}) });
+          throw e;
+        }
+      }
+      // Stockwell support's console (vendor.ts): signed by the console, never by a browser.
+      if (url.pathname === '/api/vendor' && request.method === 'POST') {
+        try { return json(200, await vendor(request, url, env, ctx)); } catch (e) {
+          if (e instanceof VendorError) return json(e.status, { error: e.message });
+          throw e;
+        }
+      }
       // A customer's bill link names its company in the path.
       const billLink = /^\/api\/bill\/(\d{6})\//.exec(url.pathname);
       const asked = billLink ? billLink[1] : request.headers.get('x-stockwell-company') || url.searchParams.get('company');

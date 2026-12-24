@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, desktop, downloadFile, openExternal, saveTextFile, setToken, getToken, getCompany } from '../api';
+import { api, isCloud, desktop, downloadFile, openExternal, saveTextFile, setToken, getToken, getCompany } from '../api';
 import { Row, Select, Text } from '../components/Field';
 import { confirmBox, promptBox } from '../components/Dialog';
 import { LinkOfficePc } from './BackupSetup';
@@ -142,6 +142,44 @@ export function CompanySettings() {
   );
 }
 
+// ---------------- Stockwell support and password requests (cloud) ----------------
+/**
+ * Who asked for a new password from the login page (no email to send a code to), and the Owner's switch for Stockwell
+ * support: when on, support's console sees the logins' names and login times (never the books) and can switch a
+ * login off, log it out or give it a new password when the firm asks.
+ */
+function SupportPanel({ owner, users }: { owner: boolean; users: any[] }) {
+  const nav = useNav();
+  const [s, setS] = useState<any>(null);
+  const load = useCallback(() => api.get('/api/users-support').then(setS).catch(() => setS(null)), []);
+  useEffect(() => { load(); }, [load, users]);
+  if (!s || !s.own) return null;
+  const toggle = async () => {
+    const on = !s.on;
+    if (!on && !(await confirmBox('Switch off Stockwell support\'s access to logins? Support will no longer see who logs in, and cannot give anyone a new password. You can switch it on again at any time.', { yes: 'Switch off', danger: true }))) return;
+    try { await api.put('/api/users-support', { on }); nav.toast(on ? 'Stockwell support can help with logins' : 'Stockwell support\'s access to logins is off'); load(); } catch (e: any) { nav.toast(e.message, true); }
+  };
+  const done = async (name: string) => { try { await api.del(`/api/users-help/${encodeURIComponent(name)}`); load(); } catch (e: any) { nav.toast(e.message, true); } };
+  return (
+    <div className="panel" style={{ padding: 14, marginBottom: 14 }}>
+      {s.help.map((h: any) => (
+        <div key={h.name} className="hint" role="status" style={{ marginBottom: 8 }}>
+          <b>{h.name}</b> asked for a new password on {new Date(h.at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}. Use <b>Change password</b> below and tell them the new one.{' '}
+          <button className="btn small" onClick={() => done(h.name)}>Done</button>
+        </div>
+      ))}
+      <b>Stockwell support: {s.on ? 'can help with logins' : 'off'}</b>{' '}
+      <span className="subtle">
+        {s.on
+          ? 'Support sees each login\'s name, role and login times (never the books), and can switch a login off, log it out or give it a new password when you ask.'
+          : `Support cannot see or change your logins${s.by ? ` (switched off by ${s.by})` : ''}.`}
+        {!s.mail && ' Forgotten passwords: connect the firm\'s Gmail in Alerts and add each person\'s email below, and they can reset it themselves with an emailed code.'}
+      </span>{' '}
+      {owner && <button className="btn small" onClick={toggle}>{s.on ? 'Switch off' : 'Switch on'}</button>}
+    </div>
+  );
+}
+
 // ---------------- Users and passwords ----------------
 export function UsersScreen({ active }: { active: boolean }) {
   const nav = useNav();
@@ -167,6 +205,10 @@ export function UsersScreen({ active }: { active: boolean }) {
     const p = await promptBox(`New password for ${u.name}`, { secret: true });
     if (p) update(u.id, { password: p });
   };
+  const setEmail = async (u: any) => {
+    const e = await promptBox(`Email for ${u.name}: a code is sent there if the password is forgotten (needs the firm's Gmail connected in Alerts). Leave it empty for none.`, { value: u.email ?? '' });
+    if (e !== null) update(u.id, { email: e.trim() });
+  };
   const switchOffTwoStep = async (u: any) => {
     if (await confirmBox(`Switch off two-step login for ${u.name}? Do this when the phone with the app is lost. ${u.name} logs in with the password alone until they turn it on again, and is logged out now.`, { yes: 'Switch off', danger: true })) {
       update(u.id, { twoStep: false });
@@ -175,6 +217,7 @@ export function UsersScreen({ active }: { active: boolean }) {
   return (
     <div className="report">
       {!first && <TwoStepPanel onChange={load} />}
+      {!first && isCloud() && <SupportPanel owner={isRealOwner(nav)} users={users} />}
       {first && (
         <div className="panel" style={{ padding: 14, marginBottom: 14 }}>
           <b>Logins are off.</b> <span className="subtle">Anyone who opens Stockwell can do everything. Make the Owner's login first; after that, Stockwell asks for a name and password when it opens.</span>
@@ -182,7 +225,7 @@ export function UsersScreen({ active }: { active: boolean }) {
       )}
       {!first && (
         <table className="r" style={{ marginBottom: 16 }}>
-          <thead><tr><th>Name</th><th>Role</th><th>Status</th><th>Two-step login</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>Role</th><th>Status</th><th>Two-step login</th><th>Last login</th>{isCloud() && <th>Email for a forgotten password</th>}<th /></tr></thead>
           <tbody>
             {users.map((u) => (
               <tr key={u.id}>
@@ -190,10 +233,13 @@ export function UsersScreen({ active }: { active: boolean }) {
                 <td>{ROLE_LABEL[u.role] ?? u.role}</td>
                 <td>{u.active ? <span className="tag good">Active</span> : <span className="tag bad">Disabled</span>}</td>
                 <td>{u.two_step ? <span className="tag good">On</span> : <span className="subtle">Off</span>}</td>
+                <td title={u.last_login_at ? new Date(u.last_login_at).toLocaleString('en-IN') : ''}>{u.last_login_at ? new Date(u.last_login_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : <span className="subtle">Never</span>}</td>
+                {isCloud() && <td>{u.email || <span className="subtle">None</span>}</td>}
                 <td className="num">
                   {/* A Manager looks after Billing operators (and their own password); Owners' and other Managers' logins are the Owner's. */}
                   {(isRealOwner(nav) || u.role === 'operator' || u.id === nav.user?.id) && <>
                   <button className="btn small" onClick={() => resetPassword(u)}>Change password</button>{' '}
+                  {isCloud() && <><button className="btn small" onClick={() => setEmail(u)}>{u.email ? 'Change email' : 'Add email'}</button>{' '}</>}
                   {!!u.two_step && <><button className="btn small" onClick={() => switchOffTwoStep(u)}>Switch off two-step</button>{' '}</>}
                   {u.id !== nav.user?.id && <button className="btn small" onClick={() => update(u.id, { active: !u.active })}>{u.active ? 'Disable' : 'Enable'}</button>}
                   {isRealOwner(nav) && u.id !== nav.user?.id && (
@@ -329,6 +375,65 @@ export function LoginScreen({ onLogin, note, endpoint = '/api/login', title }: {
       }
     }
   };
+  // Stockwell Cloud: a forgotten password (src/cloud/account.ts). An emailed code, or a request to the Owner.
+  const cloudLogin = endpoint === '/api/cloud/login';
+  const [forgot, setForgot] = useState<null | { step: 'name' | 'code' | 'asked'; message: string }>(null);
+  const [fcode, setFcode] = useState('');
+  const [p1, setP1] = useState('');
+  const [p2, setP2] = useState('');
+  const askCode = async () => {
+    setErr('');
+    if (!name.trim()) { setErr('Type your user name first.'); return; }
+    try {
+      const r = await api.post('/api/cloud/forgot', { name: name.trim() });
+      setForgot({ step: r.sent === 'email' ? 'code' : 'asked', message: r.message });
+      setFcode(''); setP1(''); setP2('');
+    } catch (e: any) { setErr(e.message); }
+  };
+  const resetWithCode = async () => {
+    setErr('');
+    if (p1.length < 6) { setErr('The new password must be at least 6 characters.'); return; }
+    if (p1 !== p2) { setErr('The two new passwords are not the same.'); return; }
+    try {
+      await api.post('/api/cloud/forgot/reset', { name: name.trim(), code: fcode.replace(/\s/g, ''), password: p1 });
+      const r = await api.post(endpoint, { name: name.trim(), password: p1 });
+      setToken(r.token ?? null);
+      onLogin(r.user, r);
+    } catch (e: any) {
+      if (e.code === 'two-step') { setForgot(null); setPassword(p1); setNeedCode(true); setErr('Your new password is set. Now type the code from the phone app.'); return; }
+      setErr(e.message);
+    }
+  };
+  if (forgot) {
+    return (
+      <div className="login">
+        <form className="login-card" onSubmit={(e) => { e.preventDefault(); if (forgot.step === 'name') askCode(); else if (forgot.step === 'code') resetWithCode(); else setForgot(null); }}>
+          <div className="brand-big"><img src="./logo.svg" alt="" />Stockwell</div>
+          <p className="login-title">Forgot your password?</p>
+          {forgot.step === 'name' && <>
+            <label>Name of user<input className="f" autoFocus value={name} onChange={(e) => setName(e.target.value)} aria-label="Name of user" autoComplete="username" /></label>
+            <div className="err" role="alert">{err}</div>
+            <button className="btn primary" type="submit">Get a new password</button>
+            <p className="hint">If your login has an email address, a code is sent there. If not, your Owner is asked to give you a new password.</p>
+          </>}
+          {forgot.step === 'code' && <>
+            <p className="hint" role="status">{forgot.message}</p>
+            <label>Code from the email<input className="f" autoFocus value={fcode} onChange={(e) => setFcode(e.target.value)} aria-label="Code from the email" inputMode="numeric" autoComplete="one-time-code" maxLength={7} /></label>
+            <label>New password<input className="f" type="password" value={p1} onChange={(e) => setP1(e.target.value)} aria-label="New password" autoComplete="new-password" /></label>
+            <label>New password again<input className="f" type="password" value={p2} onChange={(e) => setP2(e.target.value)} aria-label="New password again" autoComplete="new-password" /></label>
+            <div className="err" role="alert">{err}</div>
+            <button className="btn primary" type="submit">Set the new password and log in</button>
+            <p className="hint">No email? Look in Spam, or <button type="button" className="linkish" onClick={askCode}>send the code again</button>.</p>
+          </>}
+          {forgot.step === 'asked' && <>
+            <p className="hint" role="status">{forgot.message}</p>
+            <button className="btn primary" type="submit" autoFocus>Back to the login</button>
+          </>}
+          {forgot.step !== 'asked' && <p className="hint"><button type="button" className="linkish" onClick={() => { setForgot(null); setErr(''); }}>Back to the login</button></p>}
+        </form>
+      </div>
+    );
+  }
   return (
     <div className="login">
       <form className="login-card" onSubmit={(e) => { e.preventDefault(); submit(); }}>
@@ -347,7 +452,8 @@ export function LoginScreen({ onLogin, note, endpoint = '/api/login', title }: {
         <button className="btn primary" type="submit">Log in</button>
         <p className="hint">{needCode
           ? 'Open Google Authenticator (or the app you set up) and type the 6 digits shown for Stockwell. Lost the phone? Type one of your recovery codes, or ask another Owner to switch off your two-step login.'
-          : 'Forgot your password? Ask the Owner to set a new one in Company settings → Users and passwords.'}</p>
+          : cloudLogin ? null : 'Forgot your password? Ask the Owner to set a new one in Company settings → Users and passwords.'}</p>
+        {cloudLogin && !needCode && <p className="hint"><button type="button" className="linkish" onClick={() => { setErr(''); setForgot({ step: 'name', message: '' }); }}>Forgot password?</button></p>}
       </form>
     </div>
   );
