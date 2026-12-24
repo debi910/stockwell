@@ -6,9 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { buildApp } from '../../../src/server/app';
-import { onCloud } from '../../e2e/server';
-import { todayISO } from '../../../src/core/dates';
+import { buildApp } from '../../src/server/app';
+import { onCloud } from './server';
+import { todayISO } from '../../src/core/dates';
 
 const SHOTS = '/tmp/mu-reports/shots';
 fs.mkdirSync(SHOTS, { recursive: true });
