@@ -50,6 +50,8 @@ async function newPerson(name: string, password: string): Promise<Person> {
   await ctx.route(/https:\/\/(wa\.me|api\.whatsapp\.com|web\.whatsapp\.com)\/.*/, (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>whatsapp stand-in</body></html>' }));
   const page = await ctx.newPage();
   page.setDefaultTimeout(10_000);
+  // STOCKWELL_SLOW_CPU=4 runs the screens 4 times slower, as on a busy CI machine, to find timing-sensitive steps.
+  if (process.env.STOCKWELL_SLOW_CPU) await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.STOCKWELL_SLOW_CPU) });
   const p: Person = { name, password, ctx, page, errors: [], refused: [] };
   page.on('pageerror', (e) => p.errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => {
@@ -840,9 +842,15 @@ describe.runIf(onCloud)('A business day of an FMCG distributor in Bhubaneswar wi
     expect(JSON.stringify(g1.sections), 'the credit note is in GSTR-1').toContain(cnNo);
     // The screen: the GST screen opens on last month; Shift+F2 goes to this month.
     await page.keyboard.press('g');
-    await page.locator('h2, .titlebar').filter({ hasText: /GST Returns/ }).first().waitFor().catch(() => {});
-    if (today.slice(0, 7) !== addDays(today, -31).slice(0, 7) || true) await page.keyboard.press('Shift+F2');
     const monthName = new Date(`${today}T00:00:00`).toLocaleDateString('en-IN', { month: 'long' });
+    const lastMonth = new Date(`${today.slice(0, 7)}-01T00:00:00`);
+    lastMonth.setDate(0);
+    const lastName = lastMonth.toLocaleDateString('en-IN', { month: 'long' });
+    // Shift+F2 is "next month": pressed only once the screen is up on last month and its keys are ready (on a slow
+    // machine a key pressed earlier reaches the screen before and is lost).
+    await expect.poll(async () => page.locator('.titlebar').innerText()).toMatch(new RegExp(`GST Returns[\\s\\S]*${lastName}`));
+    await page.getByText('Next month').filter({ visible: true }).first().waitFor();
+    await page.keyboard.press('Shift+F2');
     await expect.poll(async () => page.locator('.titlebar').innerText()).toMatch(new RegExp(monthName));
     const b2bRow = page.locator('tr').filter({ hasText: /B2B/ }).first();
     await b2bRow.waitFor();

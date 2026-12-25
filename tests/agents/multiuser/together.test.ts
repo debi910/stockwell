@@ -51,6 +51,8 @@ async function person(name: string, password: string, ctx?: BrowserContext): Pro
   }
   const page = await ctx.newPage();
   page.setDefaultTimeout(10_000);
+  // STOCKWELL_SLOW_CPU=4 runs the screens 4 times slower, as on a busy CI machine, to find timing-sensitive steps.
+  if (process.env.STOCKWELL_SLOW_CPU) await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.STOCKWELL_SLOW_CPU) });
   page.on('pageerror', (e) => problems.push(`${name} pageerror: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) problems.push(`${name} console: ${m.text()}`); });
   await page.goto(srv.base);
@@ -77,9 +79,22 @@ async function home(page: Page) {
   await gateway(page);
 }
 async function pick(page: Page, label: string, text: string) {
-  await vis(page, label).fill(text);
-  await page.locator('.picker .opt.sel').filter({ hasText: new RegExp(text, 'i') }).first().waitFor();
+  const option = page.locator('.picker .opt.sel').filter({ hasText: new RegExp(text, 'i') }).first();
+  // Playwright jumps straight into the field, unlike a person who arrives there with Enter: on a slow machine the
+  // previous pick can still move the cursor on (to the next field) just after, closing this list. Then type again.
+  for (let i = 0; ; i++) {
+    await vis(page, label).click();
+    await vis(page, label).fill(text);
+    try { await option.waitFor({ timeout: 4000 }); break; } catch (e) { if (i === 2) throw e; }
+  }
   await page.keyboard.press('Enter');
+}
+/** The company details (GET /api/company) reach this screen 1.5 seconds late, as on a slow line. */
+async function slowCompany(page: Page) {
+  await page.route('**/api/company', async (r) => {
+    if (r.request().method() === 'GET') await new Promise((x) => setTimeout(x, 1500));
+    await r.continue();
+  });
 }
 /** F8 and fill a one-line bill (not saved). */
 async function fillSale(page: Page, party: string, item: string, qty: number) {
@@ -436,11 +451,16 @@ describe.runIf(onCloud)('several people in the same company at the same time, on
     expect((await call(owner, 'GET', '/api/company')).body.gstin).toBe(GSTIN);
     // Some minutes later the Manager opens Company settings and only fixes the phone number.
     await home(mina);
+    await slowCompany(mina);
     await mina.keyboard.press('F3');
     await vis(mina, 'Phone').waitFor();
     const gstinShown = await vis(mina, 'GSTIN').inputValue();
     await shot(mina, 'stale-company-settings');
+    // Typed before the fresh details arrive (a slow line).
     await vis(mina, 'Phone').fill('0674-2500000');
+    await mina.waitForTimeout(2000);
+    await mina.unroute('**/api/company');
+    expect(await vis(mina, 'Phone').inputValue()).toBe('0674-2500000');
     await accept(mina);
     await toastText(mina, /saved|./);
     const co = (await call(owner, 'GET', '/api/company')).body;
@@ -460,9 +480,16 @@ describe.runIf(onCloud)('several people in the same company at the same time, on
     await toastText(ownerPage, /Features saved/);
     expect((await call(owner, 'GET', '/api/company')).body.price_levels).toBe('Wholesale');
     await home(mina);
+    // On a slow line the fresh company details arrive after Mina has already typed: the change she did not make
+    // (the Owner's price levels) must still not be undone by her save.
+    await slowCompany(mina);
     await mina.keyboard.press('F11');
     const shown = await vis(mina, 'Price levels').inputValue();
     await vis(mina, 'Expiry days').fill('45');
+    await mina.waitForTimeout(2000);
+    await mina.unroute('**/api/company');
+    expect(await vis(mina, 'Price levels').inputValue(), 'the fresh price levels show once they arrive').toBe('Wholesale');
+    expect(await vis(mina, 'Expiry days').inputValue(), 'what Mina typed stays').toBe('45');
     await accept(mina);
     await toastText(mina, /saved|./);
     const co = (await call(owner, 'GET', '/api/company')).body;

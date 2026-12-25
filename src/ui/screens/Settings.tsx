@@ -4,7 +4,7 @@ import { Row, Select, Text } from '../components/Field';
 import { confirmBox, promptBox } from '../components/Dialog';
 import { LinkOfficePc } from './BackupSetup';
 import { isRealOwner, ROLE_LABEL, useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle, type Nav } from '../nav';
-import { formatINR, rupeesText, shortDate, paiseOf } from '../format';
+import { formatINR, rupeesText, shortDate, paiseOf, rebaseForm } from '../format';
 
 function useSave(save: () => void | Promise<void>) {
   useScreenKeys((e) => {
@@ -22,13 +22,19 @@ export function CompanySettings() {
   // changing different settings both keep their change, and a change made meanwhile is never silently undone.
   const [base, setBase] = useState<any>(() => shown(nav.company));
   const [c, setC] = useState<any>(() => shown(nav.company));
-  const touched = useRef(false);
+  const opened = useRef<any>(base);
   useEffect(() => {
-    api.get('/api/company').then((fresh) => { setBase(shown(fresh)); if (!touched.current) setC(shown(fresh)); }).catch(() => {});
+    api.get('/api/company').then((got) => {
+      const fresh = shown(got);
+      // Fields not changed yet take the fresh value; what was typed meanwhile stays (see rebaseForm).
+      setC((cur: any) => rebaseForm(cur, opened.current, fresh));
+      opened.current = fresh;
+      setBase(fresh);
+    }).catch(() => {});
   }, []);
   const cloud = nav.meta?.host === 'cloud';
   useTitle('Company Alteration');
-  const set = (k: string) => (v: any) => { touched.current = true; setC((x: any) => ({ ...x, [k]: v })); };
+  const set = (k: string) => (v: any) => setC((x: any) => ({ ...x, [k]: v }));
   const save = useCallback(async () => {
     const out = (x: any) => {
       const { fy, ewb_rupees, ...rest } = x;
