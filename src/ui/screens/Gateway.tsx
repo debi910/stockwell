@@ -31,7 +31,8 @@ export function Gateway({ active }: { active: boolean }) {
           <h3>Company</h3>
           <div className="info-grid">
             <span className="l">Name</span><b>{c.name}</b>
-            <span className="l">GSTIN</span><span>{c.gstin || <span className="tag warn">Not set (F3)</span>}</span>
+            <span className="l">GSTIN</span>
+            <span>{c.gstin || <><span className="muted">Not set</span>{isOwner(nav) && <button className="link" onClick={go('company')}>Add GSTIN <kbd>F3</kbd></button>}</>}</span>
             <span className="l">Current period</span><span>{shortDate(financialYear(nav.workDate).start)} to {shortDate(financialYear(nav.workDate).end)}</span>
             <span className="l">Current date</span><span>{shortDate(nav.workDate)}</span>
             <span className="l">Books from</span><span>{shortDate(c.books_from)}</span>
@@ -39,9 +40,11 @@ export function Gateway({ active }: { active: boolean }) {
               <>
                 <span className="l">Last backup</span>
                 <span>
-                  {alerts.backup.last ? new Date(alerts.backup.last).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'Never'}
-                  {alerts.backup.cloudSet ? (alerts.backup.lastCloud ? ' · cloud copy too' : ' · no cloud copy yet') : ''}
-                  {(alerts.backup.stale || alerts.backup.error) && <> <button className="tag bad linkish" onClick={go('backup')} title={alerts.backup.error || ''}>Check backup</button></>}
+                  <span className={`status ${alerts.backup.stale || alerts.backup.error ? 'bad' : 'good'}`} title={alerts.backup.error || ''}>
+                    {alerts.backup.last ? new Date(alerts.backup.last).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'Never'}
+                    {alerts.backup.cloudSet ? (alerts.backup.lastCloud ? ' · cloud copy too' : ' · no cloud copy yet') : ''}
+                  </span>
+                  {(alerts.backup.stale || alerts.backup.error) && <button className="link" onClick={go('backup')}>{alerts.backup.last ? 'Check backup' : 'Set up backup'}</button>}
                 </span>
               </>
             )}

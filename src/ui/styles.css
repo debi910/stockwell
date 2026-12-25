@@ -250,10 +250,26 @@ table.lines tr.empty td { height: 26px; }
 .card.bad .v { color: var(--danger); }
 .card.warn { border-color: #f0dcae; }
 .card.warn .v { color: #9a6700; }
-.tag { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.5; }
-.tag.bad { background: var(--danger-soft); color: var(--danger); box-shadow: inset 0 0 0 1px #f5d0cb; }
-.tag.warn { background: var(--amber-soft); color: var(--warn-ink); box-shadow: inset 0 0 0 1px #f1dcab; }
-.tag.good { background: var(--good-soft); color: var(--good); box-shadow: inset 0 0 0 1px #c3e5d1; }
+/* Labels, as Stripe and GitHub draw them: small square-cornered chips in a quiet tint, never pills or highlighter. */
+.tag { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--r-sm); font-size: 11px; font-weight: 500; line-height: 1; white-space: nowrap; background: #eef0f3; color: var(--ink-2); vertical-align: 1px; }
+.tag.bad { background: #fbeceb; color: #a1281e; }
+.tag.warn { background: #fbf1de; color: #7a4f00; }
+.tag.good { background: #e7f3ec; color: #17683e; }
+/* A state in running text, as Linear draws it: a small coloured dot, then plain words. */
+.status { display: inline-flex; align-items: baseline; gap: 7px; color: var(--ink); }
+.status::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); transform: translateY(-1px); }
+.status.good::before { background: #22a35a; }
+.status.warn::before { background: #e5a21f; }
+.status.bad::before { background: #d64535; }
+.muted { color: var(--muted); }
+/* An action inside text: the brand colour, underlined only on hover, as in Xero and Stripe. */
+.link { border: 0; background: none; padding: 0; margin-left: 10px; font: inherit; font-weight: 500; color: var(--navy-3); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.link:hover { color: var(--navy); text-decoration: underline; text-underline-offset: 2px; }
+.link kbd { height: 16px; font-size: 10px; min-width: 18px; }
+/* A message that needs reading (a problem, a missing setting): a quiet box with a coloured rule, not a coloured pill. */
+.callout { display: block; margin: 8px 0; padding: 9px 12px; border: 1px solid var(--line); border-left: 3px solid var(--faint); border-radius: var(--r); background: var(--paper); color: var(--ink); line-height: 1.5; }
+.callout.bad { border-left-color: #d64535; background: #fffafa; }
+.callout.warn { border-left-color: #e5a21f; background: #fffdf8; }
 .empty-state { padding: 32px; text-align: center; color: var(--muted); }
 .steps { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
 .steps li { margin: 3px 0; }
@@ -499,3 +515,13 @@ ol.codes { columns: 2; max-width: 360px; font-size: 15px; letter-spacing: .04em;
 .dash-cols > div > h3 { display: flex; align-items: center; gap: 8px; margin: 12px 0 8px; }
 .dash-cols table.r { box-shadow: none; }
 .dash-cols p.subtle { margin: 4px 0 6px; }
+
+/* Metrics inside a panel (Gateway's "Needs attention"): one row split by hairlines, as Stripe lays out its
+   summary numbers, instead of boxes inside a box. A number that needs action takes the colour; zero stays quiet. */
+.panel > .cards { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0; padding: 0 !important; margin: 0; }
+.panel > .cards > .card { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; border: 0; border-radius: 0; box-shadow: none; padding: 14px 16px; background: none; border-left: 1px solid var(--line-soft); font: inherit; color: inherit; }
+.panel > .cards > .card:first-child { border-left: 0; border-bottom-left-radius: var(--r-lg); }
+.panel > .cards > .card:last-child { border-bottom-right-radius: var(--r-lg); }
+.panel > .cards > button.card:hover { background: var(--sunken); }
+.panel > .cards > .card .v { font-size: 18px; }
+.panel > .cards > .card:not(.bad):not(.warn) .v { color: var(--ink-2); }
