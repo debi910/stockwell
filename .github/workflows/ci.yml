@@ -18,7 +18,11 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       # beancount recomputes a year of books independently (tests/agents/final/books/oracle.py).
-      - run: pip install beancount==3.2.3 beanquery==0.2.0
+      # A venv: the oracle runs Python with -I, which ignores pip's per-user installs.
+      - run: |
+          python3 -m venv /tmp/beancount
+          /tmp/beancount/bin/pip install beancount==3.2.3 beanquery==0.2.0
+          echo "BEANCOUNT_PYTHON=/tmp/beancount/bin/python" >> "$GITHUB_ENV"
       - run: npm test
       - run: npm run test:durable
       - run: npx playwright install --with-deps chromium
