@@ -175,8 +175,15 @@ describe.runIf(onCloud)('Windows app without internet', () => {
     expect(audit).toContain('Ravi');
     expect(audit).toContain('offline-renumbered');
 
-    // The copy on the PC is the cloud's books again (the bill made online is there now).
+    // The copy on the PC is the cloud's books again (the bill made online is there now). A copy reads the whole company
+    // in the cloud, so with nothing waiting it is fetched at most hourly: within the hour, nothing is fetched.
     await pc.sync!.sync();
+    const soon = (await local('POST', '/api/login', undefined, { name: 'Ravi', password: 'ravi-pass-1' })).body.token;
+    const stale = (await local('GET', `/api/reports/day-book?from=${today}&asOf=${today}`, soon)).body;
+    expect(stale.map((v: any) => v.number)).not.toContain(next.number);
+    expect(pc.cloudCopy!.state().last?.companies.every((c) => c.unchanged)).toBe(true);
+    // Asked for on screen (Back up now), or an hour later: fetched.
+    await pc.cloudCopy!.run(true);
     const again = await local('POST', '/api/login', undefined, { name: 'Ravi', password: 'ravi-pass-1' });
     const pcBook = (await local('GET', `/api/reports/day-book?from=${today}&asOf=${today}`, again.body.token)).body;
     expect(pcBook.map((v: any) => v.number).sort()).toEqual(book.map((v: any) => v.number).concat(next.number).sort());

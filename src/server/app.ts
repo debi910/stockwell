@@ -212,6 +212,8 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
     onCopy: (id, snap) => { sync?.install(id, snap); },
     onList: (ids) => sync?.keepOnly(ids),
     fileEveryMs: 55 * 60_000,
+    // A copy reads the whole company in the cloud: at most hourly, and only when something changed there.
+    fetchEveryMs: 55 * 60_000,
   } : {}) : null;
   if (outbox && cloudCopy) sync = new OfflineSync({ store, outbox, copy: cloudCopy, log: host.logError });
   if (sync) {
@@ -226,7 +228,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
     if (typeof b.dir === 'string' && b.dir.trim() && !isLoopback(req.ip)) throw new BooksError('The folder can be chosen only on the main PC.');
     return needCopy().set({ on: b.on !== false, url: String(b.url ?? ''), key: typeof b.key === 'string' ? b.key : '', keepKey: true, dir: typeof b.dir === 'string' ? b.dir : '' });
   });
-  r.post('/api/cloud-copy/now', async () => needCopy().run());
+  r.post('/api/cloud-copy/now', async () => needCopy().run(true));
   r.post('/api/cloud-copy/link', async (req) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
     return needCopy().link({ url: b.url, code: b.code, label: b.label ?? os.hostname() });

@@ -2,7 +2,7 @@
 // the same ledgers, amounts, items, godowns, batches and bill references. Nothing is worked out again,
 // so the Trial Balance, ledgers, stock and outstandings match Tally.
 import { XMLParser } from 'fast-xml-parser';
-import { BooksError, VOUCHER_TYPES, type Books, type VoucherType } from './books';
+import { BooksError, VOUCHER_TYPES, cleanName, type Books, type VoucherType } from './books';
 import { STATES } from '../core/gst';
 import { addDays } from '../core/dates';
 import { PL_LEDGER, firstNumber, isTallyPL, list, tallyAmount, tallyDate, text, type Node } from './tally';
@@ -203,7 +203,9 @@ export function dropVoucher(books: Books, id: number) {
 export function removeDeletedInTally(books: Books, from: string, to: string, guids: Set<string>): { removed: number; note?: string } {
   const rows = books.db.prepare(`SELECT id, tally_id, number, date FROM vouchers WHERE tally_id IS NOT NULL AND date BETWEEN ? AND ? AND optional=0
     AND type NOT IN ('memorandum','reversing_journal')`).all(from, to) as { id: number; tally_id: string; number: string; date: string }[];
-  const gone = rows.filter((r) => !guids.has(r.tally_id));
+  // Vouchers in a locked period (GST returns filed) stay, whatever Tally says now.
+  const lock = books.company().lock_upto;
+  const gone = rows.filter((r) => !guids.has(r.tally_id) && !(lock && r.date <= lock));
   if (!gone.length) return { removed: 0 };
   if (!guids.size && gone.length > 1) return { removed: 0, note: `${from.slice(0, 7)}: Tally's Day Book sent no vouchers, though ${gone.length} came in earlier. Nothing was removed.` };
   if (gone.length > 3 && gone.length * 2 > rows.length) {
@@ -239,7 +241,8 @@ export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts
       books.createLedger({ name: PL_LEDGER, group_id: books.groupByName('Reserves & Surplus').id, opening: 0 });
     }
     if (!ledgerCache.has(k)) {
-      const l = db.prepare(`SELECT l.id, g.name AS grp, l.credit_days FROM ledgers l JOIN groups g ON g.id=l.group_id WHERE l.name=?`).get(name) as { id: number; grp: string; credit_days: number } | undefined;
+      const byName = db.prepare(`SELECT l.id, g.name AS grp, l.credit_days FROM ledgers l JOIN groups g ON g.id=l.group_id WHERE l.name=?`);
+      const l = (byName.get(name) ?? byName.get(cleanName(name))) as { id: number; grp: string; credit_days: number } | undefined;
       ledgerCache.set(k, l ? { id: l.id, group: l.grp, credit_days: l.credit_days || 0, billWise: books.isBillWise(l.id) } : null);
     }
     return ledgerCache.get(k)!;
@@ -273,7 +276,8 @@ export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts
     return null;
   };
 
-  const item = (name: string) => db.prepare(`SELECT i.id, i.gst_rate, i.track_batch, i.hsn, u.symbol AS unit FROM items i JOIN units u ON u.id=i.unit_id WHERE i.name=?`).get(name) as { id: number; gst_rate: number; track_batch: number; hsn: string; unit: string } | undefined;
+  const itemByName = db.prepare(`SELECT i.id, i.gst_rate, i.track_batch, i.hsn, u.symbol AS unit FROM items i JOIN units u ON u.id=i.unit_id WHERE i.name=?`);
+  const item = (name: string) => (itemByName.get(name) ?? itemByName.get(cleanName(name))) as { id: number; gst_rate: number; track_batch: number; hsn: string; unit: string } | undefined;
   const godownCache = new Map<string, number>();
   const godown = (name: string): number | null => {
     if (!name || /^main location$/i.test(name)) return null;
@@ -294,6 +298,7 @@ export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts
   const numberTaken = db.prepare(`SELECT 1 FROM vouchers WHERE type=? AND number=?`);
   const known = db.prepare(`SELECT id, tally_alter FROM vouchers WHERE tally_id=?`);
   const booksFrom = books.company().books_from;
+  const lockUpto = books.company().lock_upto || '';
 
   const insV = db.prepare(`INSERT INTO vouchers (type, number, seq, date, narration, party_id, account_id, place_of_supply, intra, taxable, cgst, sgst, igst,
       round_off, total, ref_no, ref_date, party_gstin, party_state, mode, optional, cancelled, tally_id, tally_alter)
@@ -311,6 +316,8 @@ export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts
       if (v.deleted) continue;
       if (!v.date) { skip(v, 'it has no date.'); continue; }
       if (v.date < booksFrom) { skip(v, `it is dated before the books start (${booksFrom}).`); continue; }
+      // A month whose GST returns are filed (Company settings: lock date) is not changed by an import either.
+      if (lockUpto && v.date <= lockUpto) { skip(v, `it is dated on or before ${lockUpto}, and the books are locked up to then (GST returns filed). Move the lock date in Company settings (F3) to bring it in.`); continue; }
       const type = stockwellType(v.typeName, v.baseType, parents);
       if (type === 'skip') { leftOut.set(v.typeName, (leftOut.get(v.typeName) ?? 0) + 1); continue; }
       if (!type) { skip(v, `Stockwell has no voucher type like "${v.typeName}".`); continue; }
@@ -320,6 +327,9 @@ export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts
         const k = known.get(v.guid) as { id: number; tally_alter: number | null } | undefined;
         // Altered in Tally since it came in (Tally raises the voucher's ALTERID on every change): bring the new version in.
         if (k && !(v.alterId && k.tally_alter && v.alterId > k.tally_alter)) { result.already++; continue; }
+        if (k && lockUpto && (db.prepare(`SELECT date FROM vouchers WHERE id=?`).get(k.id) as { date: string } | undefined)?.date! <= lockUpto) {
+          skip(v, `it was changed in Tally, but its earlier version here is in the locked period (up to ${lockUpto}).`); continue;
+        }
         if (k) replaces = k.id;
       }
 

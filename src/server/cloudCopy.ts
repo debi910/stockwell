@@ -16,8 +16,8 @@ export interface CloudCopySettings {
   /** Where the copies go; empty = <data folder>\Cloud copies */
   dir: string;
 }
-export interface CloudCopyRun { at: string; ok: boolean; companies: { id: string; name: string; file?: string; bytes?: number; vouchers?: number; restoreTested?: boolean; error?: string }[]; error?: string }
-export interface CloudCopyState extends CloudCopySettings { last?: CloudCopyRun; lastGood?: string; /** This PC's own mark from the cloud (a letter); older versions numbered offline bills with it (SXA/2026-27/1). */ pc?: string }
+export interface CloudCopyRun { at: string; ok: boolean; companies: { id: string; name: string; file?: string; bytes?: number; vouchers?: number; restoreTested?: boolean; unchanged?: boolean; error?: string }[]; error?: string }
+export interface CloudCopyState extends CloudCopySettings { last?: CloudCopyRun; lastGood?: string; /** Each company's last copy fetched: the cloud's change mark then, and when. */ fetched?: Record<string, { stamp: string; at: string }>; /** This PC's own mark from the cloud (a letter); older versions numbered offline bills with it (SXA/2026-27/1). */ pc?: string }
 
 const SETTINGS_FILE = 'cloud-copy.json';
 export const KEEP_HOURLY = 48;
@@ -71,7 +71,7 @@ export class CloudCopy {
    * onCopy: called with each company's fresh copy (the Windows app linked to the cloud makes it its working books).
    * fileEveryMs: when copies are fetched often (every few minutes), a backup file is still kept only this often.
    */
-  constructor(private dataDir: string, private fetchImpl: typeof fetch = fetch, private opts: { onCopy?: (id: string, snap: Awaited<ReturnType<typeof unpackSnapshot>>) => void; onList?: (ids: string[]) => void; fileEveryMs?: number } = {}) {}
+  constructor(private dataDir: string, private fetchImpl: typeof fetch = fetch, private opts: { onCopy?: (id: string, snap: Awaited<ReturnType<typeof unpackSnapshot>>) => void; onList?: (ids: string[]) => void; fileEveryMs?: number; fetchEveryMs?: number } = {}) {}
 
   private file() { return path.join(this.dataDir, SETTINGS_FILE); }
 
@@ -118,7 +118,7 @@ export class CloudCopy {
     const before = this.state();
     this.save({ ...before, ...checkCopySettings({ on: true, url, key: data.key, dir: before.dir }), pc: pcMark(data.pc) });
     this.schedule();
-    return this.run().then(() => this.view(), () => this.view());
+    return this.run(true).then(() => this.view(), () => this.view());
   }
 
   /**
@@ -169,16 +169,23 @@ export class CloudCopy {
   }
   stop() { if (this.timer) clearInterval(this.timer); this.timer = null; }
 
-  run(): Promise<CloudCopyRun> {
-    this.running ??= this.pull().finally(() => { this.running = null; });
+  /**
+   * force: fetch every company's copy now, even if nothing changed (asked for on screen, or entries just went up).
+   * Otherwise a company's copy is fetched only when its books changed since the last one, at most every fetchEveryMs,
+   * and once a day whatever happens: a copy reads the whole company, which counts against Stockwell Cloud's daily
+   * allowance of the free plan, so it is never fetched just to get the same books again.
+   */
+  run(force = false): Promise<CloudCopyRun> {
+    this.running ??= this.pull(force).finally(() => { this.running = null; });
     return this.running;
   }
 
-  private async pull(): Promise<CloudCopyRun> {
+  private async pull(force = false): Promise<CloudCopyRun> {
     const s = this.state();
     const now = new Date();
     const run: CloudCopyRun = { at: now.toISOString(), ok: false, companies: [] };
     let mark: string | undefined;
+    const fetched: Record<string, { stamp: string; at: string }> = { ...(s.fetched ?? {}) };
     try {
       if (!s.url || !s.key) fail('Set Stockwell Cloud\'s address and the PC copy key first.');
       const get = async (p: string) => {
@@ -193,7 +200,7 @@ export class CloudCopy {
         }
         return r;
       };
-      const list = (await (await get('/api/copy/companies')).json()) as { companies: { id: string; name: string }[]; pc?: unknown };
+      const list = (await (await get('/api/copy/companies')).json()) as { companies: { id: string; name: string; stamp?: unknown }[]; pc?: unknown };
       mark = pcMark(list.pc);
       const root = this.folder(s);
       for (const c of list.companies) {
@@ -201,6 +208,18 @@ export class CloudCopy {
         run.companies.push(row);
         try {
           if (!/^\d{6}$/.test(c.id)) fail('Stockwell Cloud sent a company number that is not right.');
+          const changed = typeof c.stamp === 'string' || typeof c.stamp === 'number' ? String(c.stamp) : '';
+          const prev = fetched[c.id];
+          const dirNow = path.join(root, `${c.id} ${safe(c.name)}`);
+          const today = stamp(now).slice(0, 10);
+          const haveToday = fs.existsSync(dirNow) && fs.readdirSync(dirNow).some((n) => n.startsWith(today) && n.endsWith('.swbk'));
+          const unchanged = !!changed && !!prev && prev.stamp === changed;
+          const tooSoon = !!this.opts.fetchEveryMs && !!prev && now.getTime() - Date.parse(prev.at) < this.opts.fetchEveryMs;
+          if (!force && haveToday && (unchanged || tooSoon)) {
+            const newest = fs.readdirSync(dirNow).filter((n) => /^\d{4}-\d{2}-\d{2} \d{2}-\d{2}\.swbk$/.test(n)).sort().pop();
+            Object.assign(row, { unchanged: true, ...(newest ? { file: path.join(dirNow, newest) } : {}) });
+            continue;
+          }
           const bytes = new Uint8Array(await (await get(`/api/copy/companies/${c.id}`)).arrayBuffer());
           // Each copy must open, and be the company asked for, before it is kept.
           const snap = await unpackSnapshot(bytes);
@@ -231,6 +250,7 @@ export class CloudCopy {
             for (const old of copiesToDelete(fs.readdirSync(dir), now)) fs.rmSync(path.join(dir, old), { force: true });
           }
           Object.assign(row, { file: path.join(dir, recent && !firstToday ? newest! : name), bytes: bytes.length, vouchers: snap.tables.vouchers?.rows.length ?? 0 });
+          if (changed) fetched[c.id] = { stamp: changed, at: now.toISOString() };
           if (this.opts.onCopy) {
             try { this.opts.onCopy(c.id, snap); } catch (e) { row.error = `Copied, but could not be opened for work on this PC: ${(e as Error).message}`; }
           }
@@ -245,7 +265,7 @@ export class CloudCopy {
       run.error = (e as Error).message;
     }
     const latest = this.state();
-    this.save({ ...latest, last: run, ...(run.ok ? { lastGood: run.at } : {}), ...(mark ? { pc: mark } : {}) });
+    this.save({ ...latest, fetched, last: run, ...(run.ok ? { lastGood: run.at } : {}), ...(mark ? { pc: mark } : {}) });
     return run;
   }
 

@@ -60,6 +60,13 @@ const qtyParts = (t: string) => {
   return m ? { n: Number(m[1]), unit: m[2].toLowerCase() } : { n: Number(t) || 0, unit: '' };
 };
 
+/** Is a unit word typed after a quantity ("2 cs") one of the item's units (its own, or its alternate)? */
+const unitKnown = (it: { unit?: string; alt_unit?: string | null; alt_conv?: number } | undefined, unit: string) => {
+  if (!unit || !it) return true;
+  const u = unit.slice(0, 2);
+  return !!(it.unit && it.unit.toLowerCase().startsWith(u)) || !!(it.alt_unit && (it.alt_conv ?? 0) > 0 && it.alt_unit.toLowerCase().startsWith(u));
+};
+
 /** F12 settings for the voucher screen, kept on this PC. */
 const loadConfig = () => {
   try { return { showFree: true, showDisc: true, ...JSON.parse(localStorage.getItem('stockwell-voucher-config') ?? '{}') }; } catch { return { showFree: true, showDisc: true }; }
@@ -452,6 +459,13 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
   const save = async () => {
     if (saving.current) return; // a second Ctrl+A while saving must not make a second voucher
     if (!date) { nav.toast('Enter a valid date', true); return; }
+    // "5 box" for an item kept in Pcs and Cases: the unit word must be one of the item's units, never dropped.
+    const badUnit = inventory && mode === 'item' && lines.find((l) => l.itemId && !unitKnown(itemById(l.itemId), qtyParts(l.qty).unit));
+    if (badUnit) {
+      const it = itemById(badUnit.itemId);
+      nav.toast(`"${badUnit.qty}" for ${it?.name ?? 'the item'}: ${it?.name ?? 'it'} is counted in ${[it?.unit, it?.alt_unit].filter(Boolean).join(' or ')}. Type the quantity in one of those.`, true);
+      return;
+    }
     // A box marked red holds something that is not a number ("12o"): it must be put right, never read as nothing.
     const wrong = formRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
     if (wrong) { nav.toast(`"${wrong.value}" in ${wrong.getAttribute('aria-label') ?? 'a box'} is not a number. Correct it.`, true); wrong.focus(); wrong.select(); return; }
@@ -890,7 +904,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
                           )
                         ) : <span className="subtle">—</span>}
                       </td>
-                      <td><input className="f num" aria-label={`Quantity ${idx + 1}`} value={l.qty} title={it?.alt_unit ? `Type "2 ${it.alt_unit}" for ${it.alt_conv} ${it.unit} each` : undefined}
+                      <td><input className="f num" aria-label={`Quantity ${idx + 1}`} value={l.qty} aria-invalid={!unitKnown(it, qtyParts(l.qty).unit) || undefined} title={it?.alt_unit ? `Type "2 ${it.alt_unit}" for ${it.alt_conv} ${it.unit} each` : undefined}
                         onChange={(e) => setQty(l, e.target.value)} onKeyDown={enterNext} onFocus={(e) => e.currentTarget.select()}
                         onBlur={() => { if (l.alt && it) setLine(l.key, { qty: `${qtyParts(l.qty).n} ${it.alt_unit}` }); }} />
                         {l.alt && it && <div className="subtle" style={{ fontSize: 11, textAlign: 'right' }}>= {baseOf(l).qty} {it.unit}</div>}</td>

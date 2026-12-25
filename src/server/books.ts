@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { DB } from './db';
-import { STATES, computeBill, isIntraState, isValidGstin, schemeFreeQty, stateFromGstin } from '../core/gst';
+import { GST_RATES, STATES, computeBill, isIntraState, isValidGstin, schemeFreeQty, stateFromGstin } from '../core/gst';
 import { addDays, daysBetween, financialYear, parseDate, shortDate, todayISO } from '../core/dates';
 import { lastSeq, monthOf, openBills, stockBefore } from './totals';
 import { formatINR } from '../core/money';
@@ -189,6 +189,30 @@ export interface VoucherInput {
 }
 
 const DEBTOR_GROUPS = ['Sundry Debtors', 'Sundry Creditors'];
+/** Cyrillic and Greek letters that look like Latin ones ("Mаa" with a Cyrillic а): folded to compare names. */
+const LOOK_ALIKE: Record<string, string> = Object.fromEntries([
+  ['а', 'a'], ['е', 'e'], ['о', 'o'], ['р', 'p'], ['с', 'c'], ['у', 'y'], ['х', 'x'], ['і', 'i'], ['ј', 'j'], ['ѕ', 's'], ['ԁ', 'd'], ['ӏ', 'l'],
+  ['А', 'A'], ['В', 'B'], ['Е', 'E'], ['К', 'K'], ['М', 'M'], ['Н', 'H'], ['О', 'O'], ['Р', 'P'], ['С', 'C'], ['Т', 'T'], ['Х', 'X'], ['І', 'I'], ['Ѕ', 'S'],
+  ['α', 'a'], ['ο', 'o'], ['ρ', 'p'], ['ν', 'v'], ['Α', 'A'], ['Β', 'B'], ['Ε', 'E'], ['Ζ', 'Z'], ['Η', 'H'], ['Ι', 'I'], ['Κ', 'K'], ['Μ', 'M'], ['Ν', 'N'], ['Ο', 'O'], ['Ρ', 'P'], ['Τ', 'T'], ['Χ', 'X'], ['Υ', 'Y'],
+]);
+const LOOK_ALIKE_RE = /[\u0370-\u03ff\u0400-\u04ff]/;
+const foldLookAlike = (n: string) => n.replace(/[\u0370-\u03ff\u0400-\u04ff]/g, (c) => LOOK_ALIKE[c] ?? c).toLowerCase();
+
+/** GST rates that exist: the usual slabs and the few special ones (0.1% merchant exports, 1%, 1.5%, 7.5%). */
+const VALID_GST = new Set([...GST_RATES, 0.1, 1, 1.5, 7.5]);
+const gstRateOk = (r: number) => VALID_GST.has(r);
+const GST_RATE_MSG = `A GST rate must be one of ${[...VALID_GST].sort((a, b) => a - b).join(', ')}%.`;
+/** Who can be the party on a bill (as in Tally): customers, suppliers, cash and bank. */
+const PARTY_GROUPS = ['Sundry Debtors', 'Sundry Creditors', 'Cash-in-Hand', 'Bank Accounts', 'Bank OD A/c', 'Branch / Divisions'];
+
+/**
+ * A master's name as kept: Unicode in its usual form, no control or invisible characters, single spaces. So
+ * "Maa  Tarini", "Maa\u00a0Tarini" and "Maa Tarini\u200b" are all the one "Maa Tarini", and cannot be made as twins.
+ * (The joiners that Odia and Hindi need inside a word, U+200C and U+200D, are kept.)
+ */
+export function cleanName(s: string): string {
+  return s.normalize('NFKC').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u200b\u200e\u200f\u2060\ufeff\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+}
 const LEDGER_COLS = ['name', 'group_id', 'opening', 'gstin', 'state_code', 'address', 'city', 'pincode', 'phone', 'email',
   'credit_days', 'beat', 'salesman', 'msme_supplier', 'msme_buyer', 'udyam_no',
   'credit_limit', 'block_overdue', 'price_level', 'assessable', 'tds_section', 'tds_rate', 'tax_kind', 'created_on'] as const;
@@ -291,10 +315,21 @@ export class Books {
     return this.group(Number(r.lastInsertRowid));
   }
 
+  /**
+   * A name with Cyrillic or Greek letters that look Latin ("Mаa Tarini" with a Cyrillic а) must not make a twin of
+   * an existing one. Checked only for such names (rare), so ordinary saves read nothing more.
+   */
+  private noLookAlike(table: 'ledgers' | 'items', name: string, exceptId: number) {
+    if (!LOOK_ALIKE_RE.test(name)) return;
+    const key = foldLookAlike(name);
+    const twin = (this.db.prepare(`SELECT id, name FROM ${table} WHERE id<>?`).all(exceptId) as { id: number; name: string }[]).find((r) => foldLookAlike(r.name) === key);
+    if (twin) fail(`"${name}" looks the same as "${twin.name}", which already exists (some letters in it are Cyrillic or Greek). Use the existing one, or type the name again.`);
+  }
+
   /** A master's name: needed, trimmed, and short enough to print. */
   private masterName(v: unknown, what: string, max = 100): string {
-    if (typeof v !== 'string' || !v.trim()) fail(`${what} is required.`);
-    const n = (v as string).trim();
+    if (typeof v !== 'string' || !cleanName(v)) fail(`${what} is required.`);
+    const n = cleanName(v as string);
     if (n.length > max) fail(`${what} is too long (at most ${max} letters).`);
     return n;
   }
@@ -375,7 +410,8 @@ export class Books {
   }
 
   ledgerByName(name: string): Ledger | undefined {
-    return this.db.prepare(`SELECT * FROM ledgers WHERE name=?`).get(name) as Ledger | undefined;
+    // A name from Tally with a double space or a stray control character is kept tidied (cleanName): found either way.
+    return (this.db.prepare(`SELECT * FROM ledgers WHERE name=?`).get(name) ?? this.db.prepare(`SELECT * FROM ledgers WHERE name=?`).get(cleanName(name))) as Ledger | undefined;
   }
 
   /** The ledger a bill posts to when none is picked: Stockwell's own Sales / Purchase ledger, whatever it is now called. */
@@ -397,7 +433,7 @@ export class Books {
       if (v !== undefined && v !== null && typeof v !== 'string') fail(`The ledger's ${k.replace('_', ' ')} must be text.`);
     }
     if (l.name !== undefined) {
-      l.name = (l.name ?? '').trim() || fail('Ledger name is required.');
+      l.name = cleanName(l.name ?? '') || fail('Ledger name is required.');
       // Never cut a name short: a party's bills from Tally must find it under the same name.
       if (l.name.length > 250) fail('A ledger name can be at most 250 letters.');
     }
@@ -467,6 +503,7 @@ export class Books {
     if (l.group_id === undefined || l.group_id === null) fail('Choose the group this ledger comes under.');
     this.group(l.group_id!);
     if (this.ledgerByName(l.name!)) fail(`A ledger named "${l.name}" already exists.`);
+    this.noLookAlike('ledgers', l.name!, 0);
     this.checkOpening(l.group_id!, l.opening);
     const cols = LEDGER_COLS;
     const row: Record<string, unknown> = {};
@@ -507,9 +544,30 @@ export class Books {
       if (fromGstin && fromGstin !== l.state_code) fail(stateMismatch(before.gstin, fromGstin, l.state_code));
     }
     if (l.name && l.name.toLowerCase() !== before.name.toLowerCase() && this.ledgerByName(l.name)) fail(`A ledger named "${l.name}" already exists.`);
+    if (l.name) this.noLookAlike('ledgers', l.name, id);
     const keys = Object.keys(l).filter((k) => (LEDGER_COLS as readonly string[]).includes(k) && !(k === 'tax_kind' && ['cgst', 'sgst', 'igst', 'roundoff'].includes(before.tax_kind ?? '')));
     this.checkOpening(l.group_id ?? before.group_id, l.opening ?? before.opening);
-    if (l.group_id && l.group_id !== before.group_id) this.group(l.group_id);
+    if (l.group_id && l.group_id !== before.group_id) {
+      this.group(l.group_id);
+      // A customer or supplier with bills still open stays one: moved elsewhere, its bills would drop out of the
+      // outstanding report while the money is still owed.
+      if (this.isBillWise(id) && !this.groupPath(l.group_id).some((n) => DEBTOR_GROUPS.includes(n))
+        && this.db.prepare(`SELECT 1 FROM bills WHERE ledger_id=? GROUP BY ref HAVING SUM(amount)<>0 LIMIT 1`).get(id)) {
+        fail(`${before.name} still has open bills. Settle them first, or move it to another customer or supplier group.`);
+      }
+    }
+    // Opening balances are dated the day the books begin: once that day is locked (GST returns filed), they stay.
+    const lock = this.company().lock_upto;
+    if (lock && lock >= this.company().books_from) {
+      const norm = (list: unknown) => JSON.stringify((Array.isArray(list) ? list : []).map((x) => {
+        const o = (x ?? {}) as { ref?: unknown; date?: unknown; amount?: unknown };
+        return [String(o.ref ?? '').trim(), String(o.date ?? '').trim(), Math.abs(Number(o.amount ?? 0))];
+      }).sort());
+      if ((l.opening !== undefined && Number(l.opening ?? 0) !== Number(before.opening ?? 0))
+        || (patch.opening_bills !== undefined && norm(patch.opening_bills) !== norm(this.openingBills(id)))) {
+        fail(`The books are locked up to ${shortDate(lock)}, so opening balances cannot change. An Owner or Manager can move the lock date in Company settings (F3) if a correction is really needed.`);
+      }
+    }
     return this.db.transaction(() => {
       if (keys.length) {
         const row: Record<string, unknown> = { id };
@@ -920,7 +978,7 @@ export class Books {
       i.hsn = String(i.hsn).replace(/\s/g, '');
       if (!HSN_RE.test(i.hsn)) fail('HSN code must be 4, 6 or 8 digits.');
     }
-    if (i.gst_rate !== undefined && !(Number(i.gst_rate) >= 0 && Number(i.gst_rate) <= 40)) fail('GST rate must be between 0 and 40%.');
+    if (i.gst_rate !== undefined && !gstRateOk(Number(i.gst_rate))) fail(GST_RATE_MSG);
     if (i.taxability !== undefined && !TAXABILITY.includes(i.taxability)) fail('Taxability must be taxable, nil, exempt or non-GST.');
     if (!i || typeof i !== 'object') fail('The item details are missing.');
     for (const k of ['name', 'hsn'] as const) {
@@ -951,10 +1009,11 @@ export class Books {
   }
 
   private createItemRow(input: Partial<Item> & { name: string; unit_id: number }) {
-    const name = (typeof input?.name === 'string' ? input.name.trim() : '') || fail('Item name is required.');
+    const name = (typeof input?.name === 'string' ? cleanName(input.name) : '') || fail('Item name is required.');
     if (name.length > 250) fail('An item name can be at most 250 letters.');
     this.checkItem(input);
     if (this.db.prepare(`SELECT id FROM items WHERE name=?`).get(name)) fail(`An item named "${name}" already exists.`);
+    this.noLookAlike('items', name, 0);
     const cols = ITEM_COLS;
     const row: Record<string, unknown> = {};
     for (const c of cols) row[c] = (input as Record<string, unknown>)[c] ?? (c === 'stock_group_id' || c === 'alt_unit_id' || c === 'opening_date' ? null : c === 'hsn' ? '' : c === 'taxability' ? (Number(input.gst_rate) > 0 ? 'taxable' : 'nil') : 0);
@@ -987,11 +1046,23 @@ export class Books {
     patch = { ...patch };
     for (const k of ['opening_value', 'opening_date', 'hsn'] as const) if (k in patch) (patch as Record<string, unknown>)[k] = checked[k];
     if ('alt_unit_id' in patch && !patch.alt_unit_id) { patch.alt_unit_id = null; patch.alt_conv = 0; if (!keys.includes('alt_conv')) keys.push('alt_conv'); }
+    // Opening stock counts from the books' first day (or its own date): once that day is locked, it stays.
+    const lock = this.company().lock_upto;
+    if (lock) {
+      const from = this.company().books_from;
+      const day = (v: unknown) => (v === null || v === undefined || String(v).trim() === '' ? from : String(v).trim());
+      const changes = (['opening_qty', 'opening_value'] as const).some((k) => k in patch && Number(patch[k] ?? 0) !== Number(before[k] ?? 0))
+        || ('opening_date' in patch && day(patch.opening_date) !== day(before.opening_date));
+      if (changes && (day(before.opening_date) <= lock || day(patch.opening_date ?? before.opening_date) <= lock)) {
+        fail(`The books are locked up to ${shortDate(lock)}, so ${before.name}'s opening stock cannot change. An Owner or Manager can move the lock date in Company settings (F3) if a correction is really needed.`);
+      }
+    }
     if (patch.name !== undefined) {
-      patch.name = String(patch.name).trim() || fail('Item name is required.');
+      patch.name = cleanName(String(patch.name)) || fail('Item name is required.');
       if (patch.name.length > 250) fail('An item name can be at most 250 letters.');
       const other = this.db.prepare(`SELECT id FROM items WHERE name=? AND id<>?`).get(patch.name, id);
       if (other) fail(`An item named "${patch.name}" already exists.`);
+      this.noLookAlike('items', patch.name, id);
     }
     if (keys.length) {
       const row: Record<string, unknown> = { ...patch, id };
@@ -1085,7 +1156,7 @@ export class Books {
   }
 
   /** Vouchers on or before the lock date (a month whose GST returns are filed) are not made, changed or removed. */
-  private assertOpen(date: unknown, what: string) {
+  assertOpen(date: unknown, what: string) {
     const lock = this.company().lock_upto;
     if (lock && typeof date === 'string' && date <= lock) {
       const e = new BooksError(`The books are locked up to ${shortDate(lock)}, as the GST returns for that period are filed, so ${what} dated ${shortDate(date)} cannot be made or changed. An Owner or Manager can move the lock date in Company settings (F3) if a correction is really needed.`);
@@ -1233,7 +1304,11 @@ export class Books {
     })();
   }
 
-  /** Bank reconciliation: the date the bank shows the entry (blank = not yet cleared). */
+  /**
+   * Bank reconciliation: the date the bank shows the entry (blank = not yet cleared). Allowed on a voucher in a locked
+   * period, as in Tally: a cheque written in March clears in April, after March's returns are filed. It changes no
+   * amount, tax or return; only the bank date the reconciliation shows.
+   */
   setBankDate(id: number, date: unknown) {
     const v = this.voucher(id);
     const d = isoDate(date, 'The bank date');
@@ -1428,6 +1503,8 @@ export class Books {
     if ((input.narration ?? '').length > 2000) fail('The narration is too long (2000 characters at most).');
     const company = this.company();
     if (input.date < company.books_from) fail(`The date is before the books begin (${company.books_from}).`);
+    // Post-dated entries are fine, but not years ahead: that is a typing slip (2099 for 2026).
+    if (input.date > addDays(todayISO(), 366)) fail(`The date ${shortDate(input.date)} is more than a year ahead. Check the year.`);
     const excludeId = existing?.id ?? 0;
     const vt = VOUCHER_TYPES[type];
     // Memorandum and Reversing Journal never touch the books; any other voucher can be saved as Optional (Ctrl+L).
@@ -1455,6 +1532,18 @@ export class Books {
       // A number typed in another form (or an older office PC's offline series, SX/…) is not part of the regular series:
       // it must not use up the series' next number, or the series would have a gap.
       if (typed && (!existing || typed !== existing.number) && !typed.startsWith('OPT/') && typed !== numbering.number) numbering = { number: typed, seq: 0 };
+      // An optional bill made regular keeps a regular number it already holds (one printed on the office PC and
+      // given to the customer), as long as no other bill has it: no gap in the series, and the paper matches the books.
+      if (existing && wasOptional && !memo && sameFy) {
+        const held = regularNumber(type, existing.number);
+        if (held && held.fy === financialYear(input.date).label && (!typed || typed === existing.number)
+          && !this.db.prepare(`SELECT 1 FROM vouchers WHERE type=? AND number=? COLLATE NOCASE AND id<>?`).get(type, existing.number, existing.id)) numbering = { number: existing.number, seq: held.n };
+      }
+    }
+    // A number typed in the regular form belongs to its own financial year's series.
+    {
+      const k = !optional && numbering.seq === 0 ? regularNumber(type, numbering.number) : null;
+      if (k && k.fy !== financialYear(input.date).label) fail(`${numbering.number} is a number of the ${k.fy} series, but the date is in ${financialYear(input.date).label}.`);
     }
     if (numbering.number.length > 40) fail('The voucher number is too long.');
     if (type === 'sales' && !optional && numbering.number.length > 16) fail('A GST invoice number can have at most 16 characters.');
@@ -1492,12 +1581,25 @@ export class Books {
         ? this.ledger(input.accountId ?? this.defaultAccount(type === 'sales' || type === 'credit_note' ? 'sales' : 'purchase')?.id ?? fail('Choose the sales or purchase ledger.'))
         : null;
       if (account && account.id === party.id) fail('The party and the sales/purchase ledger cannot be the same.');
-      const pos = party.state_code || company.state_code;
+      // The party is a customer, supplier, cash or bank; the sales ledger is under Sales Accounts and the purchase
+      // ledger under Purchase Accounts (or an expense or fixed asset bought). A tax ledger or Capital cannot be either.
+      if (!this.groupPath(party.group_id).some((g) => PARTY_GROUPS.includes(g))) fail(`${party.name} cannot be the party on a ${vt.label}: choose a customer, supplier, cash or bank ledger.`);
+      if (account) {
+        const path = this.groupPath(account.group_id);
+        const ok = type === 'sales' || type === 'credit_note' ? path.includes('Sales Accounts')
+          : path.some((g) => ['Purchase Accounts', 'Fixed Assets', 'Direct Expenses', 'Indirect Expenses'].includes(g));
+        if (!ok) fail(`${account.name} cannot be the ${type === 'sales' || type === 'credit_note' ? 'sales' : 'purchase'} ledger: choose a ledger under ${type === 'sales' || type === 'credit_note' ? 'Sales Accounts' : 'Purchase Accounts'}.`);
+      }
+      // Altering a bill for the same party keeps the place of supply and GSTIN it was made with (as Tally keeps them
+      // in the voucher): a party that moved state later does not turn an old bill's CGST/SGST into IGST.
+      const keepParty = !!existing && existing.party_id === party.id && !!(existing as { party_state?: string }).party_state && (input as { refreshParty?: unknown }).refreshParty !== true;
+      const pos = keepParty ? String((existing as { party_state?: string }).party_state) : (party.state_code || company.state_code);
       const intra = isIntraState(company.state_code, pos);
       const outward = ['sales', 'debit_note', 'sales_order', 'rejection_out', 'delivery_note'].includes(type);
       const purchaseSide = ['purchase', 'debit_note', 'purchase_order', 'rejection_in', 'receipt_note'].includes(type);
-      const registered = isValidGstin(party.gstin || '');
-      snapshot = { gstin: registered ? party.gstin : '', state: pos };
+      const keptGstin = keepParty ? String((existing as { party_gstin?: string }).party_gstin ?? '') : null;
+      const registered = isValidGstin(keptGstin ?? party.gstin ?? '');
+      snapshot = { gstin: registered ? (keptGstin ?? party.gstin) : '', state: pos };
 
       // Made against an order, a delivery/receipt note or a rejection: goods that already moved do not move again.
       let move: number = vt.move;
@@ -1551,6 +1653,8 @@ export class Books {
         if (!Number.isInteger(amount) || !amount || Math.abs(amount) > 1e13) fail(`Enter the amount for ${l.name} in whole paise.`);
         if (l.id === party.id || l.id === account?.id) fail(`${l.name} is already on this bill.`);
         if (l.tax_kind === 'cgst' || l.tax_kind === 'sgst' || l.tax_kind === 'igst' || l.tax_kind === 'roundoff') fail(`${l.name} is calculated by Stockwell; do not add it by hand.`);
+        // A customer's or supplier's ledger keeps bills: it is never an extra line on someone else's bill.
+        if (this.isBillWise(l.id)) fail(`${l.name} is a customer or supplier, so it cannot be an extra ledger on a bill.`);
         return { ledger: l, amount };
       });
       let roundOff: number | null = null;
@@ -1571,10 +1675,11 @@ export class Books {
           const l = this.ledger(num(t.ledgerId, 'ledger'));
           if (l.id === party.id) fail('The party cannot also be a ledger line.');
           if (['cgst', 'sgst', 'igst', 'roundoff'].includes(l.tax_kind ?? '')) fail(`${l.name} is calculated by Stockwell; do not add it by hand.`);
+          if (this.groupPath(l.group_id).some((g) => PARTY_GROUPS.includes(g))) fail(`${l.name} is a party, cash or bank ledger, so it cannot be a line of a bill. Choose a sales, purchase, income or expense ledger.`);
           const amount = num(t.amount, 'amount');
           if (!Number.isInteger(amount) || amount <= 0 || amount > 1e13) fail(`Enter the amount for ${l.name}.`);
           let gstRate = t.gstRate === undefined || t.gstRate === null || (t.gstRate as unknown) === '' ? 0 : num(t.gstRate, 'GST rate');
-          if (gstRate < 0 || gstRate > 40) fail(`GST rate for ${l.name} must be between 0 and 40%.`);
+          if (!gstRateOk(gstRate)) fail(`GST rate for ${l.name}: ${GST_RATE_MSG}`);
           if (purchaseSide && !registered) gstRate = 0;
           let hsn = String(t.hsn ?? '').replace(/\s/g, '') || originalHsn.get(gstRate) || '';
           if (hsn && !HSN_RE.test(hsn)) fail(`HSN/SAC for ${l.name} must be 4, 6 or 8 digits.`);
@@ -1608,8 +1713,14 @@ export class Books {
           if (!(rate >= 0) || rate > 1e11) fail(`Enter a rate for ${item.name}.`);
           if (free < 0 || free > 1e7) fail(`Free quantity for ${item.name} cannot be negative.`);
           if (disc < 0 || disc > 100) fail(`Discount for ${item.name} must be between 0 and 100%.`);
-          let gstRate = l.gstRate === undefined || l.gstRate === null ? (originalRates.get(item.id) ?? this.rateOn(item, input.date)) : num(l.gstRate, 'GST rate');
-          if (gstRate < 0 || gstRate > 40) fail(`GST rate for ${item.name} must be between 0 and 40%.`);
+          const usual = originalRates.get(item.id) ?? this.rateOn(item, input.date);
+          let gstRate = l.gstRate === undefined || l.gstRate === null ? usual : num(l.gstRate, 'GST rate');
+          if (!gstRateOk(gstRate)) fail(`GST rate for ${item.name}: ${GST_RATE_MSG}`);
+          // The rate comes from the item (or the bill a return is made against). A Billing operator cannot type
+          // another one, as they cannot change the item's rate; an Owner or Manager can (the change is in the edit log).
+          if (item.taxability === 'taxable' && !(purchaseSide && !registered) && gstRate !== usual && currentUser.getStore()?.role === 'operator') {
+            fail(`${item.name} is billed at ${usual}% GST. Only an Owner or Manager can bill it at another rate.`);
+          }
           if (item.taxability !== 'taxable') gstRate = 0;
           // An unregistered supplier cannot charge GST, so there is no tax (and no input credit) on the purchase.
           if (purchaseSide && !registered) gstRate = 0;
@@ -1663,6 +1774,29 @@ export class Books {
             if (Math.abs(q - had!) > 1e-9) fail(`${noteNumber} moved ${had} of ${this.item(itemId).name}; this voucher has ${q}. They must match, because the stock already moved with ${noteNumber}.`);
           }
           for (const [itemId, had] of noteQty) if (!billed.has(itemId)) fail(`${noteNumber} also moved ${had} of ${this.item(itemId).name}. Bill all of its goods.`);
+        }
+        // A return made against a bill returns goods that were on that bill, and no more than it had (less what
+        // earlier notes against it returned already).
+        if ((type === 'credit_note' || type === 'debit_note') && againstRef && !optional) {
+          const billedQty = new Map<number, number>();
+          const src = this.db.prepare(`SELECT DISTINCT v.id FROM vouchers v JOIN bills b ON b.voucher_id=v.id AND b.kind='new' AND b.ref=? AND b.ledger_id=?
+            WHERE v.cancelled=0 AND v.optional=0 AND v.type IN ('sales','purchase')`).all(againstRef, party.id) as { id: number }[];
+          if (src.length) {
+            for (const v of src) for (const r of this.db.prepare(`SELECT item_id, SUM(qty + free_qty) q FROM inventory WHERE voucher_id=? GROUP BY item_id`).all(v.id) as { item_id: number; q: number }[]) {
+              billedQty.set(r.item_id, (billedQty.get(r.item_id) ?? 0) + r.q);
+            }
+            const returned = new Map<number, number>();
+            for (const r of this.db.prepare(`SELECT i.item_id, SUM(i.qty + i.free_qty) q FROM inventory i JOIN vouchers v ON v.id=i.voucher_id
+              WHERE v.type=? AND v.party_id=? AND v.ref_no=? AND v.cancelled=0 AND v.optional=0 AND v.id<>? GROUP BY i.item_id`).all(type, party.id, againstRef, excludeId) as { item_id: number; q: number }[]) returned.set(r.item_id, r.q);
+            const now = new Map<number, number>();
+            for (const p of prepared) if (p.item) now.set(p.item.id, (now.get(p.item.id) ?? 0) + p.qty + p.free);
+            for (const [itemId, q] of now) {
+              const had = billedQty.get(itemId);
+              if (had === undefined) fail(`${this.item(itemId).name} is not on bill ${againstRef}. Make the return against the bill it was sold or bought on.`);
+              const left = Math.round((had! - (returned.get(itemId) ?? 0)) * 1000) / 1000;
+              if (q > left + 1e-9) fail(`Bill ${againstRef} had ${had} of ${this.item(itemId).name}${returned.get(itemId) ? `, and ${returned.get(itemId)} came back already` : ''}: at most ${Math.max(0, left)} can be returned against it.`);
+            }
+          }
         }
         if (move < 0 && !company.allow_negative_stock && !optional) {
           for (const [key, need] of needByItem) {
@@ -1780,7 +1914,10 @@ export class Books {
         const sign = type === 'receipt' ? -1 : 1;
         let sum = 0;
         for (const e of lines) {
-          const amt = Math.abs(amountOf(e?.amount));
+          const signedAmt = amountOf(e?.amount);
+          // The amount received or paid is typed as it is; a minus amount would turn a payment into a receipt.
+          if (signedAmt < 0) fail('An amount cannot be below zero. To reverse an entry, use the other voucher type (a Receipt for money in, a Payment for money out).');
+          const amt = signedAmt;
           if (!amt) fail('Each line needs an amount.');
           const l = this.ledger(num(e.ledgerId, 'ledger'));
           if (l.id === account.id) fail('The account and the particulars cannot be the same ledger.');
@@ -1802,6 +1939,15 @@ export class Books {
           const amt = Math.sign(signed) * Math.abs(amountOf(b.amount));
           if (!amt) continue;
           const kind = b.kind === 'new' || b.kind === 'onacc' ? b.kind : 'agst';
+          if (kind === 'new') {
+            // A new bill gets a reference of its own: one already used for this party (an invoice, say) would mix
+            // two documents in one bill.
+            const ref = b.ref.trim();
+            if (this.db.prepare(`SELECT 1 FROM bills WHERE ledger_id=? AND ref=? COLLATE NOCASE AND kind='new' AND COALESCE(voucher_id,-1)<>?`).get(e.ledgerId, ref, excludeId)
+              || bills.some((x) => x.kind === 'new' && x.ledgerId === e.ledgerId && x.ref.toLowerCase() === ref.toLowerCase())) {
+              fail(`${this.ledger(e.ledgerId).name} already has a bill ${ref}. Give the new bill another reference, or set this against ${ref} (Agst Ref).`);
+            }
+          }
           if (kind === 'agst') {
             const p = pendingFor(e.ledgerId, b.ref);
             if (!p.n && b.ref !== 'Opening') fail(`There is no bill ${b.ref} for ${this.ledger(e.ledgerId).name}.`);

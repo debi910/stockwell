@@ -1,6 +1,6 @@
 import { parseAddresses } from './mail/mime';
 import { todayISO } from '../core/dates';
-import { BooksError } from './books';
+import { BooksError, cleanName } from './books';
 import { XMLParser } from 'fast-xml-parser';
 import type { Books } from './books';
 import { STATES, isValidGstin } from '../core/gst';
@@ -395,8 +395,10 @@ export function importTallyMasters(books: Books, m: TallyMasters) {
         if (have.opening === l.opening) continue;
         // A ledger Stockwell made itself (Cash, Sales…) takes Tally's opening balance while it is still unused.
         if (!have.opening && !used.get(have.id)) {
-          books.updateLedger(have.id, { opening: l.opening } as never);
-          result.ledgers++;
+          try {
+            books.updateLedger(have.id, { opening: l.opening } as never);
+            result.ledgers++;
+          } catch (e) { result.skipped.push(`Ledger ${name}: ${(e as Error).message}`); }
         } else result.skipped.push(`Ledger ${name}: kept Stockwell's opening ${rs(have.opening)}; Tally has ${rs(l.opening)}. Check it.`);
         continue;
       }
@@ -442,7 +444,7 @@ export function importTallyMasters(books: Books, m: TallyMasters) {
       result.stockGroups++;
     }
     for (const i of m.items) {
-      if (books.db.prepare(`SELECT id FROM items WHERE name=?`).get(i.name)) continue;
+      if (books.db.prepare(`SELECT id FROM items WHERE name=? OR name=?`).get(i.name, cleanName(i.name))) continue;
       let unit = books.db.prepare(`SELECT id FROM units WHERE symbol=?`).get(i.unit || 'Pcs') as { id: number } | undefined;
       if (!unit) unit = books.createUnit({ symbol: i.unit }) as { id: number };
       if (i.tallyUnit && i.tallyUnit !== i.unit) result.skipped.push(`${i.name}: Tally keeps it in "${i.tallyUnit}"; Stockwell keeps it in ${i.unit}, with every quantity worked out in ${i.unit}.`);

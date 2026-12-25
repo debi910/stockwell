@@ -3,7 +3,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
-import { Books, BooksError, regularNumber, type VoucherType } from '../server/books';
+import { Books, BooksError, cleanName, regularNumber, type VoucherType } from '../server/books';
+import { offlineSigOk, offlineSigned } from '../server/offlineKey';
+import { offlineMadeOn } from '../server/http/rules';
 import { setupBooks } from '../server/schema';
 import { DurableSqlDb, type DurableStorageLike } from '../server/sql/durable';
 import { Users, type Role } from '../server/users';
@@ -13,6 +15,8 @@ import { addDays, financialYear, todayISO } from '../core/dates';
 
 /** How far back an entry sent up by an office PC (made without internet) may be dated. */
 const OFFLINE_BACK_DAYS = 7;
+/** An entry sent up by an office PC: who made it, when (on the PC's clock), and their signature (offlineKey.ts). */
+interface OfflineEntry { user: string; kind: 'voucher' | 'ledger' | 'item'; input: Record<string, unknown>; sig?: unknown; at?: unknown; renumberedFrom?: string }
 import { companyOf, directoryOf, type CloudEnv } from './env';
 import { bringIn, copyUsers, fileFromBody, finishBringIn, fingerprint, freeName, packSnapshot, restoreBegin, restoreCheck, restorePiece, restorePlan, snapshotFingerprint, takeSnapshot, unpackSnapshot, USER_COPY_COLUMNS, type RestorePiece, type UserCopy } from '../server/snapshot';
 import { rebuildTotalsPart, totalsDiffer } from '../server/totals';
@@ -142,7 +146,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     const db = new DurableSqlDb(this.ctx.storage as unknown as DurableStorageLike);
     setupBooks(db); // brings an older company's tables up to this version
     const books = new Books(db);
-    this.site = { id, books, users: new Users(books) };
+    this.site = { id, books, users: new Users(books, { offlineKeys: true }) };
     return this.site;
   }
 
@@ -544,103 +548,184 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
    * A bill that is refused now (say, a party's credit was used up online meanwhile) is not lost: it is kept as an
    * optional voucher (outside the books, Ctrl+L) with the reason, for an Owner or Manager to check and make regular.
    */
-  async offlineSave(id: string, origin: string, o: { user: string; kind: 'voucher' | 'ledger' | 'item'; input: Record<string, unknown> }): Promise<string> {
-    return JSON.stringify(await this.offlineSaving(id, origin, o));
+  /**
+   * Offline entries are saved one at a time: two office PCs sending at the same moment would otherwise both be given
+   * the series' next number (the save itself waits between picking the number and writing the bill).
+   */
+  private offlineQueue: Promise<unknown> = Promise.resolve();
+  async offlineSave(id: string, origin: string, o: OfflineEntry): Promise<string> {
+    const run = this.offlineQueue.then(() => this.offlineSaving(id, origin, o));
+    this.offlineQueue = run.catch(() => undefined);
+    return JSON.stringify(await run);
   }
-  private async offlineSaving(id: string, origin: string, o: { user: string; kind: 'voucher' | 'ledger' | 'item'; input: Record<string, unknown> }): Promise<{ status: number; body: any; kept?: { id: number; number: string } }> {
+  private async offlineSaving(id: string, origin: string, o: OfflineEntry): Promise<{ status: number; body: any; kept?: { id: number; number: string } }> {
     if (!this.exists()) return { status: 404, body: { error: 'That company was not found.' } };
     const site = this.open(id);
+    const books = site.books;
+    // What the PC says the parties and items on the entry were called (for ids that came from the cloud): checked
+    // below, then not passed on.
+    const names = (o.input as { _names?: unknown })._names;
+    if ('_names' in o.input) { const { _names: _drop, ...rest } = o.input as Record<string, unknown>; o = { ...o, input: rest }; }
     /** Keeps a bill that cannot be saved as an optional voucher (outside the books), with the reason. */
     const keep = (who: string, why: string) => {
       const narration = `[Made on the office PC without internet by ${who}${o.input.number ? `, numbered ${o.input.number}` : ''}. Not saved because: ${why} Check it and make it regular (Ctrl+L), or delete it.] ${String(o.input.narration ?? '')}`.slice(0, 500);
       const rest: Record<string, unknown> = { ...o.input };
       delete rest.number;
-      const v = site.books.createVoucher({ ...rest, optional: true, narration } as never) as unknown as { id: number; number: string };
+      const v = books.createVoucher({ ...rest, optional: true, narration } as never) as unknown as { id: number; number: string };
       // A bill printed offline with a number of the regular series (S/2026-27/106) keeps that number while it waits,
       // so no other bill is given it meanwhile: two different bills never go out with the same number.
       const printed = typeof o.input.number === 'string' ? o.input.number : '';
       if (printed && printed !== v.number && regularNumber(String(o.input.type) as VoucherType, printed)
-        && !site.books.db.prepare(`SELECT 1 FROM vouchers WHERE type=? AND number=? COLLATE NOCASE`).get(String(o.input.type), printed)) {
-        site.books.db.prepare(`UPDATE vouchers SET number=? WHERE id=? AND optional=1`).run(printed, v.id);
+        && !books.db.prepare(`SELECT 1 FROM vouchers WHERE type=? AND number=? COLLATE NOCASE`).get(String(o.input.type), printed)) {
+        books.db.prepare(`UPDATE vouchers SET number=? WHERE id=? AND optional=1`).run(printed, v.id);
         v.number = printed;
       }
-      site.books.audit('voucher', v.id, 'offline-kept-optional', { by: who, number: o.input.number ?? '', why });
+      books.audit('voucher', v.id, 'offline-kept-optional', { by: who, number: o.input.number ?? '', why });
       return { id: v.id, number: v.number };
     };
-    // What an office PC sends is a day's work made while the internet was down: dated in the last few days, and
-    // numbered in the regular series (S/2026-27/106, continued on the PC), in an older PC's own series (SXA/…/1) or
-    // not at all. Anything else (an old date, a number typed by hand) is not taken into the books on the key's word
-    // alone: it is kept as an optional voucher for an Owner to check.
-    let renumberedFrom = '';
-    if (o.kind === 'voucher') {
+    const keptAnswer = (status: number, who: string, why: string) => {
+      try { return { status, body: { error: why }, kept: keep(who, why) }; } catch (e) { return { status, body: { error: `${why} ${(e as Error).message}` } }; }
+    };
+    const clientKey = typeof o.input.clientKey === 'string' ? o.input.clientKey.slice(0, 64) : '';
+
+    // A repeat of a send that already arrived (the answer was lost on the way back) gets the first answer again,
+    // before anything else is checked: whatever changed since (a lock date, a login switched off), it is the same entry.
+    if (o.kind === 'voucher' && clientKey) {
+      const prior = books.db.prepare(`SELECT id, optional, number FROM vouchers WHERE client_key=?`).get(clientKey) as { id: number; optional: number; number: string } | undefined;
+      if (prior) {
+        if (prior.optional) return { status: 409, body: { error: 'It arrived earlier and was kept aside as an optional voucher, for an Owner or Manager to check.' }, kept: { id: prior.id, number: prior.number } };
+        return { status: 200, body: books.voucher(prior.id) };
+      }
+    }
+
+    // Who made it: an active login, proven by their signature (made on the PC with their password; see offlineKey.ts).
+    // The PC's key alone proves nothing about who made an entry, so without the signature nothing goes into the books.
+    const who = String(o.user || 'someone').slice(0, 60);
+    const user = site.users.list().find((u) => u.name.toLowerCase() === who.toLowerCase() && u.active);
+    const signedKey = o.kind === 'voucher' ? clientKey : String((o.input as { name?: unknown }).name ?? '');
+    const proven = !!user && !!signedKey && offlineSigOk(books.db, user.id, offlineSigned(id, o.kind, user.name, signedKey), o.sig);
+    const notProven = !user
+      ? `${who} has no active login in Stockwell Cloud (it may have been switched off).`
+      : `It could not be confirmed that ${user.name} made it. ${user.name} should log in to Stockwell Cloud once with their password (online), and log in again on the office PC.`;
+
+    if (o.kind !== 'voucher') {
+      // A party or item made offline may have been made online too in the meantime: the same name, in the same group
+      // (a customer is never merged into a supplier of the same name), is the same one.
+      const name = typeof o.input?.name === 'string' ? cleanName(o.input.name).toLowerCase() : '';
+      const all = (o.kind === 'ledger' ? books.ledgers() : books.items()) as unknown as { id: number; name: string; group_id?: number }[];
+      const same = all.find((x) => x.name.toLowerCase() === name);
+      const groupId = o.kind === 'ledger' ? Number((o.input as { group_id?: unknown }).group_id) : 0;
+      if (same && (o.kind === 'item' || same.group_id === groupId)) return { status: 200, body: same };
+      let input = o.input;
+      if (same) {
+        // Another ledger has this name in a different group: this one is made under a name of its own.
+        let n = 2;
+        const base = String(o.input.name).trim().slice(0, 240);
+        while (all.some((x) => x.name.toLowerCase() === `${base} (${n})`.toLowerCase())) n++;
+        input = { ...input, name: `${base} (${n})` };
+      }
+      // Nobody of that name has a login here at all: nothing is made on the key's word.
+      if (!proven && !site.users.list().some((u) => u.name.toLowerCase() === who.toLowerCase())) return { status: 403, body: { error: notProven } };
+      if (!proven) {
+        // A login switched off meanwhile, or one that could not sign: made as it was (bills made offline with it are
+        // kept aside for an Owner, and need it), but never with an opening balance or opening stock; noted for an Owner.
+        try {
+          const clean: Record<string, unknown> = { ...input };
+          for (const f of ['opening', 'opening_bills', 'opening_qty', 'opening_value', 'opening_date']) delete clean[f];
+          const made = (o.kind === 'ledger' ? books.createLedger(clean as never) : books.createItem(clean as never)) as unknown as { id: number };
+          books.audit(o.kind, made.id, 'offline-made', { by: who, why: notProven });
+          return { status: 200, body: made };
+        } catch (e) {
+          return { status: 403, body: { error: `${notProven} ${(e as Error).message}` } };
+        }
+      }
+      o = { ...o, input };
+    } else {
+      if (!proven) return keptAnswer(403, who, notProven);
+      // What an office PC sends is a day's work made while the internet was down: dated in the last few days (never
+      // ahead of today: a PC clock set wrong), and numbered in the regular series (S/2026-27/106, continued on the PC),
+      // in an older PC's own series (SXA/…/1) or not at all. Anything else is kept for an Owner to check.
       const date = String(o.input.date ?? '');
+      const today = todayISO();
       const num = o.input.number === undefined || o.input.number === null ? '' : String(o.input.number);
       const regular = num ? regularNumber(String(o.input.type) as VoucherType, num) : null;
-      const odd = !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < addDays(todayISO(), -OFFLINE_BACK_DAYS) ? `It is dated ${date || 'without a date'}, more than ${OFFLINE_BACK_DAYS} days back for an entry made without internet.`
+      const odd = !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < addDays(today, -OFFLINE_BACK_DAYS) ? `It is dated ${date || 'without a date'}, more than ${OFFLINE_BACK_DAYS} days back for an entry made without internet.`
+        : date > addDays(today, 1) ? `It is dated ${date}, after today: the office PC's date may be set wrong.`
         : num && !regular && !/^[A-Z]{1,4}X[A-Z]?\//.test(num) ? `Its number ${num} is not in the regular series or an office PC's own series.` : '';
-      if (odd) {
-        try { return { status: 400, body: { error: odd }, kept: keep(o.user || 'someone', odd) }; } catch (e) { return { status: 400, body: { error: `${odd} ${(e as Error).message}` } }; }
+      if (odd) return keptAnswer(400, user!.name, odd);
+      // The parties and items it names must still be the ones the PC had: one deleted online meanwhile, whose number
+      // went to a new party, must not take the bill.
+      if (names && typeof names === 'object') {
+        const changed: string[] = [];
+        for (const [kind, table] of [['ledgers', 'ledgers'], ['items', 'items']] as const) {
+          const m = (names as Record<string, unknown>)[kind];
+          if (!m || typeof m !== 'object') continue;
+          for (const [rid, nm] of Object.entries(m as Record<string, unknown>).slice(0, 600)) {
+            const now = books.db.prepare(`SELECT name FROM ${table} WHERE id=?`).get(Number(rid)) as { name: string } | undefined;
+            if (!now || cleanName(now.name).toLowerCase() !== cleanName(String(nm)).toLowerCase()) changed.push(`"${String(nm).slice(0, 60)}"`);
+          }
+        }
+        // Not kept aside either: an optional voucher would show the party that now has that number. The PC shows it as
+        // not sent, with the reason, to be entered again in Stockwell Cloud.
+        if (changed.length) return { status: 409, body: { error: `${changed.join(', ')} ${changed.length > 1 ? 'were' : 'was'} changed or deleted in Stockwell Cloud while the office PC was offline. Enter this bill again in Stockwell Cloud.` } };
       }
       // The PC continued the regular series from the last number it knew. If the cloud has given that number to
       // another bill meanwhile (someone billed online during the outage, or on a second PC), this bill takes the
       // series' next free number instead, so there is never a clash or a gap; the PC then asks for a reprint.
-      // (A repeat of a send that was already saved is left alone: the books return the first save.)
-      const again = typeof o.input.clientKey === 'string' && o.input.clientKey && site.books.db.prepare(`SELECT 1 FROM vouchers WHERE client_key=?`).get(o.input.clientKey.slice(0, 64));
-      if (regular && !again && o.input.optional !== true) {
+      if (regular && o.input.optional !== true) {
         try {
-          const next = site.books.nextNumber(String(o.input.type) as VoucherType, date).number;
-          if (next !== num) { o = { ...o, input: { ...o.input, number: next } }; renumberedFrom = num; }
+          const next = books.nextNumber(String(o.input.type) as VoucherType, date).number;
+          if (next !== num) { o = { ...o, input: { ...o.input, number: next } }; o.renumberedFrom = num; }
         } catch { /* the save below gives the reason */ }
       }
     }
-    const user = site.users.list().find((u) => u.name === o.user && u.active);
-    if (!user) {
-      // The maker's login was switched off online meanwhile (or never was here). What they made is not lost: a bill
-      // is kept as an optional voucher with the reason, and a party or item is made as it was, for an Owner to check.
-      const who = o.user || 'someone';
-      const why = `${who} has no active login in Stockwell Cloud (it may have been switched off).`;
-      try {
-        if (o.kind === 'voucher') return { status: 403, body: { error: why }, kept: keep(who, why) };
-        const name = typeof o.input?.name === 'string' ? o.input.name.trim().toLowerCase() : '';
-        const same = ((o.kind === 'ledger' ? site.books.ledgers() : site.books.items()) as unknown as { id: number; name: string }[]).find((x) => x.name.toLowerCase() === name);
-        if (same) return { status: 200, body: same };
-        const made = (o.kind === 'ledger' ? site.books.createLedger(o.input as never) : site.books.createItem(o.input as never)) as unknown as { id: number };
-        site.books.audit(o.kind, made.id, 'offline-made', { by: who, why });
-        return { status: 200, body: made };
-      } catch (e) {
-        return { status: 403, body: { error: `${why} ${(e as Error).message}` } };
-      }
-    }
-    const token = site.users.sessionFor(user.name);
+    const token = site.users.sessionFor(user!.name);
     if (!token) return { status: 403, body: { error: 'Could not log in as the person who made it.' } };
     const path = o.kind === 'voucher' ? '/api/vouchers' : o.kind === 'ledger' ? '/api/ledgers' : '/api/items';
+    // A Billing operator's "last 3 days" is counted from the day the entry was made on the PC (a long outage must not
+    // push their first day's bills out), never more than OFFLINE_BACK_DAYS back.
+    const at = typeof o.at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(o.at) ? o.at.slice(0, 10) : '';
+    const madeOn = at && at <= todayISO() && at >= addDays(todayISO(), -OFFLINE_BACK_DAYS) ? at : todayISO();
     try {
-      // A party or item made offline may have been made online too in the meantime: the same name is the same one.
-      if (o.kind !== 'voucher' && typeof o.input?.name === 'string') {
-        const name = o.input.name.trim().toLowerCase();
-        const same = ((o.kind === 'ledger' ? site.books.ledgers() : site.books.items()) as unknown as { id: number; name: string }[]).find((x) => x.name.toLowerCase() === name);
-        if (same) return { status: 200, body: same };
-      }
       const req = new Request(new URL(path, origin), {
         method: 'POST',
         headers: { 'content-type': 'application/json', origin, 'x-stockwell-company': id, cookie: `${cookieName(id)}=${token}` },
         body: JSON.stringify(o.input),
       });
-      const res = await this.fetch(req);
-      const body = await res.json().catch(() => ({ error: `Stockwell Cloud answered ${res.status}.` })) as any;
+      const send = (input: Record<string, unknown>) => offlineMadeOn.run(madeOn, () => this.fetch(new Request(req.url, { method: 'POST', headers: req.headers, body: JSON.stringify(input) })));
+      let res = await send(o.input);
+      let body = await res.json().catch(() => ({ error: `Stockwell Cloud answered ${res.status}.` })) as any;
+      // A bill made online took the number in the moment between picking it and saving: the next free one, once.
+      const printed = o.kind === 'voucher' && typeof o.input.number === 'string' ? regularNumber(String(o.input.type) as VoucherType, o.input.number) : null;
+      if (!res.ok && printed && /already used/i.test(String(body?.error ?? '')) && o.input.optional !== true) {
+        const was = String(o.input.number);
+        const next = books.nextNumber(String(o.input.type) as VoucherType, String(o.input.date)).number;
+        o = { ...o, input: { ...o.input, number: next }, renumberedFrom: o.renumberedFrom || was };
+        res = await send(o.input);
+        body = await res.json().catch(() => ({ error: `Stockwell Cloud answered ${res.status}.` })) as any;
+      }
+      const renumberedFrom = o.renumberedFrom ?? '';
       if (res.ok && renumberedFrom && body?.id) {
-        site.books.audit('voucher', body.id, 'offline-renumbered', { by: user.name, from: renumberedFrom, to: body.number });
+        books.audit('voucher', body.id, 'offline-renumbered', { by: user!.name, from: renumberedFrom, to: body.number });
         body.renumberedFrom = renumberedFrom;
       }
       if (!res.ok && renumberedFrom) o = { ...o, input: { ...o.input, number: renumberedFrom } };
       if (res.ok || o.kind !== 'voucher' || res.status >= 500 || ['licence-paused', 'licence-ended', 'moved'].includes(body?.code)) return { status: res.status, body };
       // Refused: keep it as an optional voucher with the reason, made directly (it does not touch the books).
       try {
-        return { status: res.status, body, kept: keep(user.name, String(body?.error ?? 'refused').slice(0, 200)) };
+        return { status: res.status, body, kept: keep(user!.name, String(body?.error ?? 'refused').slice(0, 200)) };
       } catch { return { status: res.status, body }; }
     } finally {
       site.users.logout(token);
     }
+  }
+
+  /** A mark that moves with every change to the books (each change writes an edit-log line): one row read. */
+  async copyStamp(id: string): Promise<string> {
+    if (!this.exists()) return '';
+    const { books } = this.open(id);
+    const v = (books.db.prepare(`SELECT COALESCE(MAX(id),0) AS v FROM audit`).get() as { v: number }).v;
+    return `${v}`;
   }
 
   /** The next number of each regular series, for an office PC to continue from if the internet goes (see seriesNext). */

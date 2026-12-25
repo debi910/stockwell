@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Books, BooksError } from './books';
 import { isEmail } from './mail/mime';
 import { base32Encode, matchStep, newSecret, otpauthUri } from './totp';
+import { dropOfflineWrap, ensureOfflineKey } from './offlineKey';
 
 /** owner: everything. manager: everything except Owners' and Managers' logins. operator: Billing operator. */
 export type Role = 'owner' | 'manager' | 'operator';
@@ -39,7 +40,8 @@ const tokenKey = (t: string) => crypto.createHash('sha256').update(t).digest('he
 const TOUCH_MS = 60_000; // how often "last used" is written for a login in use
 
 export class Users {
-  constructor(private books: Books) {}
+  /** offlineKeys: Stockwell Cloud, where each login gets an offline secret for the office PCs (see offlineKey.ts). */
+  constructor(private books: Books, private opts: { offlineKeys?: boolean } = {}) {}
 
   private get db() { return this.books.db; }
 
@@ -114,6 +116,7 @@ export class Users {
       if (patch.password !== undefined) {
         const salt = crypto.randomBytes(16).toString('hex');
         this.db.prepare(`UPDATE users SET salt=?, hash=? WHERE id=?`).run(salt, hashOf(patch.password, salt), id);
+        if (this.opts.offlineKeys) dropOfflineWrap(this.db, id);
       }
       if (email !== undefined) this.db.prepare(`UPDATE users SET email=? WHERE id=?`).run(email, id);
       if (twoStepOff) this.db.prepare(`UPDATE users SET totp_secret='', totp_pending='', totp_step=0, recovery='[]' WHERE id=?`).run(id);
@@ -215,6 +218,7 @@ export class Users {
       this.db.prepare(`DELETE FROM sessions WHERE (kind='login' AND last_seen<?) OR (kind='ticket' AND expires<?)`).run(Date.now() - IDLE_MS, Date.now());
       this.db.prepare(`INSERT INTO sessions (key, uid, kind, last_seen, expires) VALUES (?, ?, 'login', ?, 0)`).run(tokenKey(token), row!.id, Date.now());
       this.db.prepare(`UPDATE users SET last_login_at=? WHERE id=?`).run(new Date().toISOString(), row!.id);
+      if (this.opts.offlineKeys) ensureOfflineKey(this.db, row!.id, p);
       this.books.audit('login', row!.id, 'login', { name: row!.name, from, ...(usedRecovery ? { recoveryCode: true, recoveryLeft: usedRecovery.length } : {}) });
     })();
     return { token, user: this.get(row!.id) };

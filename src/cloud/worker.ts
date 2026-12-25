@@ -141,8 +141,10 @@ async function admin(req: Request, url: URL, env: CloudEnv): Promise<Response> {
 }
 
 /**
- * The office PC's hourly copy: with a PC copy key (made by an Owner), the list of the customer's companies and
- * each one's books as a .swbk file. Read-only, and nothing else can be reached with the key.
+ * The office PC's copy: with a PC copy key (made by an Owner), the list of the customer's companies and each one's
+ * books as a .swbk file, and the next bill numbers. One write: entries made on the PC without internet, which go into
+ * the books only with the maker's own signature (made with their password; the key alone cannot sign, see
+ * offlineKey.ts). Nothing else can be reached with the key.
  */
 async function pcCopy(req: Request, url: URL, env: CloudEnv): Promise<Response> {
   const auth = req.headers.get('authorization') ?? '';
@@ -154,18 +156,20 @@ async function pcCopy(req: Request, url: URL, env: CloudEnv): Promise<Response> 
   const off = /^\/api\/copy\/companies\/(\d{6})\/offline$/.exec(url.pathname);
   if (off && req.method === 'POST') {
     if (!companies.some((c) => c.id === off[1])) return json(404, { error: 'That company was not found.' });
-    let b: { user?: unknown; kind?: unknown; input?: unknown };
+    let b: { user?: unknown; kind?: unknown; input?: unknown; sig?: unknown; at?: unknown };
     try { b = await req.json(); } catch { return json(400, { error: 'The request was not understood.' }); }
     const kind = b.kind === 'ledger' || b.kind === 'item' ? b.kind : 'voucher';
     if (typeof b.user !== 'string' || !b.input || typeof b.input !== 'object') return json(400, { error: 'The request was not understood.' });
-    const r = JSON.parse(await companyOf(env, off[1]).offlineSave(off[1], url.origin, { user: b.user, kind, input: b.input as Record<string, unknown> })) as { status: number; body: any; kept?: unknown };
+    const r = JSON.parse(await companyOf(env, off[1]).offlineSave(off[1], url.origin, { user: b.user, kind, input: b.input as Record<string, unknown>, sig: typeof b.sig === 'string' ? b.sig : undefined, at: typeof b.at === 'string' ? b.at.slice(0, 40) : undefined })) as { status: number; body: any; kept?: unknown };
     return json(r.status, { ...(r.body ?? {}), ...(r.kept ? { kept: r.kept } : {}) });
   }
-  if (req.method !== 'GET') return json(405, { error: 'Only reading is allowed with a PC copy key.' });
+  if (req.method !== 'GET') return json(405, { error: 'Only reading (and sending up signed offline entries) is allowed with a PC copy key.' });
   if (url.pathname === '/api/copy/companies') {
     // pc: this PC's letter for its offline bill numbers, so two PCs never number alike.
     const pc = await dir.copyKeyMark(auth.slice(7).trim());
-    return json(200, { companies: companies.map((c) => ({ id: c.id, name: c.name })), ...(pc ? { pc } : {}) });
+    // stamp: each company's change mark, so the PC fetches a copy (which reads the whole company) only after a change.
+    const stamps = await Promise.all(companies.map((c) => companyOf(env, c.id).copyStamp(c.id).catch(() => '')));
+    return json(200, { companies: companies.map((c, i) => ({ id: c.id, name: c.name, ...(stamps[i] ? { stamp: stamps[i] } : {}) })), ...(pc ? { pc } : {}) });
   }
   if (url.pathname === '/api/copy/numbers') {
     // Every minute or so: the next number of each bill series, so that bills made on the PC without internet

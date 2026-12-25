@@ -534,7 +534,8 @@ describe.runIf(onCloud)('companies agent: several companies, their people, the o
       const inCloud = book.find((v) => (v.number === s.body.number) || (v.optional && /tara offline|numbered S/.test(v.narration ?? '') && (v.narration ?? '').includes(s.body.number)));
       // Restore for later tests (and refresh the PC's copy so Tara can log in there again).
       await ok(as(owner, 'PUT', `/api/users/${await userId(A, 'Tara')}`, A, { active: true }));
-      await pc1.sync!.sync();
+      // A copy is fetched at most hourly unless asked for (it reads the whole company in the cloud): asked for here.
+      await pc1.cloudCopy!.run(true);
       console.log('PC BOOKS STILL HAVE TARA BILL?', JSON.stringify((await local(pc1, 'GET', `/api/reports/day-book?from=${today}&asOf=${today}`, A, await pcLogin(pc1, A, 'Mina', 'mina-pass-1'))).body.filter((v: any) => v.number === s.body.number)));
       expect({ state: mine?.state, inCloud: !!inCloud }, `outbox: ${JSON.stringify(mine)}`).toEqual({ state: 'kept', inCloud: true });
     }, 90_000);

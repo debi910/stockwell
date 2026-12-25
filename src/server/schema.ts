@@ -11,6 +11,7 @@ function parseExpiry(t: string): string | null {
   return parseDate(`${m[1]}-${m[2]}-${y}`);
 }
 import { TOTALS_SQL } from './totals';
+import { OFFLINE_KEY_TABLES } from './offlineKey';
 import { DEFAULT_GROUPS, DEFAULT_LEDGERS, DEFAULT_UNITS } from '../core/groups';
 
 export type DB = SqlDb;
@@ -409,6 +410,7 @@ export function setupBooks(db: DB) {
     if ((db.prepare(`SELECT value FROM meta WHERE key='setup_stamp'`).get() as { value: string } | undefined)?.value === stamp) return;
   } catch { /* a new company: no meta table yet */ }
   db.exec(SCHEMA);
+  db.exec(OFFLINE_KEY_TABLES);
   migrate(db);
   seed(db);
   // A ledger made before dates were kept (or one Stockwell made itself) is dated by its entry in the edit log,
@@ -423,7 +425,7 @@ export function setupBooks(db: DB) {
 let stampCache = '';
 function SETUP_STAMP() {
   if (stampCache) return stampCache;
-  const text = SCHEMA + TOTALS_SQL + migrate.toString() + seed.toString() + setupBooks.toString();
+  const text = SCHEMA + OFFLINE_KEY_TABLES + TOTALS_SQL + migrate.toString() + seed.toString() + setupBooks.toString();
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
   return (stampCache = `${h.toString(16)}-${text.length}`);
