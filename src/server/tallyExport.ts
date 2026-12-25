@@ -18,6 +18,8 @@ const tamt = (paise: number) => (-paise / 100).toFixed(2);
 const rupees = (paise: number) => (paise / 100).toFixed(2);
 const qtyText = (q: number, unit: string) => ` ${Number(q.toFixed(3))} ${unit}`;
 const yesNo = (b: unknown) => (b ? 'Yes' : 'No');
+/** A user-defined field: details Tally has no field for (beat, MSME flags), so they come back when the file is read again. */
+const udf = (name: string, value: unknown) => `<UDF:${name}.LIST DESC="\`${name}\`" ISLIST="YES" TYPE="String"><UDF:${name} DESC="\`${name}\`">${esc(value)}</UDF:${name}></UDF:${name}.LIST>`;
 
 const envelope = (report: string, company: string, body: string) =>
   `<?xml version="1.0" encoding="UTF-8"?>\n<ENVELOPE>\n<HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>\n<BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>${report}</REPORTNAME>` +
@@ -77,6 +79,8 @@ export function tallyMastersXml(books: Books): string {
       (addr ? `<ADDRESS.LIST TYPE="String">${addr}</ADDRESS.LIST>` : '') +
       (l.pincode ? tag('PINCODE', l.pincode) : '') + (l.phone ? tag('LEDGERMOBILE', l.phone) : '') + (l.email ? tag('EMAIL', l.email) : '') +
       (head ? `<TAXTYPE>GST</TAXTYPE>${tag('GSTDUTYHEAD', head)}` : '') +
+      (l.udyam_no ? `<LEDMSMEREGDETAILS.LIST>${tag('APPLICABLEFROM', tdate(booksFrom))}${tag('UDYAMREGNUMBER', l.udyam_no)}</LEDMSMEREGDETAILS.LIST>` : '') +
+      (l.beat ? udf('STOCKWELLBEAT', l.beat) : '') + (l.msme_supplier ? udf('STOCKWELLMSMESUPPLIER', 'Yes') : '') + (l.msme_buyer ? udf('STOCKWELLMSMEBUYER', 'Yes') : '') +
       bills.map((b) => `<BILLALLOCATIONS.LIST>${tag('NAME', b.ref)}${tag('BILLDATE', tdate(b.date))}${tag('OPENINGBALANCE', tamt(b.amount))}</BILLALLOCATIONS.LIST>`).join('') +
       dated + `</LEDGER>`));
   }
@@ -106,6 +110,7 @@ export function tallyMastersXml(books: Books): string {
     parts.push(msg(`<STOCKITEM NAME="${esc(i.name)}">${tag('NAME', i.name)}${tag('PARENT', i.sgroup ?? '')}${tag('BASEUNITS', i.unit)}` +
       `<GSTAPPLICABLE>&#4; Applicable</GSTAPPLICABLE>${gstBlock}${batchSwitches}` +
       `${tag('OPENINGBALANCE', qtyText(i.opening_qty, i.unit))}${tag('OPENINGVALUE', tamt(i.opening_value))}${tag('OPENINGRATE', `${rupees(rate)}/${i.unit}`)}` +
+      (Number(i.reorder_level) > 0 ? tag('REORDERBASE', qtyText(Number(i.reorder_level), i.unit)) : '') +
       batches.map((b) => `<BATCHALLOCATIONS.LIST><GODOWNNAME>Main Location</GODOWNNAME>${tag('BATCHNAME', b.batch_no)}` +
         (b.mfg_date ? tag('MFDON', tdate(b.mfg_date)) : '') + (b.expiry_date ? tag('EXPIRYPERIOD', tdate(b.expiry_date)) : '') +
         `${tag('OPENINGBALANCE', qtyText(b.opening_qty, i.unit))}${tag('OPENINGVALUE', tamt(Math.round(b.opening_qty * rate)))}</BATCHALLOCATIONS.LIST>`).join('') +
@@ -124,6 +129,9 @@ export function tallyDayBookXml(books: Books, from = '0000-01-01', to = '9999-12
     WHERE iv.voucher_id=? ORDER BY iv.line_no, iv.id`);
   const billsOf = db.prepare(`SELECT ledger_id, ref, kind, amount FROM bills WHERE voucher_id=? ORDER BY id`);
   const numberOf = db.prepare(`SELECT number FROM vouchers WHERE id=?`);
+  // ALTERID, as Tally numbers every change: the voucher's last edit-log line, so a voucher changed here since an
+  // earlier export replaces the earlier version when the file is brought in again. One read of the edit log.
+  const alterOf = new Map((db.prepare(`SELECT entity_id AS id, MAX(id) AS alter_id FROM audit WHERE entity='voucher' AND entity_id IS NOT NULL GROUP BY entity_id`).all() as { id: number; alter_id: number }[]).map((r) => [r.id, r.alter_id]));
   const out: string[] = [];
   for (const v of vouchers) {
     const vt = VOUCHER_TYPES[v.type as VoucherType];
@@ -174,9 +182,9 @@ export function tallyDayBookXml(books: Books, from = '0000-01-01', to = '9999-12
     const remote = v.tally_id || `stockwell-${books.company().name.replace(/[^A-Za-z0-9]/g, '').slice(0, 20)}-${v.id}`;
     const view = invoice ? 'Invoice Voucher View' : 'Accounting Voucher View';
     const head = `<VOUCHER REMOTEID="${esc(remote)}" VCHTYPE="${esc(tType)}" ACTION="Create" OBJVIEW="${view}">` +
-      `${tag('DATE', tdate(v.date))}${tag('VOUCHERTYPENAME', tType)}${tag('VOUCHERNUMBER', v.number)}`;
-    // Tally keeps no details of a cancelled voucher, only its number and date.
-    if (v.cancelled) { out.push(msg(`${head}${v.narration ? tag('NARRATION', v.narration) : ''}<ISCANCELLED>Yes</ISCANCELLED></VOUCHER>`)); continue; }
+      `${tag('DATE', tdate(v.date))}${alterOf.has(v.id) ? tag('ALTERID', alterOf.get(v.id)) : ''}${tag('VOUCHERTYPENAME', tType)}${tag('VOUCHERNUMBER', v.number)}`;
+    // Tally keeps no details of a cancelled voucher, only its number, date and party.
+    if (v.cancelled) { out.push(msg(`${head}${v.party ? tag('PARTYLEDGERNAME', v.party) : ''}${v.narration ? tag('NARRATION', v.narration) : ''}<ISCANCELLED>Yes</ISCANCELLED></VOUCHER>`)); continue; }
     out.push(msg(head + `${tag('PERSISTEDVIEW', view)}` +
       (v.party ? tag('PARTYLEDGERNAME', v.party) : '') + (v.narration ? tag('NARRATION', v.narration) : '') +
       (v.ref_no ? tag('REFERENCE', v.ref_no) : '') + (v.ref_date ? tag('REFERENCEDATE', tdate(v.ref_date)) : '') +

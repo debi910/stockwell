@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useScreenKeys } from '../nav';
 
 export type MenuEntry =
@@ -30,6 +30,7 @@ export function Menu({ title, entries }: { title: string; entries: MenuEntry[] }
   const hots = hotLetters(items);
   const hidden = entries.filter(isHidden);
   const [sel, setSel] = useState(0);
+  const uid = useId();
   useScreenKeys((e) => {
     if (e.ctrlKey || e.altKey || e.metaKey) return false;
     if (e.key === 'ArrowDown') { setSel((s) => (s + 1) % items.length); return true; }
@@ -45,7 +46,9 @@ export function Menu({ title, entries }: { title: string; entries: MenuEntry[] }
   });
   let n = -1;
   return (
-    <div className="menu" role="menu" aria-label={title}>
+    // The menu itself takes the keyboard focus (the screen brings it there), and tells a screen reader which entry
+    // the amber bar is on; the keys work through the screen's handler as before.
+    <div className="menu" role="menu" aria-label={title} tabIndex={0} aria-activedescendant={items.length ? `${uid}-${sel}` : undefined}>
       <div className="head">{title}</div>
       {shownEntries.map((e, i) => {
         if ('section' in e) {
@@ -60,7 +63,7 @@ export function Menu({ title, entries }: { title: string; entries: MenuEntry[] }
         const hot = hots[idx];
         const at = e.label.toLowerCase().indexOf(hot.toLowerCase());
         return (
-          <button key={i} role="menuitem" className={`item ${idx === sel ? 'sel' : ''}`} onMouseEnter={() => setSel(idx)} onClick={() => e.run()}>
+          <button key={i} id={`${uid}-${idx}`} role="menuitem" tabIndex={-1} className={`item ${idx === sel ? 'sel' : ''}`} onMouseEnter={() => setSel(idx)} onClick={() => e.run()}>
             {at >= 0 ? <>{e.label.slice(0, at)}<u>{e.label[at]}</u>{e.label.slice(at + 1)}</> : e.label}
           </button>
         );

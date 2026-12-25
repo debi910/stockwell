@@ -1,6 +1,7 @@
 import { BooksError, type Books } from './books';
-import { ddmmyyyy, monthRange } from '../core/dates';
+import { addDays, ddmmyyyy, monthRange } from '../core/dates';
 import { isValidGstin } from '../core/gst';
+import { ledgerSums } from './totals';
 
 const r2 = (paise: number) => Math.round(paise) / 100;
 
@@ -112,7 +113,8 @@ export function gstr1(books: Books, period: string, opts: { toPeriod?: string; i
     }));
     const hsnTarget = isB2B(v) ? hsnB2B : hsnB2C;
     for (const l of v.lines) {
-      if (!/^\d{4,8}$/.test(l.hsn || '')) problems.push(`${v.number}: item "${l.item_name}" has no valid HSN code.`);
+      // A blank code makes the offline tool refuse the whole file: list it as a problem and leave the row out until it is fixed.
+      if (!/^\d{4,8}$/.test(l.hsn || '')) { problems.push(`${v.number}: item "${l.item_name}" has no valid HSN code.`); continue; }
       const key = `${l.hsn}|${l.gst_rate}|${l.uqc}`;
       const h = hsnTarget.get(key) ?? { hsn_sc: l.hsn, desc: l.item_name.slice(0, 30), uqc: l.uqc, qty: 0, rt: l.gst_rate, txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0 };
       h.qty = (h.qty as number) + sign * (l.qty + l.free_qty);
@@ -276,6 +278,21 @@ export function setOff(liability: Heads, credit: Heads) {
   return { cash: { igst: Math.max(0, due.igst), cgst: Math.max(0, due.cgst), sgst: Math.max(0, due.sgst) }, carryForward: left, used };
 }
 
+/**
+ * Input credit left over from the months before a period, as the portal's electronic credit ledger carries it in.
+ * Read from the CGST/SGST/IGST ledgers the day before (+Dr is credit, -Cr is tax of earlier months not yet set off),
+ * with the earlier tax set off against that credit first, so it does not matter whether the set-off journals are posted yet.
+ */
+function creditBroughtForward(books: Books, from: string): Heads {
+  const heads = books.db.prepare(`SELECT id, tax_kind, opening FROM ledgers WHERE tax_kind IN ('igst','cgst','sgst')`).all() as { id: number; tax_kind: keyof Heads; opening: number }[];
+  const bal: Heads = { igst: 0, cgst: 0, sgst: 0 };
+  if (!heads.length) return bal;
+  const moved = ledgerSums(books.db, '0000-01-01', addDays(from, -1));
+  for (const h of heads) bal[h.tax_kind] += h.opening + (moved.get(h.id) ?? 0);
+  const earlier = setOff({ igst: Math.max(0, -bal.igst), cgst: Math.max(0, -bal.cgst), sgst: Math.max(0, -bal.sgst) }, bal);
+  return earlier.carryForward;
+}
+
 /** Figures to type into GSTR-3B. */
 export function gstr3b(books: Books, period: string, toPeriod?: string) {
   const { from, to } = periodRange(period, toPeriod);
@@ -315,10 +332,12 @@ export function gstr3b(books: Books, period: string, toPeriod?: string) {
     if (l.gst_rate > 0 && isValidGstin(l.party_gstin)) add(itc, l, sign);
     else if (l.gst_rate === 0) inwardExempt[l.intra ? 'intra' : 'inter'] += sign * l.taxable;
   }
-  const s = setOff({ igst: outward.igst, cgst: outward.cgst, sgst: outward.sgst }, { igst: itc.igst, cgst: itc.cgst, sgst: itc.sgst });
+  const broughtForward = creditBroughtForward(books, from);
+  const s = setOff({ igst: outward.igst, cgst: outward.cgst, sgst: outward.sgst },
+    { igst: itc.igst + broughtForward.igst, cgst: itc.cgst + broughtForward.cgst, sgst: itc.sgst + broughtForward.sgst });
   return {
     period, outward, nilExempt, nonGst, interStateB2C: [...interB2C.values()].filter((x) => x.taxable), itc, inwardExempt,
-    payable: s.cash, carryForward: s.carryForward, setOff: s.used,
+    broughtForward, payable: s.cash, carryForward: s.carryForward, setOff: s.used,
   };
 }
 
@@ -371,7 +390,8 @@ export function ewayBillJson(books: Books, voucherIds: number[]) {
       igstValue: r2(v.igst as number),
       cessValue: 0,
       cessNonAdvolValue: 0,
-      otherValue: r2(v.round_off as number),
+      // Everything in the bill total that is not goods value or GST: round-off and charges outside the taxable value (TCS and the like).
+      otherValue: r2(v.total - v.taxable - v.cgst - v.sgst - v.igst),
       totInvValue: r2(v.total),
       transMode: 1,
       transDistance: v.distance_km || 0,
@@ -458,7 +478,7 @@ export function gstr2bMatch(books: Books, json: unknown, from: string, to: strin
     WHERE v.type IN ('purchase','debit_note') AND v.cancelled=0 AND v.optional=0 AND v.date BETWEEN ? AND ? AND COALESCE(v.party_gstin,'')<>''`).all(from, to) as
     { id: number; number: string; date: string; ref_no: string; gstin: string; party: string; type: string; taxable: number; tax: number }[];
   const key = (gstin: string, no: string) => `${gstin.toUpperCase()}|${normInvNo(no)}`;
-  const byKey = new Map(ours.map((o) => [key(o.gstin, o.type === 'purchase' ? o.ref_no || o.number : o.ref_no || o.number), o]));
+  const byKey = new Map(ours.map((o) => [key(o.gstin, o.ref_no || o.number), o]));
   const used = new Set<number>();
   const matched: unknown[] = [];
   const mismatched: unknown[] = [];

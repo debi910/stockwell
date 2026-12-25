@@ -19,9 +19,9 @@ import { randomUUID } from 'node:crypto';
 import { financialYear } from '../core/dates';
 import { VOUCHER_TYPES, regularNumber, type Books, type VoucherType } from './books';
 import type { CompanyStore } from './companies';
-import type { CloudCopy } from './cloudCopy';
+import { PC_COPY_HEADERS, type CloudCopy } from './cloudCopy';
 import { unpackSnapshot, type Snapshot } from './snapshot';
-import { offlineSigned, signOffline, unlockOfflineKey } from './offlineKey';
+import { hasOfflineWrap, offlineSigned, setOfflineWraps, signOffline, unlockOfflineKey, type OfflineWrap } from './offlineKey';
 
 export type OutboxKind = 'voucher' | 'ledger' | 'item';
 export interface OutboxItem {
@@ -49,12 +49,18 @@ export interface OutboxItem {
   tries?: number;
   sentAt?: string;
 }
-/** The highest ids in a company's books as they came from the cloud: anything above was made on this PC. */
-interface Base { ledger: number; item: number; voucher: number; batch: number }
+/**
+ * The highest ids in a company's books as they came from the cloud: anything above was made on this PC. audit: the
+ * cloud's last edit-log line in that copy, so the cloud can tell a party renamed since from one deleted (and its
+ * number given to a new party) since.
+ */
+interface Base { ledger: number; item: number; voucher: number; batch: number; audit?: number }
 /** The cloud's next number of each series ("sales 2026-27" -> 106), per company, as last heard. */
 export type SeriesNext = Record<string, number>;
 interface OutboxFile { next: number; items: OutboxItem[]; base: Record<string, Base>; lastSync?: string; lastError?: string; numbers?: Record<string, SeriesNext>; numbersAt?: string }
 
+export const OFFLINE_LOGIN_AGAIN = 'Stockwell was started again. Log in again to bill without internet.';
+export const OFFLINE_NO_KEY = 'This PC cannot send your bills to Stockwell Cloud yet: log in once on Stockwell Cloud while the internet works. Until then, what you make here without internet is kept aside for an Owner or Manager to check.';
 export const OFFLINE_REFUSED = 'Stockwell is working without internet now. New bills, receipts and other vouchers, and new parties and items, can be made here and go up to Stockwell Cloud when the internet is back. Changing older entries and settings waits for the internet.';
 
 /** The outbox, kept in a file next to the books (written whole each time, never half). */
@@ -102,8 +108,36 @@ export class Outbox {
     const i = this.data.items.find((x) => x.n === n);
     if (i) { Object.assign(i, patch); this.save(); }
   }
+  /** The entry made here as this id in the books here now (entries done before the copy was last refreshed have none). */
   find(company: string, kind: OutboxKind, localId: number) {
     return [...this.data.items].reverse().find((i) => i.company === company && i.kind === kind && i.localId === localId && i.state !== 'dropped');
+  }
+  /** A voucher already noted under this key (the same save sent twice), whatever its state. */
+  findKey(company: string, clientKey: string) {
+    return this.data.items.find((i) => i.company === company && i.kind === 'voucher' && i.input.clientKey === clientKey);
+  }
+  /**
+   * The copy here was refreshed from the cloud: ids here start again from the cloud's, so the entries already done no
+   * longer stand for any row here (a new bill may get the same id as an old refused one).
+   */
+  forget(company: string) {
+    let changed = false;
+    for (const i of this.data.items) if (i.company === company && i.localId && i.state !== 'waiting' && i.state !== 'sending') { i.localId = 0; changed = true; }
+    if (changed) this.save();
+  }
+  /** Numbers printed here on vouchers of a series, whatever became of them: never printed on another bill. */
+  printed(company: string, type: string): string[] {
+    return this.data.items.filter((i) => i.company === company && i.kind === 'voucher' && i.type === type && i.number && i.state !== 'dropped').map((i) => i.number!);
+  }
+  /** Signs entries waiting without a signature (made before this version, or before the login's key reached this PC). */
+  signWaiting(company: string, user: string, sign: (i: OutboxItem) => string | undefined) {
+    let changed = false;
+    for (const i of this.data.items) {
+      if (i.company !== company || i.state !== 'waiting' || i.sig || i.user.toLowerCase() !== user.toLowerCase()) continue;
+      const sig = sign(i);
+      if (sig) { i.sig = sig; changed = true; }
+    }
+    if (changed) this.save();
   }
   waiting(company?: string) { return this.data.items.filter((i) => (i.state === 'waiting' || i.state === 'sending') && (!company || i.company === company)); }
   base(company: string): Base | null { return this.data.base[company] ?? null; }
@@ -119,10 +153,13 @@ export class Outbox {
   }
   setBase(company: string, b: Base) { this.data.base[company] = b; this.save(); }
   dropBase(company: string) { delete this.data.base[company]; this.save(); }
-  /** Done items are kept a week, so the screen can say what went up; then forgotten. */
+  /**
+   * Done items are kept a week, so the screen can say what went up; then forgotten. One the cloud did not take at all
+   * ("failed") is never forgotten: it holds the only full record of that bill (what was printed, for whom, by whom).
+   */
   prune(now = Date.now()) {
     const before = this.data.items.length;
-    this.data.items = this.data.items.filter((i) => i.state === 'waiting' || i.state === 'sending' || now - Date.parse(i.sentAt ?? i.at) < 7 * 86_400_000);
+    this.data.items = this.data.items.filter((i) => i.state === 'waiting' || i.state === 'sending' || i.state === 'failed' || now - Date.parse(i.sentAt ?? i.at) < 7 * 86_400_000);
     if (this.data.items.length !== before) this.save();
   }
 }
@@ -131,18 +168,19 @@ export class Outbox {
  * The number a voucher made without internet gets: the next of the regular series (S/2026-27/106), past both the
  * books here and what the cloud last said its next number was (bills made online after the copy here was taken).
  */
-export function offlineNumber(books: Books, type: VoucherType, date: string, cloud: SeriesNext = {}): string {
+export function offlineNumber(books: Books, type: VoucherType, date: string, cloud: SeriesNext = {}, printed: string[] = []): string {
   const fy = financialYear(date).label;
   let n = Math.max(books.nextNumber(type, date).seq, Number(cloud[`${type} ${fy}`]) || 0);
-  // Bills made here offline carry their number as typed, so they are counted from the numbers themselves.
+  // Bills made here offline carry their number as typed, so they are counted from the numbers themselves; so are
+  // numbers printed here earlier on bills no longer in the books here (one the cloud refused, then the copy refreshed).
   const rows = books.db.prepare(`SELECT number FROM vouchers WHERE type=? AND number LIKE ?`).all(type, `${VOUCHER_TYPES[type].prefix}/${fy}/%`) as { number: string }[];
-  for (const r of rows) { const k = regularNumber(type, r.number); if (k && k.fy === fy && k.n >= n) n = k.n + 1; }
+  for (const num of [...rows.map((r) => r.number), ...printed]) { const k = regularNumber(type, num); if (k && k.fy === fy && k.n >= n) n = k.n + 1; }
   return `${VOUCHER_TYPES[type].prefix}/${fy}/${n}`;
 }
 
 export function baseOf(books: Books): Base {
   const max = (t: string) => (books.db.prepare(`SELECT COALESCE(MAX(id), 0) AS m FROM ${t}`).get() as { m: number }).m;
-  return { ledger: max('ledgers'), item: max('items'), voucher: max('vouchers'), batch: max('batches') };
+  return { ledger: max('ledgers'), item: max('items'), voucher: max('vouchers'), batch: max('batches'), audit: max('audit') };
 }
 
 type Fetch = (req: Request, env?: unknown) => Response | Promise<Response>;
@@ -154,8 +192,15 @@ const ALWAYS = new Set(['/api/login', '/api/logout', '/api/client-error', '/api/
  * each new entry in the outbox.
  */
 export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outbox; onChange?: () => void }): Fetch {
-  /** Each person's offline secret, unlocked with their password as they log in here (company|name -> secret). */
+  /**
+   * Each person's offline secret, unlocked with their password as they log in here (company|name -> secret). Only in
+   * memory: after the app is started again, each person logs in again before making entries (see below).
+   */
   const secrets = new Map<string, string>();
+  /** Logins made here since the app started (company|name), with or without a secret. */
+  const tried = new Set<string>();
+  const signFor = (companyId: string, secret: string, kind: OutboxKind, who: string, key: string) => key ? signOffline(secret, offlineSigned(companyId, kind, who, key)) : undefined;
+  const keyOf = (i: Pick<OutboxItem, 'kind' | 'input'>) => String((i.kind === 'voucher' ? i.input.clientKey : i.input.name) ?? '');
   return async (req, env) => {
     const url = new URL(req.url);
     const p = url.pathname;
@@ -165,10 +210,25 @@ export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outb
       if (res.ok && b && typeof b.password === 'string') {
         try {
           const companyId = req.headers.get('x-stockwell-company') || o.store.defaultId();
-          const who = (await res.clone().json() as { user?: { id?: number; name?: string } }).user;
+          const reply = await res.clone().json() as { user?: { id?: number; name?: string } };
+          const who = reply.user;
           const company = o.store.get(companyId);
-          const secret = who?.id ? unlockOfflineKey(company.books.db, who.id, b.password) : null;
-          if (secret && who?.name) secrets.set(`${companyId}|${who.name.toLowerCase()}`, secret);
+          if (who?.id && who.name) {
+            const secret = unlockOfflineKey(company.books.db, who.id, b.password);
+            tried.add(`${companyId}|${who.name.toLowerCase()}`);
+            if (secret) {
+              secrets.set(`${companyId}|${who.name.toLowerCase()}`, secret);
+              // Entries this person made here that wait without a signature (made by the Windows app before this
+              // version, or before their key reached this PC): their password is proven now, so they are signed.
+              o.outbox.signWaiting(companyId, who.name, (i) => signFor(companyId, secret, i.kind, i.user, keyOf(i)));
+            } else {
+              // Said at login, before a day of bills: without the key, what is made here is kept aside in the cloud
+              // for an Owner or Manager to check, not put in the books.
+              const h = new Headers(res.headers);
+              h.delete('content-length');
+              return new Response(JSON.stringify({ ...reply, warning: OFFLINE_NO_KEY }), { status: res.status, headers: h });
+            }
+          }
         } catch { /* entries made without a signature are kept aside in the cloud, not lost */ }
       }
       return res;
@@ -178,11 +238,17 @@ export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outb
     const companyId = req.headers.get('x-stockwell-company') || o.store.defaultId();
     let company: ReturnType<CompanyStore['get']>;
     try { company = o.store.get(companyId); } catch { return inner(req, env); }
-    const user = () => company.users.fromToken(req.headers.get('x-stockwell-token') ?? undefined)?.name ?? '';
+    const me = company.users.fromToken(req.headers.get('x-stockwell-token') ?? undefined);
+    const user = () => me?.name ?? '';
     const sign = (kind: OutboxKind, who: string, key: string) => {
       const secret = secrets.get(`${companyId}|${who.toLowerCase()}`);
-      return secret && key ? signOffline(secret, offlineSigned(companyId, kind, who, key)) : undefined;
+      return secret ? signFor(companyId, secret, kind, who, key) : undefined;
     };
+    // Still logged in from before the app was started again (a Windows update, a power cut): the key that signs this
+    // person's entries is unlocked only by their password, so they log in again before anything is saved.
+    if (me && !tried.has(`${companyId}|${me.name.toLowerCase()}`) && hasOfflineWrap(company.books.db, me.id)) {
+      return json(401, { error: OFFLINE_LOGIN_AGAIN, code: 'login-again' });
+    }
     const body = async () => { try { return (await req.clone().json()) as Record<string, unknown>; } catch { return null; } };
     const send = (b: Record<string, unknown>) => {
       const h = new Headers(req.headers);
@@ -198,11 +264,11 @@ export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outb
       const type = String(b.type ?? '') as VoucherType;
       const real = Object.prototype.hasOwnProperty.call(VOUCHER_TYPES, type) && !VOUCHER_TYPES[type].memo && b.optional !== true;
       const input: Record<string, unknown> = { ...b, clientKey: typeof b.clientKey === 'string' && b.clientKey ? b.clientKey : `pc-${randomUUID()}` };
-      if (real && typeof b.date === 'string') input.number = offlineNumber(company.books, type, b.date, o.outbox.numbers(companyId));
+      if (real && typeof b.date === 'string') input.number = offlineNumber(company.books, type, b.date, o.outbox.numbers(companyId), o.outbox.printed(companyId, type));
       const res = await send(input);
       if (res.ok) {
         const v = await res.clone().json() as { id: number; number: string };
-        if (!o.outbox.find(companyId, 'voucher', v.id)) {
+        if (!o.outbox.findKey(companyId, String(input.clientKey))) {
           const party = (company.books.db.prepare(`SELECT COALESCE(p.name, '') AS name, v.total FROM vouchers v LEFT JOIN ledgers p ON p.id=v.party_id WHERE v.id=?`).get(v.id) as { name: string; total: number } | undefined);
           const who = user();
           o.outbox.add({ company: companyId, kind: 'voucher', localId: v.id, number: v.number, type, name: party?.name || undefined, total: party?.total, input: { ...input, number: v.number }, user: who, sig: sign('voucher', who, String(input.clientKey)) });
@@ -296,7 +362,11 @@ export function forCloud(input: Record<string, unknown>, books: Books, base: Bas
     const n = Number(out.againstId);
     if (n > base.voucher) { if (ids.voucher.has(n)) out.againstId = ids.voucher.get(n); else delete out.againstId; }
   }
-  if (Object.keys(names.ledgers).length || Object.keys(names.items).length) out._names = names;
+  if (Object.keys(names.ledgers).length || Object.keys(names.items).length) {
+    out._names = names;
+    // The copy's last edit-log line: a party or item made in the cloud after it under the same number is another one.
+    if (Number.isInteger(base.audit)) out._since = base.audit;
+  }
   return missing ? { missing } : { input: out };
 }
 
@@ -337,16 +407,25 @@ export class OfflineSync {
   }
 
   /**
-   * Asks the cloud for the next number of each bill series of every company. Not while entries made here still wait
-   * to go up: until they are in the cloud, the cloud's numbers are behind the ones already printed here.
+   * Asks the cloud for the next number of each bill series of every company, and each login's locked offline key
+   * (made at a cloud login, or when a password is set there), so a key made since the last copy is here before the
+   * internet goes. The numbers are not taken while entries made here still wait to go up: until they are in the
+   * cloud, the cloud's numbers are behind the ones already printed here.
    */
   async refreshNumbers(): Promise<boolean> {
     const s = this.o.copy.state();
-    if (!s.url || !s.key || this.o.outbox.waiting().length) return false;
+    if (!s.url || !s.key) return false;
     try {
-      const r = await (this.o.fetchImpl ?? fetch)(`${s.url}/api/copy/numbers`, { headers: { authorization: `Bearer ${s.key}` }, signal: AbortSignal.timeout(20_000) });
+      const r = await (this.o.fetchImpl ?? fetch)(`${s.url}/api/copy/numbers`, { headers: { authorization: `Bearer ${s.key}`, ...PC_COPY_HEADERS }, signal: AbortSignal.timeout(20_000) });
       if (!r.ok) return false;
-      const body = await r.json() as { numbers?: unknown };
+      const body = await r.json() as { numbers?: unknown; wraps?: unknown };
+      if (body.wraps && typeof body.wraps === 'object') {
+        for (const [id, rows] of Object.entries(body.wraps as Record<string, unknown>)) {
+          if (!/^\d{6}$/.test(id) || !Array.isArray(rows)) continue;
+          try { setOfflineWraps(this.o.store.get(id).books.db, rows as OfflineWrap[]); } catch (e) { this.o.log?.('offline keys', e); }
+        }
+      }
+      if (this.o.outbox.waiting().length) return false;
       if (!body.numbers || typeof body.numbers !== 'object') return false;
       const clean: Record<string, SeriesNext> = {};
       for (const [id, m] of Object.entries(body.numbers as Record<string, unknown>)) {
@@ -453,9 +532,16 @@ export class OfflineSync {
 
   /** Called with each fresh copy from the cloud: it becomes the books here, unless entries of it still wait. */
   install(id: string, snap: Snapshot) {
-    if (this.viewing || this.o.outbox.waiting(id).length) return false;
+    if (this.viewing || this.o.outbox.waiting(id).length) {
+      // The books stay as they are, but the logins' locked offline keys are taken: someone who logged in to the
+      // cloud since can then sign what they made here (at their next login here).
+      const w = snap.tables.offline_wraps;
+      if (w) { try { setOfflineWraps(this.o.store.get(id).books.db, w.rows.map((r) => Object.fromEntries(w.columns.map((c, i) => [c, r[i]])) as unknown as OfflineWrap)); } catch { /* the next copy brings them */ } }
+      return false;
+    }
     this.o.store.install(id, snap);
     this.o.outbox.setBase(id, baseOf(this.o.store.get(id).books));
+    this.o.outbox.forget(id);
     return true;
   }
 

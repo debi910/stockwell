@@ -111,15 +111,15 @@ export function CreateMenu() {
     <div style={{ padding: 24 }}>
       <Menu title="Create" entries={[
         { section: 'Accounting masters' },
-        { label: 'Ledger', run: go('ledger-form') },
-        { label: 'Group', run: go('group-form') },
+        { label: 'Ledger', run: go('ledger-form', { again: true }) },
+        { label: 'Group', run: go('group-form', { again: true }) },
         { section: 'Inventory masters' },
-        { label: 'Stock Item', hot: 'I', run: go('item-form') },
-        { label: 'Stock Group (Company / Brand)', hot: 'S', run: go('stock-group-form') },
-        { label: 'Unit', run: go('unit-form') },
+        { label: 'Stock Item', hot: 'I', run: go('item-form', { again: true }) },
+        { label: 'Stock Group (Company / Brand)', hot: 'S', run: go('stock-group-form', { again: true }) },
+        { label: 'Unit', run: go('unit-form', { again: true }) },
         { label: 'Godown', hot: 'D', run: go('godowns') },
         { section: 'Sales team' },
-        { label: 'Salesman', hot: 'M', run: go('salesman-form') },
+        { label: 'Salesman', hot: 'M', run: go('salesman-form', { again: true }) },
       ]} />
     </div>
   );

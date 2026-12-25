@@ -148,14 +148,15 @@ export class ConsoleStore extends DurableObject<ConsoleEnv> {
     return this.sql.exec(`SELECT at, copy, level, text FROM events ORDER BY id DESC LIMIT 100`).toArray() as never;
   }
 
-  async add(name: string, url: string, reg?: { owner: string; phone: string; email: string; city: string }): Promise<{ id: string; key: string }> {
+  /** `code`: the company code wanted (a registered firm's web address name, so staff can read it off the address). */
+  async add(name: string, url: string, reg?: { owner: string; phone: string; email: string; city: string }, code?: string): Promise<{ id: string; key: string }> {
     const n = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
     if (!n || n.length > 80) fail('Give the firm a name (up to 80 letters).');
     let origin = '';
     try { const u = new URL(String(url).trim()); if (u.protocol === 'https:' || /^(localhost|127\.0\.0\.1)$/.test(u.hostname)) origin = u.origin; } catch { /* below */ }
     if (!origin) fail('Give the copy\'s web address, like https://stockwell.firmname.workers.dev');
     if (this.sql.exec(`SELECT 1 FROM copies WHERE url=?`, origin).toArray().length) fail('That address is already in the list.');
-    let id = n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'firm';
+    let id = code && ID.test(code) && !this.row(code) ? code : n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'firm';
     if (!ID.test(id)) id = `firm-${id}`.slice(0, 30);
     for (let i = 2; this.row(id); i++) id = `${id.replace(/-\d+$/, '')}-${i}`;
     const key = `swr_${hex(crypto.getRandomValues(new Uint8Array(24)))}`;
@@ -219,7 +220,17 @@ export class ConsoleStore extends DurableObject<ConsoleEnv> {
     return r ? { id: String(r.id), registered: !!r.registered_at } : null;
   }
 
-  /** The front page's "Log in": a company code (or the firm's exact name) gives the firm's own address. */
+  /** A copy's own registration, read with its report key: the firm's name (for its first page) and company code. */
+  async registered(key: string): Promise<{ name: string; code: string } | null> {
+    if (!/^swr_[0-9a-f]{48}$/.test(key)) return null;
+    const r = this.sql.exec(`SELECT id, name FROM copies WHERE key_hash=?`, await sha256(key)).toArray()[0];
+    return r ? { name: String(r.name), code: String(r.id) } : null;
+  }
+
+  /**
+   * The front page's "Log in": a company code, the name in the firm's Stockwell address (stockwell.NAME.workers.dev)
+   * or the firm's exact name gives the firm's own address.
+   */
   find(q: string, who: string): { code: string; name: string; url: string } | { error: string } {
     // At most 30 looks a quarter hour from one place, so the list of firms cannot be read out by guessing.
     const key = `find:${who}`;
@@ -233,8 +244,8 @@ export class ConsoleStore extends DurableObject<ConsoleEnv> {
     const t = q.trim().toLowerCase().replace(/\s+/g, ' ');
     if (!t || t.length > 80) return { error: 'Type your company code.' };
     const code = t.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-    const r = this.sql.exec(`SELECT id, name, url FROM copies WHERE id=? OR lower(name)=? LIMIT 1`, code, t).toArray()[0];
-    if (!r) return { error: 'No firm has that company code. Check it with your Owner (it is on the Owner\'s Stockwell welcome page).' };
+    const r = this.sql.exec(`SELECT id, name, url FROM copies WHERE id=? OR url=? OR lower(name)=? ORDER BY id<>? LIMIT 1`, code, code ? copyUrl(code) : '', t, code).toArray()[0];
+    if (!r) return { error: 'No firm has that company code. Check it with your Owner: it is the name in your firm\'s Stockwell address, and Users and passwords in your firm\'s Stockwell shows it.' };
     return { code: String(r.id), name: String(r.name), url: String(r.url) };
   }
 
@@ -341,6 +352,12 @@ async function api(req: Request, url: URL, env: ConsoleEnv): Promise<Response> {
   }
   // ----- the public front page: the console's public key, finding a firm, registering a new one -----
   if (path === '/api/console-key' && req.method === 'GET') return json(200, { key: await store(env).publicKey() });
+  // A new copy's first page: the firm's name typed in Register, so it is not typed twice. The copy's own report key.
+  if (path === '/api/registered' && req.method === 'GET') {
+    const auth = req.headers.get('authorization') ?? '';
+    const r = await store(env).registered(auth.startsWith('Bearer ') ? auth.slice(7).trim() : '');
+    return r ? json(200, r) : json(403, { error: 'Unknown report key.' });
+  }
   if (path === '/api/find' && req.method === 'POST') {
     const b = (await req.json().catch(() => ({}))) as { code?: unknown };
     const who = req.headers.get('cf-connecting-ip') ?? 'here';
@@ -420,7 +437,7 @@ async function register(req: Request, url: URL, env: ConsoleEnv): Promise<Respon
     extraBindings: async (copy: string) => {
       const reg = registration(body);
       const had = await s.byUrl(copy);
-      const made = had ? { id: had.id, ...(await s.newKey(had.id)) } : await s.add(reg.firm, copy, { owner: reg.owner, phone: reg.phone, email: reg.email, city: reg.city });
+      const made = had ? { id: had.id, ...(await s.newKey(had.id)) } : await s.add(reg.firm, copy, { owner: reg.owner, phone: reg.phone, email: reg.email, city: reg.city }, new URL(copy).hostname.split('.')[1]);
       if (!had) added = made.id;
       return [
         { type: 'plain_text' as const, name: 'CONSOLE_URL', text: url.origin },
@@ -436,6 +453,7 @@ async function register(req: Request, url: URL, env: ConsoleEnv): Promise<Respon
       const code = (await s.byUrl(copyUrl(checkName(body.subdomain))))?.id ?? '';
       return json(200, { ...out, code });
     }
+    if (step === 'rekey') return json(200, { ...out, code: (await s.byUrl(String(out.url)))?.id ?? '' });
     return json(200, out);
   } catch (e) {
     if (added) await s.remove(added).catch(() => {});

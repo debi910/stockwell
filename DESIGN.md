@@ -22,6 +22,7 @@ icons, animated money amounts (an accountant must read the exact figure at once)
 | Navy (structure) | `#1d3557`, darker ink `#13233b`, hover `#2a4a75` |
 | Amber (you are here) | `#f2b33d`, soft `#fdf3dc`. Only for the selected line, focused field and the main call to action on the public pages. |
 | Red / green | Only for meaning: overdue, error, saved, paid. |
+| Text greys | Muted `#5d6877`, faint `#647080` (labels, breadcrumbs, hints). Nothing lighter for text: both read at least 4.5:1 on white and on the page. |
 | Page / surface | `#f6f5f1` page, `#ffffff` panels, `#f8f9fb` table heads and footers |
 | Lines | `#e1e4e9`, stronger `#cdd3db`, inside tables `#eef0f3` |
 | Radius | 10 px panels and cards, 6 px buttons and inputs, 4 px key caps and chips (nested corners line up) |

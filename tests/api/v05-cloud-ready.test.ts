@@ -34,7 +34,7 @@ describe('bills on A4 or a thermal roll', () => {
     expect(back).toContain('@page { size: A4');
     const bad = await ctx.app.inject({ method: 'GET', url: `/api/vouchers/${s.id}/print?paper=letter` });
     expect(bad.statusCode).toBe(400);
-    await expect(ctx.call('PUT', '/api/company', { bill_paper: 'A5' })).rejects.toThrow(/A4, 80 mm or 58 mm/);
+    await expect(ctx.call('PUT', '/api/company', { bill_paper: 'letter' })).rejects.toThrow(/A4, A5, 80 mm or 58 mm/);
   });
 
   it('marks a cancelled bill on the roll', async () => {

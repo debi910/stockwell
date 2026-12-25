@@ -37,13 +37,13 @@ const screen = (name: string, props?: any) => (nav: Nav) => nav.replace({ name, 
 
 const DESTS: Dest[] = [
   ...GROUPS.flatMap((g) => g.types.map(([t, label]) => ({ label, group: 'Voucher', open: screen('voucher', { type: t }) }))),
-  { label: 'Ledger', group: 'Create Master', open: screen('ledger-form') },
-  { label: 'Group', group: 'Create Master', open: screen('group-form') },
-  { label: 'Stock Item', group: 'Create Master', open: screen('item-form') },
-  { label: 'Stock Group', group: 'Create Master', open: screen('stock-group-form') },
-  { label: 'Salesman', group: 'Create Master', open: screen('salesman-form') },
+  { label: 'Ledger', group: 'Create Master', open: screen('ledger-form', { again: true }) },
+  { label: 'Group', group: 'Create Master', open: screen('group-form', { again: true }) },
+  { label: 'Stock Item', group: 'Create Master', open: screen('item-form', { again: true }) },
+  { label: 'Stock Group', group: 'Create Master', open: screen('stock-group-form', { again: true }) },
+  { label: 'Salesman', group: 'Create Master', open: screen('salesman-form', { again: true }) },
   { label: 'Salesmen', group: 'Alter Master', open: screen('salesmen') },
-  { label: 'Unit', group: 'Create Master', open: screen('unit-form') },
+  { label: 'Unit', group: 'Create Master', open: screen('unit-form', { again: true }) },
   { label: 'Group', group: 'Alter Master', open: screen('simple-masters', { kind: 'group' }) },
   { label: 'Stock Group', group: 'Alter Master', open: screen('simple-masters', { kind: 'stock-group' }) },
   { label: 'Unit', group: 'Alter Master', open: screen('simple-masters', { kind: 'unit' }) },
@@ -122,11 +122,11 @@ export function GoTo() {
       <div className="goto">
         <div className="goto-search">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
-          <input className="f" autoFocus aria-label="Go To" placeholder="Type a report, voucher or master…" value={q}
+          <input className="f" autoFocus aria-label="Go To" aria-controls="goto-list" aria-activedescendant={list.length ? `goto-${sel}` : undefined} placeholder="Type a report, voucher or master…" value={q}
             onChange={(e) => { setQ(e.target.value); setSel(0); }} />
           <kbd>Alt+G</kbd>
         </div>
-        <div role="listbox" aria-label="Go To list" className="goto-list">
+        <div role="listbox" id="goto-list" aria-label="Go To list" className="goto-list" tabIndex={0}>
           {list.map((d, i) => {
             const head = !q.trim() && d.group !== lastGroup ? d.group : '';
             lastGroup = d.group;

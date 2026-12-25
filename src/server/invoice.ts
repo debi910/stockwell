@@ -12,10 +12,10 @@ export function upiLink(upiId: string, payee: string, amountPaise: number, note:
   return `upi://pay?${p.toString()}`;
 }
 
-export type BillPaper = 'a4' | '80mm' | '58mm';
-export const BILL_PAPERS: BillPaper[] = ['a4', '80mm', '58mm'];
+export type BillPaper = 'a4' | 'a5' | '80mm' | '58mm';
+export const BILL_PAPERS: BillPaper[] = ['a4', 'a5', '80mm', '58mm'];
 
-/** Printable tax invoice: A4, or a thermal roll (80 mm or 58 mm) as the company chooses (or as asked for this print).
+/** Printable tax invoice: A4 or A5 (half sheet), or a thermal roll (80 mm or 58 mm) as the company chooses (or as asked for this print).
  *  Opened in a window and printed, or saved as PDF by the desktop app. */
 export async function invoiceHtml(books: Books, voucherId: number, paper?: BillPaper): Promise<string> {
   const v = books.voucher(voucherId) as ReturnType<Books['voucher']> & Record<string, any>;
@@ -24,7 +24,9 @@ export async function invoiceHtml(books: Books, voucherId: number, paper?: BillP
   const lines = v.lines as Record<string, any>[];
   const taxLines = (v.taxLines ?? []) as Record<string, any>[];
   const charges = (v.charges ?? []) as Record<string, any>[];
-  const title = (v.optional ? 'OPTIONAL · ' : '') + (v.type === 'sales' ? 'TAX INVOICE' : v.type === 'delivery_note' ? 'DELIVERY CHALLAN' : VOUCHER_TYPES[v.type as VoucherType].label.toUpperCase());
+  // Only nil-rated, exempt or non-GST goods: a bill of supply (Rule 49), not a tax invoice. A mixed bill stays a tax invoice (Rule 46A).
+  const untaxed = v.type === 'sales' && [...lines, ...taxLines].length > 0 && [...lines, ...taxLines].every((l) => !(l.gst_rate > 0));
+  const title = (v.optional ? 'OPTIONAL · ' : '') + (v.type === 'sales' ? (untaxed ? 'BILL OF SUPPLY' : 'TAX INVOICE') : v.type === 'delivery_note' ? 'DELIVERY CHALLAN' : VOUCHER_TYPES[v.type as VoucherType].label.toUpperCase());
   const showMrp = lines.some((l) => l.mrp > 0);
   let qr = '';
   if (c.upi_id && v.type === 'sales' && v.total > 0) {
@@ -39,6 +41,14 @@ export async function invoiceHtml(books: Books, voucherId: number, paper?: BillP
     byRate.set(l.gst_rate, r);
   }
   const intra = !!v.intra;
+  // A credit or debit note names the invoice it changes, with that invoice's date (Rule 53(1A)(g)).
+  const against = (v.type === 'credit_note' || v.type === 'debit_note') && v.ref_no
+    ? books.db.prepare(`SELECT date FROM vouchers WHERE type=? AND number=? AND party_id=? AND cancelled=0 ORDER BY id LIMIT 1`)
+      .get(v.type === 'credit_note' ? 'sales' : 'purchase', v.ref_no, v.party_id) as { date: string } | undefined
+    : undefined;
+  const ref = v.ref_no ? (against ? `Against invoice ${esc(v.ref_no)} dated ${ddmmyyyy(against.date)}` : `Ref: ${esc(v.ref_no)}`) : '';
+  const pos = `${esc(STATES[v.place_of_supply] ?? '')} (${esc(v.place_of_supply)})`;
+  const reverseCharge = v.type === 'sales' && !untaxed ? 'Tax payable on reverse charge: No' : '';
   const rows = lines.map((l, i) => `
     <tr>
       <td class="c">${i + 1}</td>
@@ -54,21 +64,21 @@ export async function invoiceHtml(books: Books, voucherId: number, paper?: BillP
     <tr><td class="c">${lines.length + i + 1}</td><td>${esc(t.ledger_name)}</td><td class="c">${esc(t.hsn)}</td>${showMrp ? '<td></td>' : ''}<td></td><td></td><td></td>
       <td class="r">${esc(t.gst_rate)}%</td><td class="r">${formatINR(t.taxable)}</td></tr>`).join('');
   const taxRows = [...byRate.entries()].sort((a, b) => a[0] - b[0]).map(([rate, t]) => `
-    <tr><td class="r">${esc(rate)}%</td><td class="r">${formatINR(t.taxable)}</td>
+    <tr><td class="r">${esc(rate)}%${intra && rate > 0 ? `<div class="sub">CGST ${esc(rate / 2)}% + SGST ${esc(rate / 2)}%</div>` : ''}</td><td class="r">${formatINR(t.taxable)}</td>
     ${intra ? `<td class="r">${formatINR(t.cgst)}</td><td class="r">${formatINR(t.sgst)}</td>` : `<td class="r">${formatINR(t.igst)}</td>`}</tr>`).join('');
   const outstanding = party && books.isBillWise(party.id)
     ? books.pendingBills({ ledgerId: party.id }).reduce((a, b) => a + b.pending, 0) : 0;
   const size = paper ?? (BILL_PAPERS.includes(c.bill_paper) ? c.bill_paper : 'a4');
 
-  if (size !== 'a4') {
+  if (size === '80mm' || size === '58mm') {
     // A thermal roll: one narrow column, as counter printers give.
     const w = size === '80mm' ? 72 : 48; // printable width in mm
     const itemRows = lines.map((l) => `
-      <div class="it"><div>${esc(l.item_name)}${l.batch_no ? ` <span class="sub">B:${esc(l.batch_no)}</span>` : ''}</div>
+      <div class="it"><div>${esc(l.item_name)}${l.hsn || l.batch_no ? ` <span class="sub">${l.hsn ? `HSN ${esc(l.hsn)}` : ''}${l.hsn && l.batch_no ? ' · ' : ''}${l.batch_no ? `B:${esc(l.batch_no)}` : ''}</span>` : ''}</div>
       <div class="row"><span>${esc(l.qty)} ${esc(l.unit)}${l.free_qty ? ` +${esc(l.free_qty)} free` : ''} × ${formatINR(l.rate)}${l.discount_pct ? ` −${esc(l.discount_pct)}%` : ''} · ${esc(l.gst_rate)}%</span><span>${formatINR(l.taxable)}</span></div></div>`).join('')
-      + taxLines.map((t) => `<div class="it"><div class="row"><span>${esc(t.ledger_name)} · ${esc(t.gst_rate)}%</span><span>${formatINR(t.taxable)}</span></div></div>`).join('');
+      + taxLines.map((t) => `<div class="it"><div class="row"><span>${esc(t.ledger_name)}${t.hsn ? ` <span class="sub">SAC ${esc(t.hsn)}</span>` : ''} · ${esc(t.gst_rate)}%</span><span>${formatINR(t.taxable)}</span></div></div>`).join('');
     const tax = [...byRate.entries()].sort((a, b) => a[0] - b[0]).map(([rate, t]) =>
-      `<div class="row sub"><span>${esc(rate)}% on ${formatINR(t.taxable)}</span><span>${intra ? `C ${formatINR(t.cgst)} S ${formatINR(t.sgst)}` : `I ${formatINR(t.igst)}`}</span></div>`).join('');
+      `<div class="row sub"><span>${intra && rate > 0 ? `C ${esc(rate / 2)}% + S ${esc(rate / 2)}%` : `${esc(rate)}%`} on ${formatINR(t.taxable)}</span><span>${intra ? `C ${formatINR(t.cgst)} S ${formatINR(t.sgst)}` : `I ${formatINR(t.igst)}`}</span></div>`).join('');
     const line = (label: string, amount: number, cls = '') => `<div class="row ${cls}"><span>${label}</span><span>${formatINR(amount)}</span></div>`;
     return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(v.number)}</title>
 <style>
@@ -89,7 +99,9 @@ export async function invoiceHtml(books: Books, voucherId: number, paper?: BillP
     <div class="b" style="margin-top:3px">${title}</div></div>
   ${v.cancelled ? '<div class="cancel c">CANCELLED</div>' : ''}
   <div class="row"><span>No. <b>${esc(v.number)}</b></span><span>${ddmmyyyy(v.date)}</span></div>
-  ${party ? `<div>To: <b>${esc(party.name)}</b>${party.gstin ? `<div class="sub">GSTIN ${esc(party.gstin)}</div>` : ''}</div>` : ''}
+  ${party ? `<div>To: <b>${esc(party.name)}</b>${party.address || party.city ? `<div class="sub">${esc(party.address).replace(/\n/g, ', ')}${party.city ? ` ${esc(party.city)} ${esc(party.pincode)}` : ''}</div>` : ''}${party.gstin ? `<div class="sub">GSTIN ${esc(party.gstin)}</div>` : ''}</div>` : ''}
+  ${v.type === 'sales' || party?.gstin ? `<div class="sub">Place of supply: ${pos}</div>` : ''}
+  ${ref ? `<div class="sub">${ref}</div>` : ''}
   ${v.salesman ? `<div class="sub">Salesman: ${esc(String(v.salesman))}</div>` : ''}
   <hr>${itemRows}<hr>
   ${line('Taxable value', v.taxable)}
@@ -99,6 +111,7 @@ export async function invoiceHtml(books: Books, voucherId: number, paper?: BillP
   <div class="row grand"><span>TOTAL</span><span>₹${formatINR(v.total)}</span></div>
   <div class="sub">${esc(amountInWords(v.total))}</div>
   ${tax ? `<hr>${tax}` : ''}
+  ${reverseCharge ? `<div class="sub">${reverseCharge}</div>` : ''}
   ${outstanding && v.type === 'sales' ? `<hr>${line('Total due (all bills)', outstanding, 'sub')}` : ''}
   ${qr ? `<div class="c qr" style="margin-top:4px"><img src="${qr}" alt="UPI QR"><div class="sub">Scan to pay by UPI · ${esc(c.upi_id)}</div></div>` : ''}
   ${c.invoice_terms ? `<hr><div class="sub c">${esc(c.invoice_terms)}</div>` : ''}
@@ -108,9 +121,10 @@ export async function invoiceHtml(books: Books, voucherId: number, paper?: BillP
 
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(v.number)}</title>
 <style>
-  @page { size: A4; margin: 12mm; }
+  @page { size: ${size === 'a5' ? 'A5' : 'A4'}; margin: ${size === 'a5' ? 8 : 12}mm;
+    @bottom-right { content: "${esc(v.number)} · Page " counter(page) " of " counter(pages); font: 8.5px 'Inter', 'Segoe UI', Arial, sans-serif; color: #5a6573; } }
   * { box-sizing: border-box; }
-  body { font-family: 'Inter', 'Segoe UI', Arial, sans-serif; font-size: 11px; color: #1b2430; margin: 0; }
+  body { font-family: 'Inter', 'Segoe UI', Arial, sans-serif; font-size: ${size === 'a5' ? 9.5 : 11}px; color: #1b2430; margin: 0; }
   .top { display: flex; justify-content: space-between; border-bottom: 2px solid #1f3a5f; padding-bottom: 8px; }
   .firm { font-size: 18px; font-weight: 700; color: #1f3a5f; }
   .title { text-align: right; font-size: 15px; font-weight: 700; letter-spacing: .05em; }
@@ -119,7 +133,10 @@ export async function invoiceHtml(books: Books, voucherId: number, paper?: BillP
   .box { border: 1px solid #c9d1db; border-radius: 4px; padding: 8px; }
   .label { font-size: 9.5px; text-transform: uppercase; letter-spacing: .06em; color: #5a6573; margin-bottom: 3px; }
   table { width: 100%; border-collapse: collapse; }
-  th { background: #1f3a5f; color: #fff; font-weight: 600; padding: 5px; font-size: 10px; }
+  /* Printed even with "Background graphics" off, so the heads never come out white on white. */
+  th { background: #1f3a5f; color: #fff; font-weight: 600; padding: 5px; font-size: 10px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  tr { break-inside: avoid; }
+  thead .cont th { background: none; color: #1b2430; font-weight: 400; text-align: left; padding: 0 0 4px; }
   td { border-bottom: 1px solid #e3e8ee; padding: 5px; vertical-align: top; }
   .r { text-align: right; font-variant-numeric: tabular-nums; } .c { text-align: center; }
   .sub { font-size: 9.5px; color: #5a6573; }
@@ -145,13 +162,14 @@ export async function invoiceHtml(books: Books, voucherId: number, paper?: BillP
       ${party?.gstin ? `<br>GSTIN ${esc(party.gstin)}` : ''}${party?.phone ? `<br>Ph ${esc(party.phone)}` : ''}
     </div>
     <div class="box"><div class="label">Details</div>
-      Place of supply: ${esc(STATES[v.place_of_supply] ?? '')} (${esc(v.place_of_supply)})<br>
+      Place of supply: ${pos}<br>
       ${v.vehicle_no ? `Vehicle: ${esc(v.vehicle_no)}<br>` : ''}${v.ewb_no ? `e-Way Bill: ${esc(v.ewb_no)}<br>` : ''}
-      ${party?.beat ? `Area: ${esc(party.beat)}<br>` : ''}${v.salesman ? `Salesman: ${esc(String(v.salesman))}<br>` : ''}${v.ref_no ? `Ref: ${esc(v.ref_no)}<br>` : ''}
+      ${party?.beat ? `Area: ${esc(party.beat)}<br>` : ''}${v.salesman ? `Salesman: ${esc(String(v.salesman))}<br>` : ''}${ref ? `${ref}<br>` : ''}${reverseCharge ? `${reverseCharge}<br>` : ''}
     </div>
   </div>
   <table>
-    <thead><tr><th>#</th><th style="text-align:left">Item</th><th>HSN</th>${showMrp ? '<th class="r">MRP</th>' : ''}<th class="r">Qty</th><th class="r">Rate</th><th class="r">Disc</th><th class="r">GST</th><th class="r">Taxable</th></tr></thead>
+    <thead><tr class="cont"><th colspan="${showMrp ? 9 : 8}">${title} No. <b>${esc(v.number)}</b> · ${ddmmyyyy(v.date)}${party ? ` · ${esc(party.name)}` : ''}</th></tr>
+      <tr><th>#</th><th style="text-align:left">Item</th><th>HSN</th>${showMrp ? '<th class="r">MRP</th>' : ''}<th class="r">Qty</th><th class="r">Rate</th><th class="r">Disc</th><th class="r">GST</th><th class="r">Taxable</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>
   <div class="totals">

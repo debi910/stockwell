@@ -7,6 +7,8 @@ import { useBooksVersion, useKeyBar, useNav, useTitle } from '../nav';
 import { Skeleton } from '../components/Skeleton';
 
 const rs = (p: number) => `₹${formatINR(p)}`;
+/** "1 bill", "3 bills". */
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
 
 export function Dashboard({ active }: { active: boolean }) {
@@ -33,14 +35,14 @@ export function Dashboard({ active }: { active: boolean }) {
       </div>
       <h3 style={{ marginTop: 0 }}>Today</h3>
       <div className="cards">
-        <div className="card"><div className="subtle">Sales</div><div className="v">{rs(d.today.sales.amount)}</div><div className="subtle">{d.today.sales.n} {d.today.sales.n === 1 ? 'bill' : 'bills'}</div></div>
-        <div className="card"><div className="subtle">Received</div><div className="v">{rs(d.today.receipts.amount)}</div><div className="subtle">{d.today.receipts.n} receipts</div></div>
-        <div className="card"><div className="subtle">Purchases</div><div className="v">{rs(d.today.purchases.amount)}</div><div className="subtle">{d.today.purchases.n} bills</div></div>
-        <div className="card"><div className="subtle">Paid out</div><div className="v">{rs(d.today.payments.amount)}</div><div className="subtle">{d.today.payments.n} payments</div></div>
+        <div className="card"><div className="subtle">Sales</div><div className="v">{rs(d.today.sales.amount)}</div><div className="subtle">{count(d.today.sales.n, 'bill')}</div></div>
+        <div className="card"><div className="subtle">Received</div><div className="v">{rs(d.today.receipts.amount)}</div><div className="subtle">{count(d.today.receipts.n, 'receipt')}</div></div>
+        <div className="card"><div className="subtle">Purchases</div><div className="v">{rs(d.today.purchases.amount)}</div><div className="subtle">{count(d.today.purchases.n, 'bill')}</div></div>
+        <div className="card"><div className="subtle">Paid out</div><div className="v">{rs(d.today.payments.amount)}</div><div className="subtle">{count(d.today.payments.n, 'payment')}</div></div>
       </div>
       <h3>This month</h3>
       <div className="cards">
-        <div className="card"><div className="subtle">Sales</div><div className="v">{rs(d.month.sales.amount)}</div><div className="subtle">{d.month.sales.n} bills</div></div>
+        <div className="card"><div className="subtle">Sales</div><div className="v">{rs(d.month.sales.amount)}</div><div className="subtle">{count(d.month.sales.n, 'bill')}</div></div>
         <div className="card"><div className="subtle">Received</div><div className="v">{rs(d.month.receipts.amount)}</div></div>
         <div className="card"><div className="subtle">Purchases</div><div className="v">{rs(d.month.purchases.amount)}</div></div>
         <div className="card"><div className="subtle">Cash and bank now</div><div className="v">{rs(d.money.total)}</div></div>

@@ -54,6 +54,10 @@ describe('what the accounts staff asked for', () => {
     await field('Mobile').fill('9437022222');
     await page.keyboard.press('Control+a');
     await page.getByText('Salesman "Rinku Das" saved').waitFor();
+    // A blank Salesman Creation opens for the next one, as in TallyPrime: Esc twice to the Gateway.
+    await expect.poll(() => field('Name').inputValue()).toBe('');
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu', { name: 'Create' }).waitFor();
     await page.keyboard.press('Escape');
     await gateway();
     expect((await call('/api/salesmen')).map((s: any) => s.name)).toEqual(['Rinku Das']);
@@ -74,6 +78,9 @@ describe('what the accounts staff asked for', () => {
     await page.getByText('Ledger "Behera Stores" saved').waitFor();
     const l = (await call('/api/ledgers')).find((x: any) => x.name === 'Behera Stores');
     expect(l).toMatchObject({ created_on: '2026-06-01', beat: 'Saheed Nagar', salesman: 'Rinku Das' });
+    await expect.poll(() => field('Name').inputValue()).toBe(''); // the next blank Ledger Creation
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu', { name: 'Create' }).waitFor();
     await page.keyboard.press('Escape');
     await gateway();
   });

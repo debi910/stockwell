@@ -763,7 +763,7 @@ describe.runIf(onCloud)('users, roles and permissions (agent: roles)', () => {
       await p.getByRole('button', { name: 'Forgot password?' }).click();
       await f(p, 'Name of user').fill('Sonu');
       await p.getByRole('button', { name: 'Get a new password' }).click();
-      await p.getByText(/Your request has gone to your Owner/).waitFor();
+      await p.getByText(/Your request is noted/).waitFor();
 
       await toGateway(ownerPage);
       await ownerPage.keyboard.press('F3');

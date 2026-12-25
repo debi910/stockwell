@@ -9,6 +9,7 @@
 // and signs each entry they make. The cloud checks the signature against the secret. With the key but without a
 // password, nothing can be signed, so nothing goes into the books; it is only kept aside for an Owner to look at.
 import crypto from 'node:crypto';
+import type { SqlDb } from './sql/types';
 
 type Db = { prepare(sql: string): { get(...a: unknown[]): unknown; run(...a: unknown[]): unknown } };
 
@@ -50,6 +51,29 @@ export function unlockOfflineKey(db: Db, uid: number, password: string): string 
   if (!w) return null;
   const secret = xor(Buffer.from(w.wrap, 'hex'), derive(password, w.salt));
   return check(secret) === w.check_value ? secret.toString('hex') : null;
+}
+
+/** A login's locked offline secret, as kept in the books (and sent to the office PC). */
+export interface OfflineWrap { user_id: number; salt: string; wrap: string; check_value: string }
+
+/** On the office PC: has this login a locked secret here (so it can sign once its password unlocks it)? */
+export function hasOfflineWrap(db: Db, uid: number): boolean {
+  try { return !!db.prepare(`SELECT 1 FROM offline_wraps WHERE user_id=?`).get(uid); } catch { return false; }
+}
+
+/** In the cloud: every login's locked secret, for the office PCs' minute-by-minute check (a few rows). */
+export function offlineWraps(db: SqlDb): OfflineWrap[] {
+  return db.prepare(`SELECT user_id, salt, wrap, check_value FROM offline_wraps ORDER BY user_id`).all() as OfflineWrap[];
+}
+
+/** On the office PC: the locked secrets as the cloud has them now (written only when they changed). */
+export function setOfflineWraps(db: SqlDb, rows: OfflineWrap[]) {
+  const clean = rows.filter((r) => r && Number.isInteger(r.user_id) && [r.salt, r.wrap, r.check_value].every((x) => typeof x === 'string' && /^[0-9a-f]{1,128}$/.test(x)));
+  if (JSON.stringify(offlineWraps(db)) === JSON.stringify([...clean].sort((a, b) => a.user_id - b.user_id).map((r) => ({ user_id: r.user_id, salt: r.salt, wrap: r.wrap, check_value: r.check_value })))) return;
+  db.transaction(() => {
+    db.prepare(`DELETE FROM offline_wraps`).run();
+    for (const r of clean) db.prepare(`INSERT OR REPLACE INTO offline_wraps (user_id, salt, wrap, check_value) VALUES (?, ?, ?, ?)`).run(r.user_id, r.salt, r.wrap, r.check_value);
+  })();
 }
 
 /** What an entry's signature covers: the company, the kind of entry, who made it, and the entry's own key. */

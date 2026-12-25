@@ -20,7 +20,7 @@ import { DialogHost, confirmBox } from './components/Dialog';
  *  can open) opens straight away. Nobody sees a company list before logging in. */
 export function App() {
   // undefined: still asking; then whether this is Stockwell Cloud, and whether its first company exists yet.
-  const [where, setWhere] = useState<{ cloud: boolean; ready: boolean; moved?: string } | undefined>(undefined);
+  const [where, setWhere] = useState<{ cloud: boolean; ready: boolean; moved?: string; firm?: string } | undefined>(undefined);
   useEffect(() => {
     fetch('/api/cloud/hello', { signal: AbortSignal.timeout(15000) })
       .then(async (r) => {
@@ -28,14 +28,14 @@ export function App() {
         const cloud = d?.cloud === true;
         setCloud(cloud);
         const moved = cloud && typeof d.moved_to === 'string' && /^https?:\/\//.test(d.moved_to) ? d.moved_to as string : undefined;
-        setWhere({ cloud, ready: cloud ? !!d.ready : true, moved });
+        setWhere({ cloud, ready: cloud ? !!d.ready : true, moved, firm: cloud && typeof d.firm === 'string' ? d.firm : '' });
       })
       // The office PC version may be older and not know the question: it is the office version either way.
       .catch(() => { setCloud(false); setWhere({ cloud: false, ready: true }); });
   }, []);
   if (!where) return <div className="empty-state">Opening Stockwell…</div>;
   if (where.moved) return <Moved to={where.moved} onLook={() => setWhere({ ...where, moved: undefined })} />;
-  if (where.cloud && !where.ready) return <FirstSetup onDone={() => setWhere({ cloud: true, ready: true })} />;
+  if (where.cloud && !where.ready) return <FirstSetup firm={where.firm ?? ''} onDone={() => setWhere({ cloud: true, ready: true })} />;
   return <Main />;
 }
 
@@ -59,14 +59,15 @@ function Moved({ to, onLook }: { to: string; onLook: () => void }) {
 
 /** A new Stockwell Cloud, before its first company: the firm's name and its Owner's login, with the setup key that
  *  was made when Stockwell was put on Cloudflare. Works only once; after that the address opens on the login. */
-function FirstSetup({ onDone }: { onDone: () => void }) {
+function FirstSetup({ firm, onDone }: { firm: string; onDone: () => void }) {
   // Opened from the setup wizard: the setup key comes in the part of the link after #, which never leaves the browser.
   const [fromLink] = useState(() => {
     const m = /(?:^#|&)setup=([A-Za-z0-9_-]{16,100})/.exec(location.hash);
     if (m) history.replaceState(null, '', location.pathname + location.search);
     return m ? m[1] : '';
   });
-  const [f, setF] = useState({ key: fromLink, firm: '', from: '', owner: '', password: '', again: '' });
+  // The firm's name as typed in Register (Stockwell's front page), when it came from there.
+  const [f, setF] = useState({ key: fromLink, firm, from: '', owner: '', password: '', again: '' });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
@@ -98,7 +99,7 @@ function FirstSetup({ onDone }: { onDone: () => void }) {
           ? <p className="hint">Installed. Now the firm's name and the Owner's login.</p>
           : <label>Setup key<input className="f" autoFocus value={f.key} onChange={set('key')} aria-label="Setup key" autoComplete="off" /></label>}
         <label>Name of the firm<input className="f" autoFocus={!!fromLink} value={f.firm} onChange={set('firm')} aria-label="Name of the firm" /></label>
-        <label>Books begin from (optional)<input className="f" value={f.from} onChange={set('from')} aria-label="Books begin from" placeholder="1-4-26" /></label>
+        <label>Books begin from (optional; starting mid-year? the day you start)<input className="f" value={f.from} onChange={set('from')} aria-label="Books begin from" placeholder="1-4-26" /></label>
         <label>Owner's name for logging in<input className="f" value={f.owner} onChange={set('owner')} aria-label="Owner name" autoComplete="username" /></label>
         <label>Owner's password<input className="f" type="password" value={f.password} onChange={set('password')} aria-label="Owner password" autoComplete="new-password" /></label>
         <label>Password again<input className="f" type="password" value={f.again} onChange={set('again')} aria-label="Password again" autoComplete="new-password" /></label>
@@ -360,6 +361,24 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
   const navRef = useRef(nav);
   navRef.current = nav;
 
+  // The Owner or a Manager opening Stockwell on a phone goes to the phone page (/m): the desktop screens do not fit
+  // 400 px. The phone page's "Full Stockwell" link (?full) keeps this tab on the full screens.
+  useEffect(() => {
+    if (desktop || (user && user.role === 'operator')) return;
+    if (/[?&]full\b/.test(location.search)) { sessionStorage.setItem('stockwell-full', '1'); return; }
+    if (sessionStorage.getItem('stockwell-full')) return;
+    if (window.matchMedia('(max-width: 600px), (max-height: 500px) and (pointer: coarse)').matches) location.replace('/m');
+  }, [user]);
+
+  // The browser's Refresh, Back or closing the tab would throw away a half-typed voucher without a word: let the
+  // browser ask first ("Leave site?"), as Esc asks "Quit?". Not in the Windows app, where it would only stop the window closing.
+  useEffect(() => {
+    if (desktop) return;
+    const ask = (e: BeforeUnloadEvent) => { if (unsavedWork.size) { e.preventDefault(); e.returnValue = ''; } };
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, []);
+
   const openVoucher = (type: string) => navRef.current.push({ name: 'voucher', props: { type } });
   // Go To pressed while Go To is open goes back to its search box instead of opening a second one.
   const openGoTo = () => {
@@ -412,6 +431,8 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
     // A report opens on its list, as in Tally (Alt+F2 or a click reaches the period), so Enter opens the selected row.
     if (!target) target = reportList(host);
     if (!target) target = Array.from(host.querySelectorAll<HTMLElement>('input.f, select.f, textarea.f, [role=menu], [tabindex="0"]')).find((el) => usable(el)) ?? null;
+    // A screen of buttons only (Import, Export, Backup, Sales Overview): the cursor starts on the first one, not nowhere.
+    if (!target) target = Array.from(host.querySelectorAll<HTMLElement>('button.btn, a.btn')).find((el) => usable(el)) ?? null;
     target?.focus();
   }, []);
   useEffect(() => {
@@ -421,6 +442,8 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
     return () => { document.removeEventListener('focusout', later); clearInterval(t); };
   }, [restoreFocus]);
   useEffect(() => { const t = setTimeout(restoreFocus, 60); return () => clearTimeout(t); }, [stack.length, restoreFocus]);
+  // Logged in again over a half-typed bill: the login box took the cursor with it, so put it back in the bill at once.
+  useEffect(() => { if (locked) return; const t = setTimeout(restoreFocus, 0); return () => clearTimeout(t); }, [locked, restoreFocus]);
 
   // Another PC (or this one) changed the books: tell open reports and vouchers so they show current figures.
   const cloud = meta?.host === 'cloud';
@@ -465,6 +488,8 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
     { key: 'F11', label: 'Features', hidden: !!user && user.role === 'operator', run: () => (user && user.role === 'operator' ? toast.error('Only an Owner or Manager can change company features.', { id: 'owner-only-f11' }) : navRef.current.push({ name: 'features' })) },
     { key: 'Ctrl+E', label: 'Export', hidden: true, run: () => exportVisibleTable(titles[stack.length - 1] ?? screenTitle(stack[stack.length - 1])) },
     { key: 'Ctrl+N', label: 'Calculator', hidden: true, run: () => setCalc(true) },
+    // A browser keeps Ctrl+N for a new window, so there Alt+N opens the calculator too, and is shown.
+    { key: 'Alt+N', label: 'Calculator', hidden: !!desktop, run: () => setCalc(true) },
     { key: 'Ctrl+K', label: 'Ask Stockwell', hidden: true, run: () => { if (canAsk) setAsking(true); } },
     { key: 'Alt+F3', label: 'Select Company', hidden: true, run: () => navRef.current.push({ name: 'companies' }) },
     { key: 'Alt+G', label: 'Go To', run: () => openGoTo() },
@@ -574,10 +599,10 @@ function DatePrompt({ current, booksFrom, onDone }: { current: string; booksFrom
   const [err, setErr] = useState('');
   return (
     <div className="modal-back" onMouseDown={(e) => { if (!(e.target as HTMLElement).closest('input')) e.preventDefault(); }}>
-      <div className="modal">
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Change current date">
         <h3>Change current date</h3>
         <input
-          className="f" autoFocus value={text} onChange={(e) => setText(e.target.value)} onFocus={(e) => e.currentTarget.select()}
+          className="f" autoFocus aria-label="Current date" value={text} onChange={(e) => setText(e.target.value)} onFocus={(e) => e.currentTarget.select()}
           onKeyDown={(e) => {
             // This box owns these keys: Enter must not also open whatever is selected behind it.
             if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); e.nativeEvent.stopImmediatePropagation(); }
@@ -664,7 +689,7 @@ function Calculator({ onClose }: { onClose: () => void }) {
   const value = calculate(text);
   return (
     <div className="modal-back" onMouseDown={(e) => { if (!(e.target as HTMLElement).closest('input')) e.preventDefault(); }}>
-      <div className="modal" data-testid="calculator">
+      <div className="modal" data-testid="calculator" role="dialog" aria-modal="true" aria-label="Calculator">
         <h3>Calculator</h3>
         <div className="hint" style={{ minHeight: 18 }}>{tape.slice(-5).map((t, k) => <div key={k}>{t}</div>)}</div>
         <input

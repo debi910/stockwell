@@ -36,6 +36,8 @@ try {
   await shot(p, '05-ledger-picker');
   await p.keyboard.press('Enter');
   await p.keyboard.press('Control+a');
+  await p.getByText('Ledger "Ramesh General Store" saved').first().waitFor();
+  await p.keyboard.press('Escape'); // a blank Ledger Creation opened for the next one, as in TallyPrime
   await p.getByRole('menu', { name: 'Create' }).waitFor();
   await shot(p, '06-create-menu');
   await p.keyboard.press('i');
@@ -43,6 +45,8 @@ try {
   await field('Opening quantity').fill('40'); await field('Opening rate').fill('550'); await field('Selling rate').fill('600'); await field('HSN').fill('0405');
   await shot(p, '07-item');
   await p.keyboard.press('Control+a');
+  await p.getByText('Item "Patanjali Cow Ghee 1L" saved').first().waitFor();
+  await p.keyboard.press('Escape');
   await p.getByRole('menu', { name: 'Create' }).waitFor();
   await p.keyboard.press('Escape');
   // a sale

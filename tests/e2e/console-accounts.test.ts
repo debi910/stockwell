@@ -268,7 +268,7 @@ describe.runIf(onCloud)('Front page, registering, and support for logins', () =>
     await page.getByRole('button', { name: 'Forgot password?' }).click();
     await page.getByLabel('Name of user').fill('Mina');
     await page.getByRole('button', { name: 'Get a new password' }).click();
-    await page.getByText('Your request has gone to your Owner').waitFor();
+    await page.getByText('Your request is noted').waitFor();
     // Back on the front page, the firm is remembered.
     await page.goto(consoleBase + '/');
     await page.getByRole('link', { name: /Samal Distributors/ }).waitFor();

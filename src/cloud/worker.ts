@@ -30,6 +30,16 @@ const sameSecret = (a: string, b: string) => {
   return crypto.timingSafeEqual(x, y);
 };
 
+/** The firm's name given in Register on Stockwell's front page (the console), read with this copy's report key. */
+async function registeredName(env: CloudEnv): Promise<string> {
+  if (!env.CONSOLE_URL || !env.CONSOLE_KEY) return '';
+  try {
+    const r = await fetch(new URL('/api/registered', env.CONSOLE_URL), { headers: { authorization: `Bearer ${env.CONSOLE_KEY}`, 'user-agent': 'stockwell-copy' }, signal: AbortSignal.timeout(3000) });
+    const d = r.ok ? await r.json() as { name?: unknown } : null;
+    return typeof d?.name === 'string' ? d.name.slice(0, 100) : '';
+  } catch { return ''; }
+}
+
 /** The very first company and its Owner. Needs the setup key, and works only while no company exists. */
 async function setup(req: Request, env: CloudEnv): Promise<Response> {
   if (!env.SETUP_KEY || env.SETUP_KEY.length < 16) return json(403, { error: 'This Stockwell has no setup key yet, so it cannot be set up from here. Whoever put it on Cloudflare adds the setup key (SETUP_KEY, at least 16 letters) and then opens this page again.' });
@@ -174,13 +184,18 @@ async function pcCopy(req: Request, url: URL, env: CloudEnv): Promise<Response> 
   if (url.pathname === '/api/copy/numbers') {
     // Every minute or so: the next number of each bill series, so that bills made on the PC without internet
     // continue the same series (S/2026-27/106) right where the cloud is.
+    // With them, each login's locked offline key (made at a cloud login, or when a password is set here), so a key
+    // made since the PC's last copy is there before the internet goes. Same one call to each company.
     const out: Record<string, Record<string, number>> = {};
-    await Promise.all(companies.map(async (c) => { out[c.id] = await companyOf(env, c.id).seriesNext(c.id); }));
-    return json(200, { numbers: out });
+    const wraps: Record<string, unknown[]> = {};
+    await Promise.all(companies.map(async (c) => { const r = await companyOf(env, c.id).pcPoll(c.id); out[c.id] = r.numbers; wraps[c.id] = r.wraps; }));
+    return json(200, { numbers: out, wraps });
   }
   const m = /^\/api\/copy\/companies\/(\d{6})$/.exec(url.pathname);
   if (!m || !companies.some((c) => c.id === m[1])) return json(404, { error: 'That company was not found.' });
-  const bytes = await companyOf(env, m[1]).packed(m[1]);
+  // An office PC on a Windows app older than the offline keys does not say so: its copy leaves them out (it would
+  // refuse the whole copy for a table it does not know, and stop keeping the firm's second backup).
+  const bytes = await companyOf(env, m[1]).packed(m[1], undefined, !(Number(req.headers.get('x-stockwell-pc')) >= 2));
   const h = new Headers({ 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${m[1]}.swbk"` });
   securityHeaders(h);
   return new Response(bytes as BodyInit, { status: 200, headers: h });
@@ -371,7 +386,9 @@ export default {
       if (url.pathname === '/api/cloud/hello' && request.method === 'GET') {
         const dir = directoryOf(env);
         const [list, moved] = await Promise.all([dir.list(MAIN_CUSTOMER), dir.movedTo()]);
-        return json(200, { cloud: true, ready: list.length > 0, ...(moved ? { moved_to: moved } : {}) });
+        // Before the first company: the firm's name as typed in Register, so its first page need not ask it again.
+        const firm = list.length || moved ? '' : await registeredName(env);
+        return json(200, { cloud: true, ready: list.length > 0, ...(moved ? { moved_to: moved } : {}), ...(firm ? { firm } : {}) });
       }
       // For the console's check every few minutes: up or not, and which version. Nothing else.
       if (url.pathname === '/api/health' && request.method === 'GET') return json(200, { ok: true, version: CLOUD_VERSION, deploy: env.CF_VERSION?.id ?? '' });

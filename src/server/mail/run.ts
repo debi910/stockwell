@@ -70,10 +70,27 @@ export interface RunResult {
 }
 
 /**
+ * One sending run at a time for a set of books. A run waits on Gmail between emails, and the timer firing twice or
+ * "Send now" pressed during the morning run would otherwise pick the same parties before either had written them down.
+ * The next run starts when the one before it has finished, so it sees who was already emailed today.
+ */
+const running = new WeakMap<object, Promise<unknown>>();
+function oneAtATime<T>(books: Books, fn: () => Promise<T>): Promise<T> {
+  const before = running.get(books.db) ?? Promise.resolve();
+  const next = before.catch(() => {}).then(fn);
+  running.set(books.db, next);
+  return next;
+}
+
+/**
  * The morning run. Sends up to one batch of reminders; says `more` when others are waiting for the next batch.
  * When none are left (or the day's limit is reached) the summary goes, once a day.
  */
-export async function runDailyEmails(books: Books, deps: MailDeps, o: { force?: boolean } = {}): Promise<RunResult> {
+export function runDailyEmails(books: Books, deps: MailDeps, o: { force?: boolean } = {}): Promise<RunResult> {
+  return oneAtATime(books, () => dailyRun(books, deps, o));
+}
+
+async function dailyRun(books: Books, deps: MailDeps, o: { force?: boolean }): Promise<RunResult> {
   const day = todayISO();
   if (!deps.account) return { sent: 0, failed: 0, more: false, summary: 'off', skipped: 'No Gmail account is connected.' };
   const s = emailSettings(books.company());
@@ -156,7 +173,11 @@ function summaryFor(books: Books, remindersOn: boolean, accountError: string, ca
 }
 
 /** One party's reminder, now (the "Email reminder" button). */
-export async function sendPartyReminder(books: Books, deps: MailDeps, ledgerId: number): Promise<{ to: string[]; total: number }> {
+export function sendPartyReminder(books: Books, deps: MailDeps, ledgerId: number): Promise<{ to: string[]; total: number }> {
+  return oneAtATime(books, () => partyReminder(books, deps, ledgerId));
+}
+
+async function partyReminder(books: Books, deps: MailDeps, ledgerId: number): Promise<{ to: string[]; total: number }> {
   if (!deps.account) throw new MailSetupError('Connect the firm\'s Gmail first (Alerts & Reminders → Email settings).');
   const st = partyStatement(books, ledgerId);
   if (!st.to.length) throw new MailSetupError(`${st.party} has no email address. Add it in the ledger (Alter → Ledger → Email).`);

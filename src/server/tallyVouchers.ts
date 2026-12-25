@@ -228,7 +228,7 @@ const stateCode = (name: string) => Object.entries(STATES).find(([, n]) => n.toL
 export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts: { voucherTypes?: { name: string; parent: string }[]; gstHeads?: Map<string, string> } = {}): VoucherImportResult {
   const db = books.db;
   const parents = new Map((opts.voucherTypes ?? []).map((t) => [t.name.toLowerCase(), t.parent]));
-  const result: VoucherImportResult = { vouchers: 0, already: 0, skipped: [], byType: {}, from: null, to: null, updated: 0 };
+  const result: VoucherImportResult = { vouchers: 0, already: 0, skipped: [], byType: {}, from: null, to: null, updated: 0, removed: 0 };
   const leftOut = new Map<string, number>();
   const skip = (v: TallyVoucher, why: string) => { if (result.skipped.length < 500) result.skipped.push(`${v.typeName || 'Voucher'} ${v.number || '(no number)'} of ${v.date ?? '?'}: ${why}`); };
 
@@ -312,8 +312,20 @@ export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts
   // In date order, so a stock count is compared with the stock of its own day.
   const ordered = vouchers.map((v, i) => ({ v, i })).sort((a, b) => (a.v.date ?? '').localeCompare(b.v.date ?? '') || a.i - b.i).map((x) => x.v);
   db.transaction(() => {
+    const removed: string[] = [];
     for (const v of ordered) {
-      if (v.deleted) continue;
+      if (v.deleted) {
+        // Marked deleted in Tally (ACTION="Delete" or ISDELETED, as a sync export sends it): taken out here too, unless
+        // it is in the locked period. One never brought in is nothing to do.
+        const k = v.guid ? known.get(v.guid) as { id: number } | undefined : undefined;
+        const was = k ? db.prepare(`SELECT number, date FROM vouchers WHERE id=?`).get(k.id) as { number: string; date: string } | undefined : undefined;
+        if (!k || !was) continue;
+        if (lockUpto && was.date <= lockUpto) { skip(v, `it was deleted in Tally, but it is in the locked period here (up to ${lockUpto}), so it stays.`); continue; }
+        dropVoucher(books, k.id);
+        removed.push(was.number);
+        result.removed!++;
+        continue;
+      }
       if (!v.date) { skip(v, 'it has no date.'); continue; }
       if (v.date < booksFrom) { skip(v, `it is dated before the books start (${booksFrom}).`); continue; }
       // A month whose GST returns are filed (Company settings: lock date) is not changed by an import either.
@@ -326,7 +338,8 @@ export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts
       if (v.guid) {
         const k = known.get(v.guid) as { id: number; tally_alter: number | null } | undefined;
         // Altered in Tally since it came in (Tally raises the voucher's ALTERID on every change): bring the new version in.
-        if (k && !(v.alterId && k.tally_alter && v.alterId > k.tally_alter)) { result.already++; continue; }
+        // One brought in without an ALTERID counts as 0, so any later version replaces it.
+        if (k && !(v.alterId && v.alterId > (k.tally_alter ?? 0))) { result.already++; continue; }
         if (k && lockUpto && (db.prepare(`SELECT date FROM vouchers WHERE id=?`).get(k.id) as { date: string } | undefined)?.date! <= lockUpto) {
           skip(v, `it was changed in Tally, but its earlier version here is in the locked period (up to ${lockUpto}).`); continue;
         }
@@ -402,11 +415,18 @@ export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts
 
       if (vt.books || memo) for (const x of lines) if (x.amount) insE.run(id, x.id, x.amount);
 
-      // GST of the bill spread over its item lines by value, so tax reports by item and HSN still add up.
-      const totalTaxable = stockLines.reduce((a, x) => a + x.s.amount, 0);
+      // GST of the bill spread over its item lines by each line's tax (value × the item's GST rate), so GSTR-1's
+      // rate-wise tax and the HSN summary are right on a bill of mixed rates. Lines whose rates are not known (all 0)
+      // share it by value. Any paisa left over by rounding goes to the line with the most tax.
+      const byRate = stockLines.map((x) => x.s.amount * (Number(x.gst) || 0));
+      const weights = byRate.some((w) => w > 0) ? byRate : stockLines.map((x) => x.s.amount);
+      const totalWeight = weights.reduce((a, w) => a + w, 0);
       const spread = (head: 'cgst' | 'sgst' | 'igst') => {
-        const parts = stockLines.map((x) => (totalTaxable ? Math.floor((tax[head] * x.s.amount) / totalTaxable) : 0));
-        if (parts.length) parts[parts.length - 1] += tax[head] - parts.reduce((a, p) => a + p, 0);
+        const parts = weights.map((w) => (totalWeight ? Math.round((tax[head] * w) / totalWeight) : 0));
+        if (parts.length) {
+          const big = weights.indexOf(Math.max(...weights));
+          parts[big] += tax[head] - parts.reduce((a, p) => a + p, 0);
+        }
         return parts;
       };
       const [c, s2, ig] = [spread('cgst'), spread('sgst'), spread('igst')];
@@ -448,6 +468,7 @@ export function importTallyVouchers(books: Books, vouchers: TallyVoucher[], opts
     }
     for (const [t, n] of leftOut) result.skipped.push(`${n} ${t} voucher${n > 1 ? 's were' : ' was'} left out: Stockwell does not keep ${t.toLowerCase()} records.`);
     if (result.vouchers || result.updated) books.audit('import', null, 'tally-vouchers', { vouchers: result.vouchers, from: result.from, to: result.to, skipped: result.skipped.length });
+    if (removed.length) books.audit('import', null, 'tally-removed', { numbers: removed.slice(0, 200) });
   })();
   return result;
 }

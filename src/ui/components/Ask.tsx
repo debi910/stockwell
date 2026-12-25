@@ -94,7 +94,7 @@ export function AskPanel({ nav, onClose }: { nav: Nav; onClose: () => void }) {
               )}
             </div>
           ))}
-          {busy && <div className="ask-bot ask-typing" aria-label="Thinking"><span /><span /><span /></div>}
+          {busy && <div className="ask-bot ask-typing" role="status" aria-label="Thinking"><span /><span /><span /></div>}
           <div ref={end} />
         </div>
 
@@ -102,7 +102,7 @@ export function AskPanel({ nav, onClose }: { nav: Nav; onClose: () => void }) {
           <textarea ref={input} rows={1} value={text} maxLength={500} placeholder="Ask a question…" aria-label="Your question"
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(text); } }} />
-          <button className="btn primary" type="submit" disabled={busy || !text.trim()} aria-label="Send">Ask</button>
+          <button className="btn primary" type="submit" disabled={busy || !text.trim()}>Ask</button>
         </form>
         <div className="ask-foot">{last?.reply.left !== undefined && last.reply.left <= 20 ? `${last.reply.left} questions left today · ` : ''}Uses Cloudflare's free AI · Esc closes</div>
       </aside>

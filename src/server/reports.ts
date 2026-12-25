@@ -216,7 +216,19 @@ export function dayBook(books: Books, from: string, to: string, salesman?: strin
 export function alerts(books: Books, asOf = todayISO(), host: 'pc' | 'cloud' = 'pc') {
   const company = books.company();
   const pending = books.pendingBills({ asOf });
-  const overdue = pending.filter((b) => b.pending > 0 && b.overdue_days > 0)
+  // What each party owes in all, after money received on account and returns not set against a bill.
+  const owes = new Map<number, number>();
+  for (const b of pending) owes.set(b.ledger_id, (owes.get(b.ledger_id) ?? 0) + b.pending);
+  // A party's late amount is never more than what it owes: an on-account receipt pays the late bills first.
+  const late = new Map<number, { ledger_id: number; name: string; phone: string; amount: number; days: number; bills: number }>();
+  for (const b of pending) {
+    if (!(b.pending > 0 && b.overdue_days > 0)) continue;
+    const x = late.get(b.ledger_id) ?? late.set(b.ledger_id, { ledger_id: b.ledger_id, name: b.ledger_name, phone: b.phone, amount: 0, days: 0, bills: 0 }).get(b.ledger_id)!;
+    x.amount += b.pending; x.days = Math.max(x.days, b.overdue_days); x.bills++;
+  }
+  for (const [id, x] of late) { x.amount = Math.min(x.amount, Math.max(0, owes.get(id) ?? 0)); if (x.amount <= 0) late.delete(id); }
+  const overdueParties = [...late.values()].sort((x, y) => y.amount - x.amount);
+  const overdue = pending.filter((b) => b.pending > 0 && b.overdue_days > 0 && late.has(b.ledger_id))
     .sort((a, b) => b.overdue_days - a.overdue_days);
 
   // MSMED Act: payment is due within the agreed period, at most 45 days, or 15 days if nothing was agreed.
@@ -288,7 +300,8 @@ export function alerts(books: Books, asOf = todayISO(), host: 'pc' | 'cloud' = '
     asOf,
     backup,
     overdue,
-    overdueTotal: overdue.reduce((a, b) => a + b.pending, 0),
+    overdueParties,
+    overdueTotal: overdueParties.reduce((a, p) => a + p.amount, 0),
     msmeReceivables,
     msmeNote: 'Interest under the MSMED Act can be claimed only if your Udyam registration is as a manufacturer or service provider. Traders are generally not covered, so treat these figures as a guide.',
     msmePayables,
@@ -551,19 +564,13 @@ export function dashboard(books: Books, asOf = todayISO(), host: 'pc' | 'cloud' 
   // What customers owe: the debtors' balances (a payment not yet set against a bill still lowers it).
   const owed = all.filter((b) => debtors.has(b.group_id)).reduce((t, b) => t + b.balance, 0);
   const a = alerts(books, asOf, host);
-  const byParty = new Map<string, { name: string; phone: string; overdue: number; days: number }>();
-  for (const b of a.overdue) {
-    const x = byParty.get(b.ledger_name) ?? { name: b.ledger_name, phone: (b as { phone?: string }).phone ?? '', overdue: 0, days: 0 };
-    x.overdue += b.pending; x.days = Math.max(x.days, b.overdue_days);
-    byParty.set(b.ledger_name, x);
-  }
   return {
     asOf,
     company: books.company().name,
     today: { sales: sum(['sales'], asOf), receipts: sum(['receipt'], asOf), payments: sum(['payment'], asOf), purchases: sum(['purchase'], asOf) },
     month: { sales: sum(['sales'], month), receipts: sum(['receipt'], month), purchases: sum(['purchase'], month) },
     money: { total: balances.reduce((t, b) => t + b.balance, 0), accounts: balances.filter((b) => b.balance !== 0).map((b) => ({ name: b.name, balance: b.balance })) },
-    receivable: { total: owed, overdue: a.overdueTotal, parties: [...byParty.values()].sort((x, y) => y.overdue - x.overdue).slice(0, 8) },
+    receivable: { total: owed, overdue: a.overdueTotal, parties: a.overdueParties.slice(0, 8).map((p) => ({ name: p.name, phone: p.phone, overdue: p.amount, days: p.days })) },
     stock: { low: a.lowStock.length, lowItems: a.lowStock.slice(0, 8).map((x) => ({ name: x.name, qty: x.closing_qty, reorder: x.reorder_level })), expiring: a.expiringBatches.length },
     backup: a.backup,
   };

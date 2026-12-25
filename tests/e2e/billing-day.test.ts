@@ -60,6 +60,10 @@ describe('a billing day', () => {
     await pick('Under', 'Sundry Debtors');
     await snap('02-ledger');
     await page.keyboard.press('Control+a');
+    await page.getByText('Ledger "Ramesh General Store" saved').first().waitFor();
+    // As in TallyPrime, a blank Ledger Creation opens for the next one; Esc goes back to Create, then the Gateway.
+    await expect.poll(() => field('Name').inputValue()).toBe('');
+    await page.keyboard.press('Escape');
     await page.getByRole('menu', { name: 'Create' }).waitFor();
     await page.keyboard.press('Escape');
   });
@@ -76,6 +80,8 @@ describe('a billing day', () => {
     await snap('03-item');
     await page.keyboard.press('Control+a');
     await page.getByText('Item "Patanjali Cow Ghee 1L" saved').first().waitFor();
+    await expect.poll(() => field('Name').inputValue()).toBe('');
+    await page.keyboard.press('Escape');
     await page.getByRole('menu', { name: 'Create' }).waitFor();
     await page.keyboard.press('Escape');
     await page.getByRole('menu', { name: 'Gateway of Stockwell' }).waitFor();

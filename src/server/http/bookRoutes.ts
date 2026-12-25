@@ -113,7 +113,7 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
     const co = books.company();
     const name = co.name.replace(/[^A-Za-z0-9 &().-]+/g, '').trim().slice(0, 60) || req.site.id;
     reply.header('content-disposition', `attachment; filename="${name} ${todayISO()}.swbk"`).header('cache-control', 'no-store');
-    return packSnapshot(takeSnapshot(books.db, { app: opts.version, company: { id: req.site.id, name: co.name } }));
+    return packSnapshot(takeSnapshot(books.db, { app: opts.version, company: { id: req.site.id, name: co.name } }), undefined, { check: true });
   });
 
   // Two-step login: each user turns it on for their own login, with a phone app (Google or Microsoft Authenticator).
@@ -291,7 +291,7 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
   });
   r.get('/api/vouchers/:id/print', async (req, reply) => {
     const paper = (req.query as Q).paper;
-    if (paper !== undefined && !BILL_PAPERS.includes(paper as BillPaper)) throw new BooksError('Bill paper must be a4, 80mm or 58mm.');
+    if (paper !== undefined && !BILL_PAPERS.includes(paper as BillPaper)) throw new BooksError('Bill paper must be a4, a5, 80mm or 58mm.');
     reply.type('text/html; charset=utf-8');
     // The bill page runs no scripts at all, whatever a name or address in it says.
     reply.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");

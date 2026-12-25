@@ -29,12 +29,13 @@ export function CompanyList({ companies, current, onOpen, onCreated, canCreate }
   };
   return (
     <div>
-      <div className="report" ref={listRef} tabIndex={0} role="listbox" aria-label="Companies" onKeyDown={onKey} style={{ outline: 'none' }}>
-        <table className="r">
-          <thead><tr><th>Company</th><th>{isCloud() ? 'Number' : 'Folder'}</th><th>Books from</th><th className="num">Vouchers</th><th>Last entry</th></tr></thead>
-          <tbody>
+      {/* A list box of companies drawn as a table: the table is only layout, each row is one choice. */}
+      <div className="report" ref={listRef} tabIndex={0} role="listbox" aria-label="Companies" aria-activedescendant={companies.length ? `company-${sel}` : undefined} onKeyDown={onKey} style={{ outline: 'none' }}>
+        <table className="r" role="presentation">
+          <thead aria-hidden="true"><tr><th>Company</th><th>{isCloud() ? 'Number' : 'Folder'}</th><th>Books from</th><th className="num">Vouchers</th><th>Last entry</th></tr></thead>
+          <tbody role="presentation">
             {companies.map((c, i) => (
-              <tr key={c.id} role="option" aria-selected={i === sel} className={`click ${i === sel ? 'sel' : ''}`}
+              <tr key={c.id} id={`company-${i}`} role="option" aria-selected={i === sel} className={`click ${i === sel ? 'sel' : ''}`}
                 onMouseDown={() => setSel(i)} onDoubleClick={() => !c.error && onOpen(c.id)} onClick={() => setSel(i)}>
                 <td><b>{c.name || `Company ${c.id}`}</b>{c.id === current && <span className="tag" style={{ marginLeft: 8 }}>open</span>}
                   {c.error && <div className="subtle" style={{ color: 'var(--bad)' }}>{c.error}</div>}</td>

@@ -7,7 +7,7 @@
 // bound in as additional data, so changing any byte is caught).
 import { pauseTotals, TOTALS_TABLES } from './totals';
 import type { SqlDb } from './sql/types';
-import { BooksError } from './books';
+import { BooksError, VOUCHER_TYPES, type VoucherType } from './books';
 
 export const SNAPSHOT_FORMAT = 'stockwell-books';
 export const SNAPSHOT_VERSION = 1;
@@ -20,6 +20,9 @@ export interface Snapshot {
   made_at: string;
   company: { id: string; name: string };
   tables: Record<string, { columns: string[]; rows: unknown[][] }>;
+  /** SHA-256 (hex) of the tables as written, in a file that is not locked ("Download the books"): a file changed by
+   *  hand afterwards is refused. Older Stockwells ignore it; a file without it is still read. */
+  check?: string;
 }
 
 /** Kept out of a snapshot: logins in use and wrong-password counts belong to one running server. (Tables of
@@ -52,11 +55,13 @@ function parentFirst(db: SqlDb, tables: string[]): string[] {
   return done;
 }
 
-export function takeSnapshot(db: SqlDb, meta: { app: string; company: { id: string; name: string } }): Snapshot {
+/** leaveOut: tables a reader of this copy would not know (an office PC on an older Windows app). */
+export function takeSnapshot(db: SqlDb, meta: { app: string; company: { id: string; name: string } }, leaveOut: string[] = []): Snapshot {
   const tables: Snapshot['tables'] = {};
   // One transaction, so a save in the middle cannot give a half-old, half-new copy.
   db.transaction(() => {
     for (const t of bookTables(db)) {
+      if (leaveOut.includes(t)) continue;
       const columns = columnsOf(db, t);
       const rows = (db.prepare(`SELECT ${columns.map((c) => `"${c}"`).join(', ')} FROM "${t}" ORDER BY rowid`).all() as Record<string, unknown>[])
         .map((r) => columns.map((c) => {
@@ -107,6 +112,7 @@ export function restorePlan(db: SqlDb, input: unknown, size = Infinity): { piece
     for (const c of snap.tables[t].columns) if (!cols.has(c)) fail(`The backup has a column this Stockwell does not know (${t}.${c}). Update Stockwell first.`);
   }
   checkReferences(db, snap, here);
+  checkBalanced(snap);
   const pieces: RestorePiece[] = [];
   const counts: Record<string, number> = {};
   let rows = 0;
@@ -148,6 +154,26 @@ function checkReferences(db: SqlDb, snap: Snapshot, here: Set<string>) {
       }
     }
   }
+}
+
+/** Every voucher's entries add up to nothing (debits = credits), as the books insist on every save: a file whose
+ *  amounts were changed by hand is refused, not brought in as books that do not add up. Checked in memory. */
+function checkBalanced(snap: Snapshot) {
+  const v = snap.tables.vouchers, e = snap.tables.entries;
+  if (!v || !e) return;
+  const [vid, vtype, vcan, vnum] = ['id', 'type', 'cancelled', 'number'].map((c) => v.columns.indexOf(c));
+  const [evid, eamt] = ['voucher_id', 'amount'].map((c) => e.columns.indexOf(c));
+  if (vid < 0 || evid < 0 || eamt < 0) return;
+  const sum = new Map<unknown, number>();
+  for (const r of e.rows) sum.set(r[evid], (sum.get(r[evid]) ?? 0) + Number(r[eamt]));
+  const off: string[] = [];
+  for (const r of v.rows) {
+    const t = VOUCHER_TYPES[String(r[vtype]) as VoucherType];
+    // Cancelled vouchers and memorandum ones are outside the books (Tally's may not balance).
+    if ((vcan >= 0 && Number(r[vcan])) || t?.memo) continue;
+    if ((sum.get(r[vid]) ?? 0) !== 0) off.push(String(vnum >= 0 ? r[vnum] : r[vid]));
+  }
+  if (off.length) fail(`The backup is damaged or was changed by hand: the debits and credits of ${off.length > 1 ? `${off.length} vouchers` : 'voucher'} ${off.slice(0, 5).join(', ')}${off.length > 5 ? '…' : ''} do not match. Nothing was brought in.`);
 }
 
 /** Empties the books for a restore: running totals off, logins in use out, then every table, children first. */
@@ -252,8 +278,12 @@ export function newBackupKey(): string {
   return Array.from(b, (x) => A[x & 31]).join('').replace(/(.{4})(?=.)/g, '$1-');
 }
 
-export async function packSnapshot(snap: Snapshot, key?: string): Promise<Uint8Array> {
-  const body = await squeeze(enc.encode(JSON.stringify(snap)), 'compress');
+const sha256 = async (text: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(text))), (b) => b.toString(16).padStart(2, '0')).join('');
+
+/** check: put a checksum of the tables in (a file that is not locked, given to people: "Download the books"). */
+export async function packSnapshot(snap: Snapshot, key?: string, o: { check?: boolean } = {}): Promise<Uint8Array> {
+  const json = o.check && !key ? JSON.stringify({ ...snap, check: await sha256(JSON.stringify(snap.tables)) }) : JSON.stringify(snap);
+  const body = await squeeze(enc.encode(json), 'compress');
   if (!key) return concat(new Uint8Array([...MAGIC, 0]), body);
   checkBackupKey(key);
   const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -288,6 +318,8 @@ export async function unpackSnapshot(bytes: Uint8Array, key?: string): Promise<S
   try { text = new TextDecoder().decode(await squeeze(body, 'decompress')); } catch { return fail('The backup file is damaged (cannot unpack it).'); }
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return fail('The backup file is damaged (not readable).'); }
+  const check = (parsed as Snapshot | null)?.check;
+  if (typeof check === 'string' && check !== await sha256(JSON.stringify((parsed as Snapshot).tables))) fail('The backup file was changed after Stockwell made it, so it is not brought in. Use the file as it was downloaded.');
   return checkSnapshot(parsed);
 }
 

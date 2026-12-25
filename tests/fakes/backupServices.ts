@@ -10,7 +10,7 @@ export interface FakeServices {
   /** The --var settings that point Stockwell Cloud here. */
   vars: Record<string, string>;
   github: { releases: { id: number; name: string; draft: boolean }[]; assets: Map<string, FakeFile & { release: number }> };
-  drive: { files: Map<string, FakeFile>; tokensIssued: number; revoked: number; lastAuth?: Record<string, string> };
+  drive: { files: Map<string, FakeFile>; sessions: Map<string, { name: string; parent?: string; length: number }>; tokensIssued: number; revoked: number; lastAuth?: Record<string, string> };
   /** Every request seen, as "METHOD path". */
   log: string[];
   /** A stand-in for Cloudflare's AI (AI_TEST_URL = `${base}/ai`): answers with the first matching reply. */
@@ -31,7 +31,7 @@ const readBody = (req: http.IncomingMessage) => new Promise<Buffer>((resolve) =>
 export async function startFakeServices(): Promise<FakeServices> {
   let nextId = 1000;
   const github: FakeServices['github'] = { releases: [], assets: new Map() };
-  const drive: FakeServices['drive'] = { files: new Map(), tokensIssued: 0, revoked: 0 };
+  const drive: FakeServices['drive'] = { files: new Map(), sessions: new Map(), tokensIssued: 0, revoked: 0 };
   const log: string[] = [];
   const ai: FakeServices['ai'] = { calls: [], replies: [], paidOnly: new Set(), usedUp: false };
   const faults = new Map<string, { status: number; times: number }>();
@@ -164,6 +164,26 @@ export async function startFakeServices(): Promise<FakeServices> {
           const id = `file${nextId++}`;
           drive.files.set(id, { id, name: meta.name, parent: meta.parents?.[0], bytes: Buffer.from(raw, 'latin1') });
           return send(res, 200, { id, name: meta.name, size: String(raw.length) });
+        }
+        // A resumable upload, as Drive does it: a session first (metadata), then the bytes in one PUT to its address.
+        if (p === '/google/upload/drive/v3/files' && req.method === 'POST' && url.searchParams.get('uploadType') === 'resumable') {
+          const st = fault('drive-upload');
+          if (st) return send(res, st, { error: { code: st, message: 'Backend Error' } });
+          const meta = JSON.parse(body.toString());
+          const length = Number(req.headers['x-upload-content-length']);
+          if (!meta?.name || !Number.isFinite(length)) return send(res, 400, { error: { code: 400, message: 'Bad session' } });
+          const sid = `up${nextId++}`;
+          drive.sessions.set(sid, { name: meta.name, parent: meta.parents?.[0], length });
+          res.writeHead(200, { location: `${base}/google/upload/drive/v3/files?uploadType=resumable&upload_id=${sid}`, 'content-length': '0' }); return res.end();
+        }
+        if (p === '/google/upload/drive/v3/files' && req.method === 'PUT' && url.searchParams.get('upload_id')) {
+          const up = drive.sessions.get(url.searchParams.get('upload_id')!);
+          if (!up) return send(res, 404, { error: { code: 404, message: 'Upload session not found' } });
+          if (body.length !== up.length) return send(res, 400, { error: { code: 400, message: 'Wrong length' } });
+          drive.sessions.delete(url.searchParams.get('upload_id')!);
+          const id = `file${nextId++}`;
+          drive.files.set(id, { id, name: up.name, parent: up.parent, bytes: Buffer.from(body) });
+          return send(res, 200, { id, name: up.name, size: String(body.length) });
         }
         if ((m = /^\/google\/drive\/v3\/files\/([\w-]+)$/.exec(p))) {
           const f = drive.files.get(m[1]);
