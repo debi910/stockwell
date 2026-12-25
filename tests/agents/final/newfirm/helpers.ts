@@ -1,9 +1,12 @@
 // Small helpers shared by the "new firm, first month" tests (tests/agents/final/newfirm).
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import type { Page } from 'playwright';
 
-export const SHOTS = '/mnt/project-files/reviews/final-dec25/screens';
+// Screenshots: CI's SHOTS_DIR (uploaded as an artifact), else a temporary folder.
+export const SHOTS = process.env.SHOTS_DIR ? path.resolve(process.env.SHOTS_DIR, 'final') : path.join(os.tmpdir(), 'final-screens', 'shots');
 export const C = '100000';
 
 /** A firm's API, called with a cookie (or none), as a browser on the firm's own page would. */

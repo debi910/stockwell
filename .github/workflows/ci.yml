@@ -26,6 +26,8 @@ jobs:
       - run: npm test
       - run: npm run test:durable
       - run: npx playwright install --with-deps chromium
+      # pdftotext reads the printed bills in the screen tests.
+      - run: sudo apt-get install -y poppler-utils
       - run: npm run test:e2e
         env:
           SHOTS_DIR: screenshots

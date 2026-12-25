@@ -1,13 +1,16 @@
 // Shared helpers for the final screen round (25 Dec 2026): seeding a firm, logging in, keyboard moves,
-// screenshots, axe-core and focus checks. Tools come from /tmp/tools/screens (not package.json).
+// screenshots, axe-core and focus checks. axe-core is a dev dependency.
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { CLOUD_OWNER, onCloud, type TestServer } from '../../../e2e/server';
 import { todayISO, addDays } from '../../../../src/core/dates';
 
-export const SHOTS = '/mnt/project-files/reviews/final-dec25/screens';
-export const AXE = '/tmp/tools/screens/node_modules/axe-core/axe.min.js';
+// Screenshots: CI's SHOTS_DIR (uploaded as an artifact), else a temporary folder.
+export const SHOTS = process.env.SHOTS_DIR ? path.resolve(process.env.SHOTS_DIR, 'final') : path.join(os.tmpdir(), 'final-screens', 'shots');
+export const AXE = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
 export const C = '100000';
 export const today = todayISO();
 export { addDays };
@@ -87,6 +90,10 @@ export const field = (page: Page, name: string) => page.locator(`[aria-label="${
 export const title = (page: Page) => page.locator('.titlebar > span').first();
 
 export async function pick(page: Page, name: string, text: string) {
+  // A box with a default (Cash in Account) is typed into once the default has appeared, as a person who sees
+  // the screen does. Playwright's fill can otherwise land between its select-all and the default arriving, and
+  // give "CashSBI" (seen 2 in 40 on an idle machine). Typing key by key is covered by Combo's same-paint highlight.
+  if (name === 'Account') await page.waitForFunction((n) => !!(document.querySelector(`input[name="${n}"]`) as HTMLInputElement | null)?.value, name, { timeout: 1_500 }).catch(() => {});
   await field(page, name).fill(text);
   await page.locator('.picker .opt.sel').filter({ hasText: new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }).first().waitFor();
   await page.keyboard.press('Enter');

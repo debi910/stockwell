@@ -1,10 +1,11 @@
 // Final round: real-life mishaps at the counter — slow 3G, the internet dropping mid-save, a reply lost on the
 // way back, the login running out mid-bill, two tabs on one bill, refresh / Back / close with a bill half typed.
 // Run: npx vitest run --mode cloud tests/agents/final/screens/mishaps.test.ts
+import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type Page, type CDPSession } from 'playwright';
 import { startServer, onCloud, CLOUD_OWNER, type TestServer } from '../../../e2e/server';
-import { api, collectErrors, field, focusState, gateway, home, newPage, openApp, pick, seed, shot, today, writeJson } from './helpers';
+import { SHOTS, api, collectErrors, field, focusState, gateway, home, newPage, openApp, pick, seed, shot, today, writeJson } from './helpers';
 
 let srv: TestServer;
 let browser: Browser;
@@ -188,7 +189,7 @@ describe.runIf(onCloud)('Mishaps at the counter (Stockwell Cloud)', () => {
     await field(tabB, 'Quantity 1').fill('9'); await tabB.keyboard.press('Control+a');
     await tabB.waitForTimeout(800);
     const msg = (await tabB.locator('[data-sonner-toast]').last().innerText().catch(() => '')).trim();
-    await tabB.screenshot({ path: '/mnt/project-files/reviews/final-dec25/screens/screens-m-two-tabs.png' });
+    await tabB.screenshot({ path: path.join(SHOTS, 'screens-m-two-tabs.png') });
     await tabB.context().close();
     const v = (await api(srv, s.owner, 'GET', `/api/vouchers/${bill.id}`)).body;
     expect((v.inventory ?? v.lines)[0].qty).toBe(8);

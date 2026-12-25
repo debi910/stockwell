@@ -1,17 +1,34 @@
 // Final round: every voucher type entered by keyboard only, then altered, cancelled and deleted from the
 // Day Book, with the cursor checked after every save, refusal and toast; printing and the WhatsApp text.
 // Run: npx vitest run --mode cloud tests/agents/final/screens/vouchers.test.ts
+import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright';
 import { startServer, type TestServer } from '../../../e2e/server';
-import { api, collectErrors, field, focusState, home, newPage, openApp, pick, seed, shot, title, today, sleep, writeJson } from './helpers';
+import { SHOTS, api, collectErrors, field, focusState, home, newPage, openApp, pick, seed, shot, title, today, sleep, writeJson } from './helpers';
 
 let srv: TestServer;
 let browser: Browser;
 let page: Page;
 let s: Awaited<ReturnType<typeof seed>>;
 const errors: string[] = [];
-const saved = (label: string) => page.getByText(new RegExp(`${label} \\S+ saved`)).last();
+// "<Type> <No.> saved" messages, recorded as they appear (window.__toasts, below): a toast can be gone again by the
+// time a slow machine looks, so each call waits for a message newer than the ones it has already seen.
+const seenToasts: Record<string, number> = {};
+const saved = (label: string) => ({
+  waitFor: async (o: { timeout?: number } = {}) => {
+    const re = new RegExp(`${label} \\S+ saved`);
+    const from = seenToasts[label] ?? 0;
+    const deadline = Date.now() + (o.timeout ?? 8_000);
+    for (;;) {
+      const all: string[] = await page.evaluate(() => ((window as any).__toasts ?? []).map((el: Element) => el.textContent ?? ''));
+      const hits = all.filter((t) => re.test(t)).length;
+      if (hits > from) { seenToasts[label] = hits; return; }
+      if (Date.now() > deadline) throw new Error(`no "${label} … saved" message within ${o.timeout ?? 8_000} ms`);
+      await page.waitForTimeout(100);
+    }
+  },
+});
 const dayBook = async () => (await api(srv, s.owner, 'GET', `/api/reports/day-book?from=${today}&to=${today}`)).body as any[];
 const lastToast = async () => (await page.locator('[data-sonner-toast]').last().innerText().catch(() => '')).trim();
 
@@ -37,6 +54,17 @@ describe('Every voucher type by keyboard, and what happens after', () => {
     browser = await chromium.launch();
     ({ page } = await newPage(browser, srv));
     collectErrors(page, errors);
+    await page.addInitScript(() => {
+      const w = window as any;
+      w.__toasts = [];
+      new MutationObserver(() => {
+        for (const el of document.querySelectorAll('[data-sonner-toast]')) {
+          if ((el as any).__seen) continue;
+          (el as any).__seen = true;
+          w.__toasts.push(el); // the element: its words are read when asked (they can fill in a moment later)
+        }
+      }).observe(document, { childList: true, subtree: true });
+    });
     // WhatsApp's own site is never reached: the window's address is all the test needs.
     await page.context().route(/wa\.me|whatsapp\.com/, (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<p>WhatsApp stand-in</p>' }));
     await openApp(page, srv);
@@ -75,14 +103,15 @@ describe('Every voucher type by keyboard, and what happens after', () => {
     await pick(page, 'Particulars 1', 'Ramesh');
     await field(page, 'Amount 1').fill('500');
     await field(page, 'Amount 1').press('Enter');
-    await page.waitForTimeout(400);
+    // Wait for the Bill-wise pop-up itself, not a fixed time (a slow machine takes longer).
+    await page.locator('.modal').first().waitFor({ timeout: 10_000 }).catch(() => {});
     const inPopup = await focusState(page);
     await shot(page, 'v-receipt-billwise');
     // Accept the pop-up as it stands (Tally: Enter through the allocations).
     await page.keyboard.press('Control+a');
     await page.waitForTimeout(300);
     if (await page.locator('.modal').count()) await page.keyboard.press('Enter');
-    await page.waitForTimeout(300);
+    await page.locator('.modal').first().waitFor({ state: 'detached', timeout: 10_000 }).catch(() => {});
     const after = await focusState(page);
     await page.keyboard.press('Control+a');
     await saved('Receipt').waitFor();
@@ -97,8 +126,9 @@ describe('Every voucher type by keyboard, and what happens after', () => {
     await pick(page, 'Particulars 1', 'Staff Welfare');
     await field(page, 'Amount 1').fill('250');
     await page.keyboard.press('Control+a');
-    await page.waitForTimeout(400);
+    // The "Save anyway?" warning, or the saved message: whichever comes (a slow machine can take over 400 ms).
     const dlg = page.getByRole('button', { name: /Save anyway/ });
+    await dlg.waitFor({ timeout: 1_500 }).catch(() => {});
     await shot(page, 'v-payment-cash-negative');
     if (await dlg.count()) await dlg.click();
     await saved('Payment').waitFor().catch(async (e) => { await shot(page, 'v-payment-debug'); throw new Error(`Payment not saved: "${await lastToast()}"`); });
@@ -111,8 +141,9 @@ describe('Every voucher type by keyboard, and what happens after', () => {
     await pick(page, 'Particulars 1', 'Cash');
     await field(page, 'Amount 1').fill('100');
     await page.keyboard.press('Control+a');
-    await page.waitForTimeout(400);
+    // The "Save anyway?" warning, or the saved message: whichever comes (a slow machine can take over 400 ms).
     const dlg = page.getByRole('button', { name: /Save anyway/ });
+    await dlg.waitFor({ timeout: 1_500 }).catch(() => {});
     if (await dlg.count()) await dlg.click();
     await saved('Contra').waitFor();
   }, 60_000);
@@ -186,14 +217,22 @@ describe('Every voucher type by keyboard, and what happens after', () => {
     await home(page);
     await enterSale('Ramesh', 'Ghee', '1', { save: false });
     // Empty item line → Enter finishes items; then Enter through narration → Accept?
-    for (let i = 0; i < 6 && !(await page.getByText('Accept?').count()); i++) { await page.keyboard.press('Enter'); await page.waitForTimeout(150); }
+    // Each Enter waits for the screen to answer (Accept? or the next box), not a fixed 150 ms.
+    const path: string[] = [];
+    // Up to 10: with the Free and Disc % columns shown (F12, left on by another test) the way is longer.
+    for (let i = 0; i < 10 && !(await page.getByText('Accept?').count()); i++) {
+      path.push((await focusState(page)).where);
+      await page.keyboard.press('Enter');
+      await page.getByText('Accept?').waitFor({ timeout: 800 }).catch(() => {});
+    }
     const asked = await page.getByText('Accept?').count();
+    if (!asked) console.log('[accept] cursor went', path.join(' → '), '| toast', await lastToast());
     await shot(page, 'v-accept-question');
     if (asked) await page.getByRole('button', { name: 'No' }).click();
-    await page.waitForTimeout(300);
-    const f = await focusState(page);
+    await page.getByText('Accept?').waitFor({ state: 'detached', timeout: 5_000 }).catch(() => {});
     expect(asked).toBeGreaterThan(0);
-    expect(f.where).not.toBe('body');
+    // The cursor comes back into the bill once the question closes (polled: it moves a frame later).
+    await expect.poll(async () => (await focusState(page)).where, { timeout: 3_000 }).not.toBe('body');
     await home(page);
   }, 60_000);
 
@@ -300,7 +339,7 @@ describe('Every voucher type by keyboard, and what happens after', () => {
     await w.waitForLoadState('domcontentloaded');
     await w.waitForTimeout(800);
     const body = await w.locator('body').innerText();
-    await w.screenshot({ path: '/mnt/project-files/reviews/final-dec25/screens/screens-v-print-a4.png', fullPage: true });
+    await w.screenshot({ path: path.join(SHOTS, 'screens-v-print-a4.png'), fullPage: true });
     expect(body).toMatch(/Shree Jagannath Mahaprabhu Wholesale and Retail Kirana Bhandar Private Limited Unit 2/);
     expect(body).toMatch(/1,29,622\.50|1,29,623\.00|1,29,622\.00/);
     expect(body).not.toMatch(/undefined|NaN|\[object/);
@@ -345,6 +384,7 @@ describe('Every voucher type by keyboard, and what happens after', () => {
     const pdf = await tab.pdf({ format: 'A4', preferCSSPageSize: true, printBackground: false });
     const fs = await import('node:fs');
     const { execFileSync } = await import('node:child_process');
+    fs.mkdirSync('/tmp/final-screens', { recursive: true });
     fs.writeFileSync('/tmp/final-screens/bill-60-lines.pdf', pdf);
     const pages = execFileSync('pdftotext', ['-layout', '/tmp/final-screens/bill-60-lines.pdf', '-'], { encoding: 'utf8' }).split('\f').filter((p) => p.trim());
     const th = await tab.evaluate(() => { const e = document.querySelector('th')!; const cs = getComputedStyle(e); return { color: cs.color, adjust: (cs as any).printColorAdjust ?? cs.getPropertyValue('-webkit-print-color-adjust') }; });

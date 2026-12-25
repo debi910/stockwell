@@ -82,6 +82,9 @@ describe('Masters and settings by keyboard', () => {
     await home(page);
     await page.keyboard.press('a'); await page.keyboard.press('l');
     await field(page, 'Search').fill('Ramesh');
+    // The list comes from the server; on the cloud it can still be loading when Search is filled. A person
+    // presses Enter on the highlighted row they can see.
+    await page.locator('tr.sel').filter({ hasText: /Ramesh/ }).first().waitFor({ timeout: 8_000 });
     await page.keyboard.press('Enter');
     await field(page, 'Mobile').waitFor().catch(async (e) => { await shot(page, 'ms-debug-alter'); throw new Error(`no Mobile box; title "${await title(page).innerText()}"`); });
     await field(page, 'Mobile').fill('9437999999');
