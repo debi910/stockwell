@@ -4,70 +4,144 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Stockwell: billing, GST and stock for distributors</title>
-<meta name="description" content="Tally-style billing, GST returns, stock and payment reminders for distributors and wholesalers. Runs in the browser, on your own free Cloudflare account." />
+<meta name="description" content="Tally-style billing, GST files, stock and payment reminders for distributors and wholesalers. Runs in the browser, on your own free Cloudflare account." />
 <link rel="icon" href="./logo.svg" />
 <link rel="stylesheet" href="./site.css" />
 <script src="./site.js" defer></script>
 </head>
-<body>
-<header class="top">
+<body class="front">
+<header class="top" id="top">
   <a class="brand" href="./"><img src="./logo.svg" alt="" width="30" height="30" />Stockwell</a>
   <nav>
-    <a href="#login">Log in</a>
+    <a href="#features">Features</a>
+    <a href="#how">How it works</a>
+    <a href="#login" class="btn ghost">Log in</a>
     <a class="btn primary" href="./register">Register your business</a>
   </nav>
 </header>
 
 <section class="hero">
+  <div class="glow g1" aria-hidden="true"></div>
+  <div class="glow g2" aria-hidden="true"></div>
   <div class="hero-text">
-    <h1>Billing, GST and stock for distributors.<br /><span>Works like Tally, opens in any browser.</span></h1>
-    <p>Bills with the keys your staff already know, GST files ready to upload, stock by batch and expiry, and payment reminders to retailers. Each business gets its own copy on its own free Cloudflare account, so the books stay yours.</p>
-    <div class="cta">
-      <a class="btn primary big" href="./register">Register your business</a>
-      <a class="btn big" href="#login">Log in to your company</a>
+    <p class="eyebrow reveal">For distributors and wholesalers</p>
+    <h1 class="reveal">Billing, GST and stock,<br /><span class="shine">the Tally way, in your browser.</span></h1>
+    <p class="lead reveal">Bills with the keys your staff already know, GST files ready to upload, stock by batch and expiry, and payment reminders that go out by themselves. Your own copy, on your own free Cloudflare account.</p>
+    <div class="cta reveal">
+      <a class="btn primary big" href="./register">Register your business <span class="arrow" aria-hidden="true">→</span></a>
+      <a class="btn ghost big" href="#login">Log in to your company</a>
     </div>
+    <ul class="ticks reveal">
+      <li>₹0 a month to run</li>
+      <li>Ready in about 10 minutes</li>
+      <li>Works offline on the office PC</li>
+    </ul>
   </div>
 
-  <div class="card login" id="login">
-    <h2>Log in to your company</h2>
+  <!-- A picture of Stockwell at work: a bill is typed, totalled, saved and sent. Drawn in HTML, animated by site.js. -->
+  <div class="stage" aria-hidden="true">
+    <div class="win">
+      <div class="win-bar"><span></span><span></span><span></span><b>Sales voucher</b><kbd>F8</kbd></div>
+      <div class="win-body">
+        <div class="bill-head"><div><small>Party</small><b class="typed" data-text="Ramesh Stores, Cuttack"></b></div><div class="r"><small>Bill no.</small><b>S/1042</b><span class="saved"><span class="dot"></span>Saved</span></div></div>
+        <table class="bill">
+          <thead><tr><th>Item</th><th class="n">Qty</th><th class="n">Amount</th></tr></thead>
+          <tbody>
+            <tr class="ln"><td>Cow Ghee 1 L</td><td class="n">12</td><td class="n">₹6,840</td></tr>
+            <tr class="ln"><td>Paneer 200 g</td><td class="n">30</td><td class="n">₹2,550</td></tr>
+            <tr class="ln"><td>Garam Masala 100 g</td><td class="n">24</td><td class="n">₹1,632</td></tr>
+          </tbody>
+        </table>
+        <div class="bill-foot">
+          <div><small>GST (CGST + SGST)</small><b class="count" data-to="1030">₹0</b></div>
+          <div class="r"><small>Total</small><b class="count big" data-to="12052">₹0</b></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="float f-wa"><span class="ico wa">✓</span><div><b>Bill sent on WhatsApp</b><small>to Ramesh Stores</small></div></div>
+    <div class="float f-gst"><span class="ico gst">GST</span><div><b>GSTR-1 file ready</b><small>December · 312 bills</small></div></div>
+    <div class="float f-chart">
+      <b>Sales this week</b>
+      <div class="bars"><i style="--h:42%"></i><i style="--h:58%"></i><i style="--h:50%"></i><i style="--h:74%"></i><i style="--h:66%"></i><i style="--h:88%"></i><i style="--h:96%"></i></div>
+      <small><span class="up">▲ 18%</span> on last week</small>
+    </div>
+    <div class="float f-login"><span class="avatar">R</span><div><b>Ravi logged in</b><small>Billing operator · 9:41 am</small></div></div>
+  </div>
+</section>
+
+<section class="strip">
+  <div class="reveal"><b>₹0</b><span>running cost a month on Cloudflare's free plan</span></div>
+  <div class="reveal"><b class="num" data-to="10">10</b><span>minutes to set up, with nothing to install</span></div>
+  <div class="reveal"><b class="num" data-to="3">3</b><span>roles: Owner, Manager and Billing operator</span></div>
+  <div class="reveal"><b>24/7</b><span>open from any browser, backed up every night</span></div>
+</section>
+
+<section class="login-band" id="login">
+  <div class="login-copy reveal">
+    <h2>Already on Stockwell?</h2>
+    <p>Type your company code and we take you to your firm's own Stockwell. Your Owner has the code; it is also the name in your firm's Stockwell address.</p>
+    <p class="muted small">Forgot your password? Press <b>Forgot password?</b> on your company's login page.</p>
+  </div>
+  <div class="card login reveal">
+    <h3>Log in to your company</h3>
     <div id="known" hidden>
-      <p class="muted">On this computer:</p>
+      <p class="muted small">On this computer:</p>
       <ul id="knownList" class="known"></ul>
       <p class="muted small">Or another company:</p>
     </div>
     <form id="findForm">
       <label for="code">Company code</label>
-      <input id="code" name="code" autocomplete="organization" spellcheck="false" placeholder="e.g. knopff" aria-describedby="codeHelp" />
-      <p class="muted small" id="codeHelp">Your Owner has it. It is also the name in your firm's Stockwell address.</p>
+      <input id="code" name="code" autocomplete="organization" spellcheck="false" placeholder="e.g. knopff" />
       <label class="check"><input type="checkbox" id="remember" checked /> Remember on this computer</label>
       <div class="err" id="findErr" role="alert"></div>
-      <button class="btn primary" type="submit">Continue</button>
+      <button class="btn primary wide" type="submit">Continue <span class="arrow" aria-hidden="true">→</span></button>
     </form>
-    <p class="muted small">Forgot your password? Press <b>Forgot password</b> on your company's login page.</p>
   </div>
 </section>
 
-<section class="features">
-  <div><h3>Tally keys, no retraining</h3><p>F8 for sales, F9 purchase, F5 receipt, Alt+C to create on the fly. Gateway, Day Book and reports where staff expect them.</p></div>
-  <div><h3>GST done the free way</h3><p>GSTR-1 and GSTR-3B files, e-Way Bill JSON and HSN summary, made from your bills and ready to upload on the portal.</p></div>
-  <div><h3>Stock you can trust</h3><p>Batches and expiry, free quantity and schemes, and stock that matches every bill.</p></div>
-  <div><h3>Money comes in sooner</h3><p>Outstandings by bill, MSME 45-day alerts, WhatsApp bills and email reminders to retailers from your own Gmail.</p></div>
-  <div><h3>Owner, Manager, Billing operator</h3><p>Each person gets their own login and role. The Owner sees who logged in, and can switch on two-step login.</p></div>
-  <div><h3>Backed up every night</h3><p>An encrypted copy goes to your Google Drive, and an office PC can keep a copy too and bill offline when the internet drops.</p></div>
+<section class="features" id="features">
+  <h2 class="reveal">Everything the counter needs, nothing it doesn't</h2>
+  <div class="grid">
+    <div class="feat reveal">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M6 10h1M10 10h1M14 10h1M18 10h1M6 14h12"/></svg>
+      <h3>Tally keys, no retraining</h3><p>F8 for sales, F9 purchase, F5 receipt, Alt+C to create on the fly. Gateway, Day Book and reports are where staff expect them.</p>
+    </div>
+    <div class="feat reveal">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13l2 2 4-4"/></svg>
+      <h3>GST done the free way</h3><p>GSTR-1 and GSTR-3B files, e-Way Bill JSON and HSN summary, made from your bills and ready to upload on the portal.</p>
+    </div>
+    <div class="feat reveal">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l9-5 9 5-9 5z"/><path d="M3 8v8l9 5 9-5V8M12 13v8"/></svg>
+      <h3>Stock you can trust</h3><p>Batches and expiry, free quantity and schemes, and stock that matches every bill, every day.</p>
+    </div>
+    <div class="feat reveal">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      <h3>Money comes in sooner</h3><p>Outstandings by bill, MSME 45-day alerts, WhatsApp bills and email reminders to retailers from your own Gmail.</p>
+    </div>
+    <div class="feat reveal">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 010 7M18 14.8c1.8.8 3 2.6 3.5 5.2"/></svg>
+      <h3>The right access for each person</h3><p>Owner, Manager and Billing operator logins, two-step login, and a list of who logged in and when.</p>
+    </div>
+    <div class="feat reveal">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.3 8-8 9-4.7-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
+      <h3>Backed up every night</h3><p>An encrypted copy goes to your Google Drive. The office PC keeps a copy too, and bills offline when the internet drops.</p>
+    </div>
+  </div>
 </section>
 
-<section class="how">
-  <h2>Get started in about ten minutes</h2>
-  <ol>
-    <li><b>Register.</b> Give your business's name and make a free Cloudflare account. Stockwell is put on it for you, with nothing to install.</li>
-    <li><b>Make the Owner's login.</b> Your Stockwell opens at its own address. Add your staff's logins and bring your data in from Tally.</li>
-    <li><b>Start billing.</b> Staff log in from this page with your company code, or straight from your Stockwell's address.</li>
+<section class="how" id="how">
+  <h2 class="reveal">Start billing today</h2>
+  <ol class="steps-line">
+    <li class="reveal"><span class="n">1</span><b>Register</b><p>Give your business's name and make a free Cloudflare account. Stockwell is put on it for you.</p></li>
+    <li class="reveal"><span class="n">2</span><b>Make the Owner's login</b><p>Your Stockwell opens at its own address. Add staff logins and bring your data in from Tally.</p></li>
+    <li class="reveal"><span class="n">3</span><b>Start billing</b><p>Staff log in here with your company code, or straight from your Stockwell's address.</p></li>
   </ol>
-  <a class="btn primary big" href="./register">Register your business</a>
+  <a class="btn primary big reveal" href="./register">Register your business <span class="arrow" aria-hidden="true">→</span></a>
 </section>
 
 <footer>
-  <span>Stockwell</span>
+  <span><img src="./logo.svg" alt="" width="18" height="18" /> Stockwell</span>
   <a href="./console">Stockwell team</a>
 </footer>
 </body>
