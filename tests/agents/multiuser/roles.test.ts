@@ -778,7 +778,9 @@ describe.runIf(onCloud)('users, roles and permissions (agent: roles)', () => {
       await ownerPage.getByText('Saved').first().waitFor();
       // The request should go once the password is set (or with Done).
       const help = ownerPage.getByText(/Sonu\s*asked for a new password/);
-      if (await help.isVisible().catch(() => false)) {
+      // It may still be on screen for a moment until the list refreshes; only one that stays counts.
+      const gone = await help.waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false);
+      if (!gone) {
         m.forgotStaysAfterReset = true;
         await help.getByRole('button', { name: 'Done' }).click();
       }
