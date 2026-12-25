@@ -17,7 +17,7 @@ export interface CloudCopySettings {
   dir: string;
 }
 export interface CloudCopyRun { at: string; ok: boolean; companies: { id: string; name: string; file?: string; bytes?: number; vouchers?: number; restoreTested?: boolean; error?: string }[]; error?: string }
-export interface CloudCopyState extends CloudCopySettings { last?: CloudCopyRun; lastGood?: string; /** This PC's own mark from the cloud (a letter), in its offline bill numbers: SXA/2026-27/1. */ pc?: string }
+export interface CloudCopyState extends CloudCopySettings { last?: CloudCopyRun; lastGood?: string; /** This PC's own mark from the cloud (a letter); older versions numbered offline bills with it (SXA/2026-27/1). */ pc?: string }
 
 const SETTINGS_FILE = 'cloud-copy.json';
 export const KEEP_HOURLY = 48;

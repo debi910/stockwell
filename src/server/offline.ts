@@ -6,15 +6,18 @@
 // Each of those is noted in an "outbox", and sent up to Stockwell Cloud, in order, as the person who made it, as soon
 // as the internet is back. Then the copy here is refreshed from the cloud, so both hold the same books again.
 //
-// Bills made offline take their own number series (SX/2026-27/1, RX/…), so they can never clash with the bills made
-// online meanwhile, and the number printed on the bill stays its number in the cloud. Changing or deleting older
+// Bills made offline continue the same number series as the cloud (S/2026-27/106): while the internet works, the PC
+// asks the cloud for the next number of each series every minute, so it knows where to carry on. Usually nobody bills
+// online while the office internet is down, and the number printed stays the bill's number in the cloud. If the cloud
+// gave that number to another bill meanwhile (someone billed online, or on a second office PC), the bill takes the
+// series' next free number when it goes up, and this PC asks for it to be reprinted. Changing or deleting older
 // entries, and settings, wait for the internet. A bill the cloud refuses (say, the party's credit limit was used up
 // online meanwhile) is kept there as an optional voucher with the reason, for an Owner or Manager to check.
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { financialYear } from '../core/dates';
-import { VOUCHER_TYPES, type Books, type VoucherType } from './books';
+import { VOUCHER_TYPES, regularNumber, type Books, type VoucherType } from './books';
 import type { CompanyStore } from './companies';
 import type { CloudCopy } from './cloudCopy';
 import { unpackSnapshot, type Snapshot } from './snapshot';
@@ -45,7 +48,9 @@ export interface OutboxItem {
 }
 /** The highest ids in a company's books as they came from the cloud: anything above was made on this PC. */
 interface Base { ledger: number; item: number; voucher: number; batch: number }
-interface OutboxFile { next: number; items: OutboxItem[]; base: Record<string, Base>; lastSync?: string; lastError?: string }
+/** The cloud's next number of each series ("sales 2026-27" -> 106), per company, as last heard. */
+export type SeriesNext = Record<string, number>;
+interface OutboxFile { next: number; items: OutboxItem[]; base: Record<string, Base>; lastSync?: string; lastError?: string; numbers?: Record<string, SeriesNext>; numbersAt?: string }
 
 export const OFFLINE_REFUSED = 'Stockwell is working without internet now. New bills, receipts and other vouchers, and new parties and items, can be made here and go up to Stockwell Cloud when the internet is back. Changing older entries and settings waits for the internet.';
 
@@ -83,6 +88,16 @@ export class Outbox {
   }
   waiting(company?: string) { return this.data.items.filter((i) => (i.state === 'waiting' || i.state === 'sending') && (!company || i.company === company)); }
   base(company: string): Base | null { return this.data.base[company] ?? null; }
+  /** The cloud's next bill numbers, kept in the file so they hold even if the app is started without internet. */
+  numbers(company: string): SeriesNext { return this.data.numbers?.[company] ?? {}; }
+  get numbersAt() { return this.data.numbersAt ?? ''; }
+  setNumbers(all: Record<string, SeriesNext>) {
+    const same = JSON.stringify(all) === JSON.stringify(this.data.numbers ?? {});
+    this.data.numbers = all;
+    this.data.numbersAt = new Date().toISOString();
+    // Written only when a number moved (the time alone is not worth a disk write every minute).
+    if (!same) this.save();
+  }
   setBase(company: string, b: Base) { this.data.base[company] = b; this.save(); }
   dropBase(company: string) { delete this.data.base[company]; this.save(); }
   /** Done items are kept a week, so the screen can say what went up; then forgotten. */
@@ -94,17 +109,16 @@ export class Outbox {
 }
 
 /**
- * The next number of the offline series of a voucher type: SXA/2026-27/1, RXA/2026-27/1, … where A is this PC's own
- * letter from the cloud, so two office PCs billing without internet at the same time never give out the same number.
- * (SX/2026-27/1 until the PC has had its mark, on its first copy after linking.)
+ * The number a voucher made without internet gets: the next of the regular series (S/2026-27/106), past both the
+ * books here and what the cloud last said its next number was (bills made online after the copy here was taken).
  */
-export function offlineNumber(books: Books, type: VoucherType, date: string, pc = ''): string {
+export function offlineNumber(books: Books, type: VoucherType, date: string, cloud: SeriesNext = {}): string {
   const fy = financialYear(date).label;
-  const head = `${VOUCHER_TYPES[type].prefix}X${/^[A-Z]$/.test(pc) ? pc : ''}/${fy}/`;
-  const rows = books.db.prepare(`SELECT number FROM vouchers WHERE type=? AND number LIKE ?`).all(type, `${head}%`) as { number: string }[];
-  let n = 0;
-  for (const r of rows) { const k = Number(r.number.slice(head.length)); if (Number.isInteger(k) && k > n) n = k; }
-  return `${head}${n + 1}`;
+  let n = Math.max(books.nextNumber(type, date).seq, Number(cloud[`${type} ${fy}`]) || 0);
+  // Bills made here offline carry their number as typed, so they are counted from the numbers themselves.
+  const rows = books.db.prepare(`SELECT number FROM vouchers WHERE type=? AND number LIKE ?`).all(type, `${VOUCHER_TYPES[type].prefix}/${fy}/%`) as { number: string }[];
+  for (const r of rows) { const k = regularNumber(type, r.number); if (k && k.fy === fy && k.n >= n) n = k.n + 1; }
+  return `${VOUCHER_TYPES[type].prefix}/${fy}/${n}`;
 }
 
 export function baseOf(books: Books): Base {
@@ -120,7 +134,7 @@ const ALWAYS = new Set(['/api/login', '/api/logout', '/api/client-error', '/api/
  * Wraps the PC server: lets through what may be done offline, gives new vouchers their offline number, and notes
  * each new entry in the outbox.
  */
-export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outbox; onChange?: () => void; pcMark?: () => string }): Fetch {
+export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outbox; onChange?: () => void }): Fetch {
   return async (req, env) => {
     const url = new URL(req.url);
     const p = url.pathname;
@@ -144,7 +158,7 @@ export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outb
       const type = String(b.type ?? '') as VoucherType;
       const real = Object.prototype.hasOwnProperty.call(VOUCHER_TYPES, type) && !VOUCHER_TYPES[type].memo && b.optional !== true;
       const input: Record<string, unknown> = { ...b, clientKey: typeof b.clientKey === 'string' && b.clientKey ? b.clientKey : `pc-${randomUUID()}` };
-      if (real && typeof b.date === 'string') input.number = offlineNumber(company.books, type, b.date, o.pcMark?.() ?? '');
+      if (real && typeof b.date === 'string') input.number = offlineNumber(company.books, type, b.date, o.outbox.numbers(companyId));
       const res = await send(input);
       if (res.ok) {
         const v = await res.clone().json() as { id: number; number: string };
@@ -191,9 +205,13 @@ export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outb
 }
 
 /** Rewrites a voucher's ids from this PC's books to the cloud's: parties, items and orders made offline get their new ids. */
-export function forCloud(input: Record<string, unknown>, books: Books, base: Base, ids: { ledger: Map<number, number>; item: Map<number, number>; voucher: Map<number, number> }): { input: Record<string, unknown> } | { missing: string } {
+export function forCloud(input: Record<string, unknown>, books: Books, base: Base, ids: { ledger: Map<number, number>; item: Map<number, number>; voucher: Map<number, number> }, renumbered: Map<string, string> = new Map()): { input: Record<string, unknown> } | { missing: string } {
   const out = JSON.parse(JSON.stringify(input)) as Record<string, any>;
   delete out.rev;
+  // A bill made offline that took another number in the cloud: receipts and notes against it follow it there.
+  const ref = (r: unknown) => (typeof r === 'string' && renumbered.has(r) ? renumbered.get(r) : r);
+  if (out.againstRef) out.againstRef = ref(out.againstRef);
+  if (Array.isArray(out.entries)) for (const e of out.entries) if (e && Array.isArray(e.bills)) for (const b of e.bills) if (b) b.ref = ref(b.ref);
   let missing = '';
   const ledger = (id: unknown) => {
     const n = Number(id);
@@ -250,12 +268,41 @@ export class OfflineSync {
   constructor(private o: { store: CompanyStore; outbox: Outbox; copy: CloudCopy; fetchImpl?: typeof fetch; log?: (where: string, e: unknown) => void }) {}
 
   private timers: NodeJS.Timeout[] = [];
-  /** Waiting entries go up within a minute of the internet coming back; the copy here is refreshed every 10 minutes. */
+  /**
+   * Waiting entries go up within a minute of the internet coming back; the copy here is refreshed every 10 minutes,
+   * and the cloud's next bill numbers are asked for every minute (so bills made offline continue the same series).
+   */
   start(copyEveryMs = 10 * 60_000) {
     this.stop();
-    const t1 = setInterval(() => { if (this.online && this.o.outbox.waiting().length) this.sync().catch(() => {}); }, 60_000);
+    const t1 = setInterval(() => {
+      if (!this.online) return;
+      if (this.o.outbox.waiting().length) this.sync().catch(() => {});
+      else this.refreshNumbers().catch(() => {});
+    }, 60_000);
     const t2 = setInterval(() => { if (this.online) this.sync().catch(() => {}); }, copyEveryMs);
     for (const t of [t1, t2]) { t.unref?.(); this.timers.push(t); }
+  }
+
+  /**
+   * Asks the cloud for the next number of each bill series of every company. Not while entries made here still wait
+   * to go up: until they are in the cloud, the cloud's numbers are behind the ones already printed here.
+   */
+  async refreshNumbers(): Promise<boolean> {
+    const s = this.o.copy.state();
+    if (!s.url || !s.key || this.o.outbox.waiting().length) return false;
+    try {
+      const r = await (this.o.fetchImpl ?? fetch)(`${s.url}/api/copy/numbers`, { headers: { authorization: `Bearer ${s.key}` }, signal: AbortSignal.timeout(20_000) });
+      if (!r.ok) return false;
+      const body = await r.json() as { numbers?: unknown };
+      if (!body.numbers || typeof body.numbers !== 'object') return false;
+      const clean: Record<string, SeriesNext> = {};
+      for (const [id, m] of Object.entries(body.numbers as Record<string, unknown>)) {
+        if (!/^\d{6}$/.test(id) || !m || typeof m !== 'object') continue;
+        clean[id] = Object.fromEntries(Object.entries(m as Record<string, unknown>).filter(([, n]) => Number.isInteger(n) && (n as number) > 0)) as SeriesNext;
+      }
+      this.o.outbox.setNumbers(clean);
+      return true;
+    } catch { return false; }
   }
   stop() { for (const t of this.timers) clearInterval(t); this.timers = []; }
 
@@ -275,6 +322,7 @@ export class OfflineSync {
       try {
         await this.push();
         await this.o.copy.run();
+        await this.refreshNumbers();
       } catch (e) { this.o.log?.('offline sync', e); }
     })().finally(() => { this.busy = null; });
     return this.busy;
@@ -299,7 +347,8 @@ export class OfflineSync {
       };
       let input = item.input;
       if (item.kind === 'voucher') {
-        const t = forCloud(item.input, company.books, base, ids);
+        const renumbered = new Map(done.filter((i) => i.kind === 'voucher' && i.state === 'sent' && i.number && i.cloudNumber && i.cloudNumber !== i.number).map((i) => [i.number!, i.cloudNumber!]));
+        const t = forCloud(item.input, company.books, base, ids, renumbered);
         if ('missing' in t) { this.o.outbox.update(item.n, { state: 'failed', error: `It uses ${t.missing}.`, sentAt: new Date().toISOString() }); failed++; continue; }
         input = t.input;
       }
@@ -319,6 +368,7 @@ export class OfflineSync {
       }
       const body = await res.json().catch(() => ({})) as { id?: number; number?: string; error?: string; kept?: { id: number; number: string } };
       if (res.ok && body.id) {
+        // body.renumberedFrom: the number printed here was given to another bill meanwhile, so it took body.number.
         this.o.outbox.update(item.n, { state: 'sent', cloudId: body.id, cloudNumber: body.number ?? item.number, error: undefined, sentAt: new Date().toISOString() });
         sent++;
       } else if (res.status >= 500 || res.status === 401 || res.status === 429) {
