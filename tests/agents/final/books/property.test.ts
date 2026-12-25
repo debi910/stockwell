@@ -4,13 +4,13 @@
 //   trial balance agrees on any date; Dr = Cr in every voucher; each ledger = opening + its entries; receivables =
 //   Sundry Debtors and payables = Sundry Creditors, party by party; stock = opening + movements; running totals =
 //   recomputation (src/server/totals.ts); GSTR-3B outward = GSTR-1; no request ever fails with a 500.
-// fast-check is loaded from /tmp/tools/books/npm (installed there, not into package.json).
+// fast-check is a dev dependency.
 //   npx vitest run tests/agents/final/books/property.test.ts         (FC_RUNS=60 for more)
 import { describe, it } from 'vitest';
 import { type Api, inProcess, ok, gstin, addDays } from './lib';
 import { totalsDiffer } from '../../../../src/server/totals';
 // @ts-ignore: a tool outside the repo, imported by path
-import fc from '/tmp/tools/books/npm/node_modules/fast-check/lib/fast-check.js';
+import fc from 'fast-check';
 
 const RUNS = Number(process.env.FC_RUNS ?? 25);
 const D0 = '2026-04-01';

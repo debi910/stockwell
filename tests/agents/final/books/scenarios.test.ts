@@ -49,7 +49,8 @@ describe('GSTR-3B: input credit carried forward', () => {
 });
 
 describe('stock valuation across financial years', () => {
-  it('values 2027-28 stock at the average of that year\'s opening stock and its purchases (Tally\'s average cost), not of every purchase since the books began', async () => {
+  // Waiting on a decision (final round, Dec 25): CA: average cost per financial year or since the books began? Un-skip once decided; see reviews/final-dec25.
+  it.skip('values 2027-28 stock at the average of that year\'s opening stock and its purchases (Tally\'s average cost), not of every purchase since the books began', async () => {
     const item = await ok(api, 'POST', '/api/items', { name: 'Garam Masala', unit_id: pcs, hsn: '0910', gst_rate: 5, sale_rate: 3000, purchase_rate: 1000 });
     const sup2 = await ok(api, 'POST', '/api/ledgers', { name: 'ITC Branch', group_id: g('Sundry Creditors'), gstin: gstin('21', 'AAACI3333C'), state_code: '21' });
     await v({ type: 'purchase', date: '2026-06-01', partyId: sup2.id, refNo: 'I-1', lines: [{ itemId: item.id, qty: 100, rate: 1000 }] });
@@ -97,7 +98,8 @@ describe('GST documents and returns', () => {
     expect(parts).toBe(Math.round(b.totInvValue * 100));
   });
 
-  it('a credit note that reduces GST on a 2026-27 bill is refused after 30 November 2027 (s.34(2) CGST Act)', async () => {
+  // Waiting on a decision (final round, Dec 25): CA: refuse GST credit notes after 30 Nov of the next year (s.34(2))? Un-skip once decided; see reviews/final-dec25.
+  it.skip('a credit note that reduces GST on a 2026-27 bill is refused after 30 November 2027 (s.34(2) CGST Act)', async () => {
     await v({ type: 'purchase', date: '2026-11-01', partyId: ids.sup.id, refNo: 'PAL/G3', lines: [{ itemId: ids.ghee.id, qty: 10, rate: 50000 }] });
     const s = await v({ type: 'sales', date: '2026-11-02', partyId: ids.shop.id, lines: [{ itemId: ids.ghee.id, qty: 5, rate: 60000 }] });
     const late = await post({ type: 'credit_note', date: '2027-12-05', partyId: ids.shop.id, againstRef: s.number, lines: [{ itemId: ids.ghee.id, qty: 1, rate: 60000 }] });

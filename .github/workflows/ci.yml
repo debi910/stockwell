@@ -17,6 +17,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      # beancount recomputes a year of books independently (tests/agents/final/books/oracle.py).
+      - run: pip install beancount==3.2.3 beanquery==0.2.0
       - run: npm test
       - run: npm run test:durable
       - run: npx playwright install --with-deps chromium

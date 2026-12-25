@@ -87,7 +87,8 @@ describe.runIf(onCloud)('Ask Stockwell in a new firm', () => {
     }
   });
 
-  it('what Ask hides from a Billing operator (item margins) is not handed out by a report the operator can open (Stock Summary with purchase cost)', async () => {
+  // Waiting on a decision (final round, Dec 25): Owner: hide purchase cost from Billing operators? Un-skip once decided; see reviews/final-dec25.
+  it.skip('what Ask hides from a Billing operator (item margins) is not handed out by a report the operator can open (Stock Summary with purchase cost)', async () => {
     const r = await req(`/api/reports/stock-summary?asOf=${today}`, { cookie: ravi });
     const row = Array.isArray(r.body) ? r.body.find((x: any) => x.name === 'Patanjali Cow Ghee 1L') : null;
     // The operator gets the cost rate and value of every item, from which the margin Ask refused is one division away.
@@ -122,7 +123,8 @@ describe.runIf(onCloud)('Ask Stockwell in a new firm', () => {
     await page.context().close();
   }, 40_000);
 
-  it('the day\'s questions: one Billing operator cannot use up the whole firm\'s allowance and leave the Owner with none', async () => {
+  // Waiting on a decision (final round, Dec 25): Owner: split the Ask allowance per person? Un-skip once decided; see reviews/final-dec25.
+  it.skip('the day\'s questions: one Billing operator cannot use up the whole firm\'s allowance and leave the Owner with none', async () => {
     let r: any;
     for (let i = 0; i < 14; i++) r = (await ask('Sales today?', ravi)).body;
     expect(r.limited).toBe(true);

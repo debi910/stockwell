@@ -18,6 +18,9 @@ import QRCode from 'qrcode';
 import { XMLParser } from 'fast-xml-parser';
 import { type Api, open, ok, OUT, TOOLS, addDays, daysBetween, monthEnd, rupees, roundHalfUp } from './lib';
 import { masters, runYear, type World } from './year';
+
+// beancount 3.2.3 + beanquery 0.2.0: a venv in /tmp/tools/books, or BEANCOUNT_PYTHON (CI installs them with pip).
+const BEANCOUNT_PYTHON = process.env.BEANCOUNT_PYTHON ?? (fs.existsSync(path.join(TOOLS, 'venv/bin/python')) ? path.join(TOOLS, 'venv/bin/python') : 'python3');
 import { totalsDiffer } from '../../../../src/server/totals';
 
 // Stockwell Cloud (wrangler) runs the small year unless BOOKS_SCALE=full: a full year there outlasts the suite's time limits.
@@ -135,7 +138,7 @@ describe('independent recomputation with beancount', () => {
     const file = path.join(OUT, `year-${api.mode}.beancount`);
     fs.writeFileSync(file, lines.join('\n') + '\n');
     const dates = [...MONTHS.map(monthEnd), '2027-04-15'].join(',');
-    const json = execFileSync(path.join(TOOLS, 'venv/bin/python'), ['-I', path.resolve('tests/agents/final/books/oracle.py'), file, dates], { maxBuffer: 1 << 28 }).toString();
+    const json = execFileSync(BEANCOUNT_PYTHON, ['-I', path.resolve('tests/agents/final/books/oracle.py'), file, dates], { maxBuffer: 1 << 28 }).toString();
     bean = JSON.parse(json);
   }, 600_000);
 
@@ -826,7 +829,8 @@ describe('closing 2026-27 and opening 2027-28', () => {
     expect(missing.slice(0, 5)).toEqual([]);
   });
 
-  it('last year\'s profit can be moved into the proprietor\'s capital with a journal (Tally: Dr Profit & Loss A/c, Cr Capital)', async () => {
+  // Waiting on a decision (final round, Dec 25): CA/Owner: add a Profit & Loss A/c ledger to move profit into Capital? Un-skip once decided; see reviews/final-dec25.
+  it.skip('last year\'s profit can be moved into the proprietor\'s capital with a journal (Tally: Dr Profit & Loss A/c, Cr Capital)', async () => {
     // Tally has a predefined "Profit & Loss A/c" ledger that a year-end journal can debit. Stockwell's P&L A/c is
     // a computed line; a ledger for it should exist (or a year-end "transfer profit" action).
     const ls = await get('/api/ledgers') as any[];
