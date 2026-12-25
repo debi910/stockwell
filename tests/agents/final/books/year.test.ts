@@ -852,12 +852,16 @@ describe('lock date after the returns are filed', () => {
     // A master edit that would change the filed period (opening balance) is refused too.
     expect((await api.req('PUT', `/api/ledgers/${w.customers[0].id}`, { opening: 1 })).status).toBe(400);
     expect((await get('/api/gst/gstr1?period=2026-11')).json).toEqual(before.json);
+    lockRan = true;
   });
 });
 
 // ---------------------------------------------------------------- fingerprint for the PC / cloud comparison
+// Only a whole run writes it: a run filtered with -t skips the last tests and would leave a fingerprint
+// that differs from the other servers' for no fault of theirs.
+let lockRan = false;
 afterAll(async () => {
-  if (!api) return;
+  if (!api || !lockRan) return;
   const fp: Record<string, unknown> = {};
   for (const d of ['2026-09-30', FY_END, '2027-04-15']) {
     fp[`tb ${d}`] = await get(`/api/reports/trial-balance?asOf=${d}`);

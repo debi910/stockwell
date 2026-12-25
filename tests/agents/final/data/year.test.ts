@@ -33,8 +33,12 @@ describe('a year of books: backup size, restore cost, identical restore', () => 
     for (let i = 0; i < 400; i++) items.push((b.createItem({ name: `FMCG Item ${i} ${['200g', '500ml', '1L', '1kg'][i % 4]}`, unit_id: pcs, hsn: ['0405', '3306', '0401', '2106'][i % 4], gst_rate: [5, 12, 18, 12][i % 4], sale_rate: 10000, opening_qty: 1_000_000, opening_value: 9_000_000_000 } as never) as { id: number }).id);
     new Users(b).create({ name: 'Papa', role: 'owner', password: 'secret123' });
     const t0 = Date.now();
+    // In chunks, yielding between them: one long synchronous run starves vitest's worker channel
+    // ("Timeout calling onTaskUpdate"), which the Cloudflare-driver run (--mode durable) hits on CI.
+    const CHUNK = 500;
+    for (let start = 0; start < BILLS; start += CHUNK) {
     b.db.transaction(() => {
-      for (let k = 0; k < BILLS; k++) {
+      for (let k = start; k < Math.min(start + CHUNK, BILLS); k++) {
         const date = dateOf(Math.floor((k / BILLS) * 300));
         const p = parties[(k * 7) % parties.length];
         const lines = Array.from({ length: 6 }, (_, j) => ({ itemId: items[(k * 13 + j * 31) % items.length], qty: 1 + j, rate: 10000 + j * 500 }));
@@ -42,6 +46,8 @@ describe('a year of books: backup size, restore cost, identical restore', () => 
         if (k % 3 === 0) b.createVoucher({ type: 'receipt', date, accountId: bank, entries: [{ ledgerId: p, amount: v.total, bills: [{ ref: v.number, amount: v.total }] }] } as never);
       }
     })();
+    await new Promise((r) => setImmediate(r));
+    }
     measured.seedSeconds = Math.round((Date.now() - t0) / 1000);
   }, 1_800_000);
 
