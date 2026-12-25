@@ -31,7 +31,9 @@ export function OfflineNote() {
     return () => window.removeEventListener('keydown', k, true);
   }, [open]);
   if (!st) return null;
-  const problems = st.recent.filter((r) => r.state === 'failed' || r.state === 'kept');
+  // A bill that took another number in the cloud (its printed number was used online meanwhile) needs a reprint.
+  const renumbered = (r: Status['recent'][number]) => r.kind === 'voucher' && r.state === 'sent' && !!r.cloudNumber && !!r.number && r.cloudNumber !== r.number;
+  const problems = st.recent.filter((r) => r.state === 'failed' || r.state === 'kept' || renumbered(r));
   const back = async () => {
     setBusy(true); setErr('');
     try { await desktop?.backToCloud?.(); } catch (e: any) { setErr(String(e.message ?? e).replace(/^Error invoking remote method '\w+': (Error: )?/, '')); } finally { setBusy(false); }
@@ -51,18 +53,20 @@ export function OfflineNote() {
             <p className="hint">
               {st.online
                 ? 'What was made on this PC goes up to Stockwell Cloud by itself. Continue on the cloud when you are ready: everyone then sees the same books.'
-                : 'These are the books as they were in Stockwell Cloud a few minutes before the internet went. New bills, receipts and other vouchers, and new parties and items, can be made here. They go up to Stockwell Cloud by themselves when the internet is back. Bills made here are numbered in this PC\'s own series (SXA/…, with this PC\'s letter), so their numbers never clash with the cloud\'s or another PC\'s. Changing older entries and settings waits for the internet.'}
+                : 'These are the books as they were in Stockwell Cloud a few minutes before the internet went. New bills, receipts and other vouchers, and new parties and items, can be made here. They go up to Stockwell Cloud by themselves when the internet is back. Bills made here carry on the same number series as Stockwell Cloud. Bill on one office PC at a time while the internet is down: if a number gets used twice, the later bill takes the next free number when it goes up, and is shown here to reprint. Changing older entries and settings waits for the internet.'}
             </p>
             {st.recent.length > 0 && (
               <table className="r" style={{ width: '100%', marginTop: 8 }}>
                 <thead><tr><th>Entry</th><th>Party</th><th className="num">Amount</th><th>By</th><th>Now</th></tr></thead>
                 <tbody>{st.recent.slice(0, 15).map((r) => (
                   <tr key={r.n}>
-                    <td>{r.kind === 'voucher' ? r.number : r.kind === 'ledger' ? 'New party' : 'New item'}</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>{r.kind === 'voucher' ? r.number : r.kind === 'ledger' ? 'New party' : 'New item'}</td>
                     <td>{r.name ?? ''}</td>
                     <td className="num">{r.total ? formatINR(r.total) : ''}</td>
                     <td>{r.user}</td>
-                    <td className={r.state === 'failed' || r.state === 'kept' ? 'bad' : ''} title={r.error ?? ''}>{STATE[r.state] ?? r.state}{r.error && (r.state === 'failed' || r.state === 'kept') ? `: ${r.error}` : ''}</td>
+                    <td className={r.state === 'failed' || r.state === 'kept' || renumbered(r) ? 'bad' : ''} title={r.error ?? ''}>
+                      {renumbered(r) ? `In Stockwell Cloud as ${r.cloudNumber}, as ${r.number} was given to another bill meanwhile: reprint the bill and give the party the new copy` : `${STATE[r.state] ?? r.state}${r.error && (r.state === 'failed' || r.state === 'kept') ? `: ${r.error}` : ''}`}
+                    </td>
                   </tr>
                 ))}</tbody>
               </table>

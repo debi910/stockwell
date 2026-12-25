@@ -5,7 +5,7 @@ import { Combo } from '../components/Combo';
 import { Row, Select, Text, YesNo } from '../components/Field';
 import { confirmBox, promptBox } from '../components/Dialog';
 import { isOwner, useKeyBar, useNav, useScreenKeys, useTitle, useBooksVersion } from '../nav';
-import { VOUCHER_LABEL, drCr, financialYear, formatINR, parseDate, shortDate } from '../format';
+import { VOUCHER_LABEL, drCr, financialYear, formatINR, parseDate, rebaseForm, shortDate } from '../format';
 import { Period, useRows, useSalesmanFilter } from './Reports';
 
 const fyStart = (nav: { workDate: string; company: any }) => {
@@ -530,9 +530,16 @@ export function Features() {
   const [f, setFState] = useState(() => shown(nav.company));
   // Only the features changed here are sent, with what they were, so someone else's change made meanwhile stays.
   const [base, setBase] = useState(() => shown(nav.company));
-  const touched = useRef(false);
-  const setF = (v: ReturnType<typeof shown>) => { touched.current = true; setFState(v); };
-  useEffect(() => { api.get('/api/company').then((c) => { setBase(shown(c)); if (!touched.current) setFState(shown(c)); }).catch(() => {}); }, []);
+  const opened = useRef(base);
+  const setF = (v: ReturnType<typeof shown>) => setFState(v);
+  useEffect(() => {
+    api.get('/api/company').then((c) => {
+      const fresh = shown(c);
+      setFState((cur) => rebaseForm(cur, opened.current, fresh));
+      opened.current = fresh;
+      setBase(fresh);
+    }).catch(() => {});
+  }, []);
   useTitle('Company Features (F11)');
   const save = async () => {
     const out = (x: ReturnType<typeof shown>) => ({ allow_negative_stock: x.allow_negative_stock ? 1 : 0, gst_filing: x.gst_filing, price_levels: x.price_levels, expiry_alert_days: Number(x.expiry_alert_days) || 0 });

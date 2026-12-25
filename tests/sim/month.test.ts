@@ -237,7 +237,11 @@ function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
 /** Money in. Cash to the cash box, UPI and cheques to the bank, set against bills as the shop says. */
 async function receive(op: Staff, date: string, partyKey: string, mode: 'cash' | 'upi' | 'cheque', amount: 'oldest-bill' | 'all-due' | number, chequeNo?: string, retry = true): Promise<any> {
   const pid = id.party.get(partyKey)!;
-  const pending = (await ok(op.token, 'GET', `/api/reports/pending-bills/${pid}?asOf=${date}`) as any[]).filter((b) => b.pending > 0);
+  // Only bills the test's own books already hold: a bill another counter is saving for this shop at this very moment
+  // can be in Stockwell a moment before the test notes it, and a payment set against it then would look, to the test,
+  // like money paid against nothing (the test's race, not Stockwell's).
+  const known = new Set(w.bills(partyKey).map((b) => b.ref));
+  const pending = (await ok(op.token, 'GET', `/api/reports/pending-bills/${pid}?asOf=${date}`) as any[]).filter((b) => b.pending > 0 && known.has(b.ref));
   if (!pending.length && typeof amount !== 'number') return null;
   const sorted = pending.sort((a, b) => (a.bill_date < b.bill_date ? -1 : a.bill_date > b.bill_date ? 1 : 0));
   let total: number;
