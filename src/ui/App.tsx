@@ -90,7 +90,7 @@ function FirstSetup({ onDone }: { onDone: () => void }) {
   };
   return (
     <div className="login">
-      <Toaster position="bottom-right" toastOptions={{ className: 'sw-toast' }} />
+      <Toaster position="top-center" toastOptions={{ className: 'sw-toast' }} />
       <form className="login-card" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <div className="brand-big"><img src="./logo.svg" alt="" />Stockwell</div>
         <p className="login-title">Set up Stockwell for your firm</p>
@@ -204,7 +204,7 @@ function Main() {
     window.addEventListener('unhandledrejection', onRejection);
     return () => window.removeEventListener('unhandledrejection', onRejection);
   }, []);
-  const toaster = <><DialogHost /><Toaster position="bottom-right" duration={3000} visibleToasts={3} gap={8} offset={{ bottom: 40, right: 196 }} toastOptions={{ className: 'sw-toast' }} /></>;
+  const toaster = <><DialogHost /><Toaster position="top-center" duration={3000} visibleToasts={3} gap={8} offset={{ top: 38 }} toastOptions={{ className: 'sw-toast' }} /></>;
   sessionRef.current = session;
   if (failed) return <div className="empty-state">{isCloud() ? `Stockwell could not open: ${failed}` : `Cannot reach the Stockwell server: ${failed}. If this is the second PC, check the main PC is on.`}</div>;
   if (chosen === undefined) return <div className="empty-state">Opening Stockwell…</div>;
@@ -559,7 +559,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
           ) : <span>Stockwell {meta.version ?? '0.2'}</span>}
           {meta.licence?.state === 'paused' ? <span className="licence-note" role="alert">This Stockwell account is paused. The books are kept safe; ask the person who looks after Stockwell to switch it back on.</span>
             : meta.licence?.state === 'read-only' ? <span className="licence-note" role="status">The plan ended on {shortDate(meta.licence.valid_until)}: everything can be seen, printed and taken out, but nothing new saved until it is renewed.</span>
-            : <span>Enter: next field · Ctrl+A: save · Alt+C: create · Esc: back</span>}
+            : <span className="keys" aria-label="Enter: next field, Ctrl+A: save, Alt+C: create, Esc: back"><span><kbd>Enter</kbd>next field</span><span><kbd>Ctrl+A</kbd>save</span><span><kbd>Alt+C</kbd>create</span><span><kbd>Esc</kbd>back</span></span>}
         </footer>
       </div>
       {calc && <Calculator onClose={() => setCalc(false)} />}

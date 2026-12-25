@@ -8,6 +8,7 @@ import { Row, Text, YesNo } from '../components/Field';
 import { confirmBox } from '../components/Dialog';
 import { isOwner, useNav, useTitle } from '../nav';
 import { formatINR, paiseOf, rupeesText } from '../format';
+import { Skeleton } from '../components/Skeleton';
 
 const TWO_STEP_URL = 'https://myaccount.google.com/signinoptions/twosv';
 const APP_PASSWORD_URL = 'https://myaccount.google.com/apppasswords';
@@ -68,7 +69,7 @@ function ConnectGmail({ onDone }: { onDone: () => void }) {
               <div className="hint">{letters ? `${letters} of 16 letters` : 'Spaces do not matter.'}</div>
             </Row>
           </div>
-          {err && <p className="tag bad" role="alert" style={{ display: 'block', padding: 8 }}>{err}</p>}
+          {err && <p className="callout bad" role="alert">{err}</p>}
           <button className="btn primary" disabled={busy || !address || letters < 16} onClick={connect}>{busy ? 'Checking with Google…' : 'Connect and send a test email'}</button>
           <p className="hint">Stockwell keeps the app password locked away and never shows it again. It can only send email; it cannot read the inbox. To stop it at any time, remove the app password on Google's page or press Disconnect here.</p>
         </div>
@@ -101,7 +102,7 @@ export function EmailAlerts({ active }: { active: boolean }) {
   useEffect(() => { if (active) load(); }, [active, load]);
 
   if (err) return <div className="empty-state" role="alert">{err}</div>;
-  if (!st || !f) return <div className="empty-state">Loading…</div>;
+  if (!st || !f) return <Skeleton kind="form" />;
   if (!st.available) return <div className="empty-state">Email alerts are for the firm's own companies.</div>;
   if (!manage) return <div className="empty-state">{st.connected ? `Payment reminders go from ${st.address}. An Owner or Manager changes the email settings.` : 'An Owner or Manager connects the firm\'s Gmail here.'}</div>;
   if (!st.connected) return <div className="form" style={{ maxWidth: 760 }}><ConnectGmail onDone={load} /></div>;
@@ -149,7 +150,7 @@ export function EmailAlerts({ active }: { active: boolean }) {
           <button className="btn small" onClick={disconnect}>Disconnect</button>
         </div>
       </Row>
-      {st.error && <p className="tag bad" role="alert" style={{ display: 'block', padding: 8 }}>Last problem: {st.error} If the app password was removed or changed, press Disconnect and connect again with a new one.</p>}
+      {st.error && <p className="callout bad" role="alert">Last problem: {st.error} If the app password was removed or changed, press Disconnect and connect again with a new one.</p>}
 
       <div className="section-title" style={{ gridColumn: 'auto' }}>Reminders to retailers <span className="subtle">· every morning about 7:30</span></div>
       <div className="grid">
@@ -180,7 +181,7 @@ export function EmailAlerts({ active }: { active: boolean }) {
               <tbody>{preview.send.map((p: any) => <tr key={p.ledger_id}><td>{p.party}</td><td>{p.to.join(', ')}</td><td className="num">{formatINR(p.total)}</td><td className="num">{formatINR(p.overdue)}</td><td className="num">{p.maxDays || ''}</td></tr>)}</tbody>
             </table>
           ) : <p className="hint">Nobody at the moment{preview.recent ? ` (${preview.recent} reminded in the last ${st.settings.every} days)` : ''}.</p>}
-          {preview.no_email.length > 0 && <p className="tag warn" style={{ display: 'block', padding: 8 }}>{preview.no_email.length} overdue part{preview.no_email.length === 1 ? 'y has' : 'ies have'} no email address: {preview.no_email.slice(0, 12).map((p: any) => p.party).join(', ')}{preview.no_email.length > 12 ? ', …' : ''}.</p>}
+          {preview.no_email.length > 0 && <p className="callout warn">{preview.no_email.length} overdue part{preview.no_email.length === 1 ? 'y has' : 'ies have'} no email address: {preview.no_email.slice(0, 12).map((p: any) => p.party).join(', ')}{preview.no_email.length > 12 ? ', …' : ''}.</p>}
           {preview.sample && (
             <details>
               <summary>See the email {preview.sample.party} would get</summary>

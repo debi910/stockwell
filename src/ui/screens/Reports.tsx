@@ -195,7 +195,7 @@ export function TrialBalance({ active }: { active: boolean }) {
           ))}
           {data.profitLossAc !== 0 && <tr className="group"><td>Profit &amp; Loss A/c</td><td className="num">{data.profitLossAc > 0 ? formatINR(data.profitLossAc) : ''}</td><td className="num">{data.profitLossAc < 0 ? formatINR(-data.profitLossAc) : ''}</td></tr>}
           {data.openingStock > 0 && <tr><td>Opening Stock</td><td className="num">{formatINR(data.openingStock)}</td><td /></tr>}
-          {data.openingDiff !== 0 && <tr><td><span className="tag warn">Difference in opening balances</span></td><td className="num">{data.openingDiff < 0 ? formatINR(-data.openingDiff) : ''}</td><td className="num">{data.openingDiff > 0 ? formatINR(data.openingDiff) : ''}</td></tr>}
+          {data.openingDiff !== 0 && <tr><td><span className="status warn">Difference in opening balances</span></td><td className="num">{data.openingDiff < 0 ? formatINR(-data.openingDiff) : ''}</td><td className="num">{data.openingDiff > 0 ? formatINR(data.openingDiff) : ''}</td></tr>}
           <tr className="total"><td>Grand Total</td><td className="num">{formatINR(totals.dr)}</td><td className="num">{formatINR(totals.cr)}</td></tr>
         </tbody>
       </table>
@@ -322,13 +322,13 @@ export function BalanceSheet({ active }: { active: boolean }) {
         <div><table className="r"><thead><tr><th>Liabilities</th><th className="num">as at {shortDate(to)}</th></tr></thead><tbody>
           {rows(d.liabilities, -1)}
           <tr {...rowProps('pl')}><td>Profit & Loss A/c</td><td className="num">{formatINR(d.profit)}</td></tr>
-          {d.openingDiff > 0 && <tr><td><span className="tag warn">Diff. in opening balances</span></td><td className="num">{formatINR(d.openingDiff)}</td></tr>}
+          {d.openingDiff > 0 && <tr><td><span className="status warn">Diff. in opening balances</span></td><td className="num">{formatINR(d.openingDiff)}</td></tr>}
           <tr className="total"><td>Total</td><td className="num">{formatINR(d.totalLiabilities)}</td></tr>
         </tbody></table></div>
         <div><table className="r"><thead><tr><th>Assets</th><th className="num">as at {shortDate(to)}</th></tr></thead><tbody>
           {rows(d.assets, 1)}
           <tr {...rowProps('stock')}><td>Closing Stock</td><td className="num">{formatINR(d.closingStock)}</td></tr>
-          {d.openingDiff < 0 && <tr><td><span className="tag warn">Diff. in opening balances</span></td><td className="num">{formatINR(-d.openingDiff)}</td></tr>}
+          {d.openingDiff < 0 && <tr><td><span className="status warn">Diff. in opening balances</span></td><td className="num">{formatINR(-d.openingDiff)}</td></tr>}
           <tr className="total"><td>Total</td><td className="num">{formatINR(d.totalAssets)}</td></tr>
         </tbody></table></div>
       </div>

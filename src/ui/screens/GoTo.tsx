@@ -1,5 +1,5 @@
 // F10 (list of voucher types) and Alt+G (Go To), as in TallyPrime.
-import { useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Menu } from '../components/Menu';
 import { isOwner, useNav, useScreenKeys, type Nav } from '../nav';
 import { changeMyPassword } from './Settings';
@@ -103,7 +103,10 @@ export function GoTo() {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     return DESTS.filter((d) => words.every((w) => `${d.group} ${d.label}`.toLowerCase().includes(w)));
   }, [q]);
-  const list = all.filter((d) => owner || !d.owner);
+  const allowed = all.filter((d) => owner || !d.owner);
+  // With nothing typed the list is shown under its group headings; once typing starts, best matches stay in order.
+  const groups = [...new Set(DESTS.map((d) => d.group))];
+  const list = q.trim() ? allowed : [...allowed].sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group));
   const locked = q.trim() && !list.length ? all.find((d) => d.owner) : undefined;
   useScreenKeys((e) => {
     if (e.key === 'ArrowDown') { setSel((s) => Math.min(s + 1, list.length - 1)); return true; }
@@ -111,20 +114,37 @@ export function GoTo() {
     if (e.key === 'Enter') { list[sel]?.open(nav); return true; }
     return false;
   });
+  // Keep the highlighted row in view as the arrows move through a long list.
+  useEffect(() => { document.getElementById(`goto-${sel}`)?.scrollIntoView({ block: 'nearest' }); }, [sel]);
+  let lastGroup = '';
   return (
-    <div style={{ padding: 24, maxWidth: 620 }}>
-      <div className="panel" style={{ padding: 12 }}>
-        <input className="f" autoFocus aria-label="Go To" placeholder="Type a report, voucher or master…" value={q}
-          onChange={(e) => { setQ(e.target.value); setSel(0); }} style={{ width: '100%' }} />
-        <div role="listbox" aria-label="Go To list" style={{ marginTop: 8, maxHeight: 460, overflowY: 'auto' }}>
-          {list.map((d, i) => (
-            <div key={d.group + d.label} role="option" aria-selected={i === sel} className={`menu-row ${i === sel ? 'sel' : ''}`}
-              style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 8px', cursor: 'pointer', background: i === sel ? 'var(--sel, #f4c35a)' : undefined }}
-              onMouseEnter={() => setSel(i)} onClick={() => d.open(nav)}>
-              <span>{d.label}</span><span className="subtle">{d.group}</span>
-            </div>
-          ))}
-          {!list.length && <div className="subtle" style={{ padding: 8 }}>{locked ? `${locked.label} is for the Owner or Manager only.` : 'Nothing matches.'}</div>}
+    <div className="goto-wrap">
+      <div className="goto">
+        <div className="goto-search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+          <input className="f" autoFocus aria-label="Go To" placeholder="Type a report, voucher or master…" value={q}
+            onChange={(e) => { setQ(e.target.value); setSel(0); }} />
+          <kbd>Alt+G</kbd>
+        </div>
+        <div role="listbox" aria-label="Go To list" className="goto-list">
+          {list.map((d, i) => {
+            const head = !q.trim() && d.group !== lastGroup ? d.group : '';
+            lastGroup = d.group;
+            return (
+              <Fragment key={d.group + d.label}>
+                {head && <div className="goto-head" aria-hidden="true">{head}</div>}
+                <div id={`goto-${i}`} role="option" aria-selected={i === sel} className={`goto-row menu-row ${i === sel ? 'sel' : ''}`}
+                  onMouseEnter={() => setSel(i)} onClick={() => d.open(nav)}>
+                  <span>{d.label}</span><span className="g">{d.group}</span>
+                </div>
+              </Fragment>
+            );
+          })}
+          {!list.length && <div className="goto-empty">{locked ? `${locked.label} is for the Owner or Manager only.` : 'Nothing matches.'}</div>}
+        </div>
+        <div className="goto-foot" aria-hidden="true">
+          <span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> back</span>
+          <span style={{ marginLeft: 'auto' }}>{list.length} {list.length === 1 ? 'place' : 'places'}</span>
         </div>
       </div>
     </div>

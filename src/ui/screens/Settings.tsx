@@ -4,7 +4,7 @@ import { Row, Select, Text } from '../components/Field';
 import { confirmBox, promptBox } from '../components/Dialog';
 import { LinkOfficePc } from './BackupSetup';
 import { isRealOwner, ROLE_LABEL, useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle, type Nav } from '../nav';
-import { formatINR, rupeesText, shortDate, paiseOf } from '../format';
+import { formatINR, rupeesText, shortDate, paiseOf, rebaseForm } from '../format';
 
 function useSave(save: () => void | Promise<void>) {
   useScreenKeys((e) => {
@@ -22,13 +22,19 @@ export function CompanySettings() {
   // changing different settings both keep their change, and a change made meanwhile is never silently undone.
   const [base, setBase] = useState<any>(() => shown(nav.company));
   const [c, setC] = useState<any>(() => shown(nav.company));
-  const touched = useRef(false);
+  const opened = useRef<any>(base);
   useEffect(() => {
-    api.get('/api/company').then((fresh) => { setBase(shown(fresh)); if (!touched.current) setC(shown(fresh)); }).catch(() => {});
+    api.get('/api/company').then((got) => {
+      const fresh = shown(got);
+      // Fields not changed yet take the fresh value; what was typed meanwhile stays (see rebaseForm).
+      setC((cur: any) => rebaseForm(cur, opened.current, fresh));
+      opened.current = fresh;
+      setBase(fresh);
+    }).catch(() => {});
   }, []);
   const cloud = nav.meta?.host === 'cloud';
   useTitle('Company Alteration');
-  const set = (k: string) => (v: any) => { touched.current = true; setC((x: any) => ({ ...x, [k]: v })); };
+  const set = (k: string) => (v: any) => setC((x: any) => ({ ...x, [k]: v }));
   const save = useCallback(async () => {
     const out = (x: any) => {
       const { fy, ewb_rupees, ...rest } = x;
@@ -639,7 +645,7 @@ export function GstScreen({ active }: { active: boolean }) {
             <div className="card"><div className="subtle">Credit notes</div><div className="v">{g1.summary.creditNotes}</div></div>
             <div className="card"><div className="subtle">Taxable value</div><div className="v">₹{rs(g1.summary.taxable)}</div></div>
           </div>
-          {g1.missingGstin && <p className="tag bad">The company GSTIN is missing. Press F3 to add it before making the file.</p>}
+          {g1.missingGstin && <p className="callout bad">The company GSTIN is missing. Press F3 to add it before making the file.</p>}
           {g1.problems?.length > 0 && (
             <div className="panel" style={{ padding: 12, marginTop: 10 }} role="alert">
               <b>Fix these before uploading:</b>
@@ -951,19 +957,19 @@ function CloudBackup() {
         </Row>
       ) : st?.drive?.available ? (
         <>
-          {st.drive.error && <p className="tag bad" style={{ display: 'block', padding: 8 }}>The last try to connect did not work: {st.drive.error}</p>}
+          {st.drive.error && <p className="callout bad">The last try to connect did not work: {st.drive.error}</p>}
           <p className="hint">Connect the firm's Google account once. Every night's copy then goes into a "Stockwell backups" folder in its Google Drive, where you can see it. Stockwell can only see the files it puts there, nothing else in the Drive.</p>
           <div className="actions" style={{ justifyContent: 'flex-start' }}><button className="btn primary" disabled={!!busy} onClick={connectDrive}>{busy === 'drive' ? 'Opening Google…' : 'Connect Google Drive'}</button></div>
         </>
       ) : st && (
         <p className="hint">Google Drive is optional and is not switched on for this Stockwell. The office PC's hourly copy keeps the books safe; "Download the books" below gives a copy at any time.</p>
       )}
-      {st && !st.set_up && !pc?.copied && <p className="tag warn" style={{ display: 'block', padding: 8 }}>No copy of the books is kept outside Cloudflare yet. {st?.drive?.available ? 'Connect Google Drive above, or link' : 'Link'} the office PC (Backup setup steps below).</p>}
+      {st && !st.set_up && !pc?.copied && <p className="callout warn">No copy of the books is kept outside Cloudflare yet. {st?.drive?.available ? 'Connect Google Drive above, or link' : 'Link'} the office PC (Backup setup steps below).</p>}
       <div><button className="btn small" onClick={() => nav.push({ name: 'backup-setup' })}>Backup setup steps (Google Drive and the office PC)</button></div>
-      {(st?.problems ?? []).map((p: string) => <p key={p} className="tag bad" style={{ display: 'block', padding: 8 }}>{p}</p>)}
+      {(st?.problems ?? []).map((p: string) => <p key={p} className="callout bad">{p}</p>)}
       <Row label="Last nightly backup">{nav.company.last_cloud_backup ? <b>{new Date(nav.company.last_cloud_backup).toLocaleString('en-IN')}</b> : <span className={`tag ${pc?.copied ? '' : 'warn'}`}>None yet</span>}</Row>
-      <Row label="Office PC copy">{pc?.copied ? <span><b>{new Date(pc.last).toLocaleString('en-IN')}</b> <span className="subtle">on {pc.label}</span></span> : <span className="tag warn">Not linked yet</span>}</Row>
-      {nav.company.backup_error && <p className="tag bad" style={{ display: 'block', padding: 8 }}>Last backup problem: {nav.company.backup_error}</p>}
+      <Row label="Office PC copy">{pc?.copied ? <span><b>{new Date(pc.last).toLocaleString('en-IN')}</b> <span className="subtle">on {pc.label}</span></span> : <span className="status warn">Not linked yet</span>}</Row>
+      {nav.company.backup_error && <p className="callout bad">Last backup problem: {nav.company.backup_error}</p>}
       <div className="actions" style={{ justifyContent: 'flex-start' }}>
         <button className="btn primary go" disabled={!!busy || !st?.set_up} onClick={() => run(false)} autoFocus>{busy === 'now' ? 'Backing up…' : 'Back up now'}</button>
         <button className="btn" disabled={!!busy || !st?.set_up} onClick={() => run(true)}>{busy === 'drill' ? 'Backing up and checking…' : 'Back up and run a restore drill'}</button>
@@ -1028,11 +1034,11 @@ export function BackupScreen() {
   return (
     <div className="form" style={{ maxWidth: 640 }}>
       <h2>Backup</h2>
-      <Row label="Backup folder">{dir ? <b>{dir}{nav.company.backup_subfolder ? `\\${nav.company.backup_subfolder}` : ''}</b> : <span className="tag warn">Not chosen. Set it in Company settings (F3).</span>}</Row>
-      <Row label="Last backup">{nav.company.last_backup ? <b>{new Date(nav.company.last_backup).toLocaleString('en-IN')}</b> : <span className="tag warn">Never</span>}</Row>
-      <Row label="Cloud folder">{nav.company.cloud_backup_dir ? <b>{nav.company.cloud_backup_dir}</b> : <span className="tag warn">Not set. Set it in Company settings (F3).</span>}</Row>
-      {nav.company.cloud_backup_dir && <Row label="Last cloud backup">{nav.company.last_cloud_backup ? <b>{new Date(nav.company.last_cloud_backup).toLocaleString('en-IN')}</b> : <span className="tag warn">Never</span>}</Row>}
-      {nav.company.backup_error && <p className="tag bad" style={{ display: 'block', padding: 8 }}>Last backup problem: {nav.company.backup_error}</p>}
+      <Row label="Backup folder">{dir ? <b>{dir}{nav.company.backup_subfolder ? `\\${nav.company.backup_subfolder}` : ''}</b> : <span className="status warn">Not chosen. Set it in Company settings (F3).</span>}</Row>
+      <Row label="Last backup">{nav.company.last_backup ? <b>{new Date(nav.company.last_backup).toLocaleString('en-IN')}</b> : <span className="status warn">Never</span>}</Row>
+      <Row label="Cloud folder">{nav.company.cloud_backup_dir ? <b>{nav.company.cloud_backup_dir}</b> : <span className="status warn">Not set. Set it in Company settings (F3).</span>}</Row>
+      {nav.company.cloud_backup_dir && <Row label="Last cloud backup">{nav.company.last_cloud_backup ? <b>{new Date(nav.company.last_cloud_backup).toLocaleString('en-IN')}</b> : <span className="status warn">Never</span>}</Row>}
+      {nav.company.backup_error && <p className="callout bad">Last backup problem: {nav.company.backup_error}</p>}
       <p className="hint">Stockwell backs up by itself on the main PC {Number(nav.company.backup_every_hours) ? `every ${nav.company.backup_every_hours} hours` : 'once a day'} and when it closes. Each copy is checked after it is made. Each folder keeps the last 30 copies plus one per month for two years.
         {!nav.company.backup_dir && ' The copies are on this same hard disk now; choose a pen drive or a Google Drive folder in Company settings so a dead disk does not take the books with it.'}</p>
       <div className="actions" style={{ justifyContent: 'flex-start' }}>

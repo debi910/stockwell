@@ -6,6 +6,7 @@ import { enterNext } from '../components/Field';
 import { confirmBox } from '../components/Dialog';
 import { isOwner, useBooksVersion, useKeyBar, useNav, useScreenKeys, useTitle, useUnsaved, keyName } from '../nav';
 import { VOUCHER_LABEL, computeBill, drCr, focusNext, formatINR, isIntraState, parseDate, rateOn, rupeesText, schemeFreeQty, shortDate, paiseOf } from '../format';
+import { Skeleton } from '../components/Skeleton';
 
 const INVENTORY = ['sales', 'purchase', 'credit_note', 'debit_note', 'sales_order', 'purchase_order', 'rejection_in', 'rejection_out', 'delivery_note', 'receipt_note'];
 /** Types that post to ledgers (orders, notes and rejections only move stock or nothing). */
@@ -708,7 +709,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
     { key: 'Alt+R', label: 'Party narration', hidden: true, run: () => retrieveNarration(true) },
   ], [save, target, inventory, type, id, number, last, mode, optional, pdc, books, loadedVoucher, owner]);
 
-  if (!loaded) return <div className="empty-state">Loading…</div>;
+  if (!loaded) return <Skeleton kind="form" />;
 
   const partyOptions = ledgers
     .filter((l) => ['Sundry Debtors', 'Sundry Creditors', 'Cash-in-Hand', 'Bank Accounts'].includes(l.group_name) || l.bill_wise)

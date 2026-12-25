@@ -438,11 +438,13 @@ export class Directory extends DurableObject<CloudEnv> {
   /** The customer a PC copy key belongs to (and notes its use), or null. A paused customer gets nothing. */
   async copyKeyCustomer(key: string): Promise<string | null> {
     if (typeof key !== 'string' || !/^swc_[0-9a-f]{48}$/.test(key)) return null;
-    const r = this.sql.exec(`SELECT id, customer FROM copy_keys WHERE hash=?`, await sha256(key)).toArray()[0];
+    const r = this.sql.exec(`SELECT id, customer, last_used FROM copy_keys WHERE hash=?`, await sha256(key)).toArray()[0];
     if (!r) return null;
     const c = this.customerRow(String(r.customer));
     if (!c || licenceOf(c).state === 'paused') return null;
-    this.sql.exec(`UPDATE copy_keys SET last_used=? WHERE id=?`, new Date().toISOString(), r.id);
+    // Noted at most every 10 minutes: the PC asks for the bill numbers every minute, and each write costs.
+    const now = new Date();
+    if (!r.last_used || now.getTime() - Date.parse(String(r.last_used)) >= 10 * 60_000) this.sql.exec(`UPDATE copy_keys SET last_used=? WHERE id=?`, now.toISOString(), r.id);
     return String(r.customer);
   }
 

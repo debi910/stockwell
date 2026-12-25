@@ -25,3 +25,14 @@ export function focusNext(from: HTMLElement | null, back = false) {
   const next = els[i + (back ? -1 : 1)];
   next?.focus();
 }
+
+/**
+ * A settings form that opened with the company as this screen last knew it, and then got the fresh one from the
+ * server: fields the person has not changed yet take the fresh value, and what they did change stays. Without this,
+ * typing before the fresh copy arrived would send every stale field as a "change" and undo someone else's save.
+ */
+export function rebaseForm<T extends Record<string, unknown>>(current: T, opened: T, fresh: T): T {
+  const out: Record<string, unknown> = { ...fresh };
+  for (const k of Object.keys(current)) if (String(current[k] ?? '') !== String(opened[k] ?? '')) out[k] = current[k];
+  return out as T;
+}

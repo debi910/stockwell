@@ -167,6 +167,13 @@ async function pcCopy(req: Request, url: URL, env: CloudEnv): Promise<Response> 
     const pc = await dir.copyKeyMark(auth.slice(7).trim());
     return json(200, { companies: companies.map((c) => ({ id: c.id, name: c.name })), ...(pc ? { pc } : {}) });
   }
+  if (url.pathname === '/api/copy/numbers') {
+    // Every minute or so: the next number of each bill series, so that bills made on the PC without internet
+    // continue the same series (S/2026-27/106) right where the cloud is.
+    const out: Record<string, Record<string, number>> = {};
+    await Promise.all(companies.map(async (c) => { out[c.id] = await companyOf(env, c.id).seriesNext(c.id); }));
+    return json(200, { numbers: out });
+  }
   const m = /^\/api\/copy\/companies\/(\d{6})$/.exec(url.pathname);
   if (!m || !companies.some((c) => c.id === m[1])) return json(404, { error: 'That company was not found.' });
   const bytes = await companyOf(env, m[1]).packed(m[1]);
