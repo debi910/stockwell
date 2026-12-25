@@ -70,6 +70,10 @@ async function pick(p: Page, name: string, text: string) {
   await field(p, name).fill(text);
   await p.locator('.picker .opt.sel').filter({ hasText: new RegExp(text, 'i') }).first().waitFor();
   await p.keyboard.press('Enter');
+  // The screen moves the cursor to the next field a moment after Enter (as for a person). Wait for that, so the
+  // next step's typing cannot land in a field the cursor is just leaving or arriving at (a slow machine).
+  await p.waitForFunction((n) => document.activeElement?.getAttribute('aria-label') !== n, name, { timeout: 3000 }).catch(() => {});
+  await p.waitForTimeout(50);
 }
 async function switchTo(p: Page, companyName: string) {
   await p.keyboard.press('Alt+F3');

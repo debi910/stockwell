@@ -80,20 +80,20 @@ async function home(page: Page) {
 }
 async function pick(page: Page, label: string, text: string) {
   const option = page.locator('.picker .opt.sel').filter({ hasText: new RegExp(text, 'i') }).first();
-  // Playwright jumps straight into the field, unlike a person who arrives there with Enter: on a slow machine the
-  // previous pick can still move the cursor on (to the next field) just after, closing this list. Then type again.
-  for (let i = 0; ; i++) {
-    await vis(page, label).click();
-    await vis(page, label).fill(text);
-    try { await option.waitFor({ timeout: 4000 }); break; } catch (e) { if (i === 2) throw e; }
-  }
+  await vis(page, label).fill(text);
+  await option.waitFor();
   await page.keyboard.press('Enter');
+  // The screen moves the cursor to the next field a moment after Enter (as for a person). Wait for that, so the
+  // next step's typing cannot land in a field the cursor is just leaving or arriving at (a slow machine).
+  await page.waitForFunction((n) => document.activeElement?.getAttribute('aria-label') !== n, label, { timeout: 3000 }).catch(() => {});
+  await page.waitForTimeout(50);
 }
 /** The company details (GET /api/company) reach this screen 1.5 seconds late, as on a slow line. */
 async function slowCompany(page: Page) {
   await page.route('**/api/company', async (r) => {
     if (r.request().method() === 'GET') await new Promise((x) => setTimeout(x, 1500));
-    await r.continue();
+    // Let go of meanwhile (unroute): Playwright has already sent it on.
+    await r.continue().catch(() => {});
   });
 }
 /** F8 and fill a one-line bill (not saved). */
