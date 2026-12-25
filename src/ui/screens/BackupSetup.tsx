@@ -9,6 +9,7 @@ import { todayISO } from '../format';
 const putOff = () => { try { localStorage.setItem('stockwell-backup-setup-later', todayISO()); } catch { /* storage blocked */ } };
 import { confirmBox } from '../components/Dialog';
 import { isRealOwner, useNav, useTitle } from '../nav';
+import { Skeleton } from '../components/Skeleton';
 
 interface SetupState {
   drive: { available: boolean; connected: boolean; email: string };
@@ -40,7 +41,7 @@ export function BackupSetup({ active }: { active: boolean }) {
   };
 
   if (err) return <div className="empty-state" role="alert">{err}</div>;
-  if (!st) return <div className="empty-state">Loading…</div>;
+  if (!st) return <Skeleton kind="form" />;
   const steps = (st.drive.connected ? 1 : 0) + (st.pc.copied ? 1 : 0);
   return (
     <div className="setup-wizard">

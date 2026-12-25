@@ -6,6 +6,7 @@ import { enterNext } from '../components/Field';
 import { confirmBox } from '../components/Dialog';
 import { keyName, useKeyBar, useNav, useScreenKeys, useTitle } from '../nav';
 import { VOUCHER_LABEL, formatINR, parseDate, rupeesText, shortDate, paiseOf } from '../format';
+import { Skeleton } from '../components/Skeleton';
 
 interface Line { key: number; itemId: number | null; batchId: number | null; batchNo: string; qty: string; rate: string; dir: 'in' | 'out'; godownId: number }
 let seq = 1;
@@ -105,7 +106,7 @@ export function StockVoucherForm({ type, id, active }: { type: 'stock_journal' |
   });
   useKeyBar([{ key: 'Ctrl+A', label: 'Accept', run: save }, { key: 'Ctrl+D', label: 'Remove line' }], [save]);
 
-  if (!loaded) return <div className="empty-state">Loading…</div>;
+  if (!loaded) return <Skeleton kind="form" />;
   const options = items.map((i) => ({ id: i.id, label: i.name, meta: `${i.stock} ${i.unit}` }));
   const value = filled.reduce((a, l) => a + Math.round(Number(l.qty) * paiseOf(l.rate || 0)) * (l.dir === 'in' ? 1 : -1), 0);
 

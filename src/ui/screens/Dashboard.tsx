@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { formatINR } from '../../core/money';
 import { useBooksVersion, useKeyBar, useNav, useTitle } from '../nav';
+import { Skeleton } from '../components/Skeleton';
 
 const rs = (p: number) => `₹${formatINR(p)}`;
 const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
@@ -23,7 +24,7 @@ export function Dashboard({ active }: { active: boolean }) {
     { key: 'Alt+O', label: 'Outstandings', run: () => nav.push({ name: 'outstanding', props: { kind: 'receivable' } }) },
   ], []);
   if (err) return <div className="empty-state" role="alert">{err}</div>;
-  if (!d) return <div className="empty-state">Loading…</div>;
+  if (!d) return <Skeleton kind="cards" />;
   return (
     <div className="report dashboard">
       <div className="dash-hello">

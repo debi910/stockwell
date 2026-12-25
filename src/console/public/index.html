@@ -6,6 +6,7 @@
 <title>Stockwell: billing, GST and stock for distributors</title>
 <meta name="description" content="Tally-style billing, GST files, stock and payment reminders for distributors and wholesalers. Runs in the browser, on your own free Cloudflare account." />
 <link rel="icon" href="./logo.svg" />
+<link rel="preload" href="./fonts/inter-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="stylesheet" href="./site.css" />
 <script src="./site.js" defer></script>
 </head>
@@ -21,11 +22,9 @@
 </header>
 
 <section class="hero">
-  <div class="glow g1" aria-hidden="true"></div>
-  <div class="glow g2" aria-hidden="true"></div>
   <div class="hero-text">
     <p class="eyebrow reveal">For distributors and wholesalers</p>
-    <h1 class="reveal">Billing, GST and stock,<br /><span class="shine">the Tally way, in your browser.</span></h1>
+    <h1 class="reveal">Billing, GST and stock,<br /><span class="accent">the Tally way, in your browser.</span></h1>
     <p class="lead reveal">Bills with the keys your staff already know, GST files ready to upload, stock by batch and expiry, and payment reminders that go out by themselves. Your own copy, on your own free Cloudflare account.</p>
     <div class="cta reveal">
       <a class="btn primary big" href="./register">Register your business <span class="arrow" aria-hidden="true">→</span></a>
@@ -41,7 +40,8 @@
   <!-- A picture of Stockwell at work: a bill is typed, totalled, saved and sent. Drawn in HTML, animated by site.js. -->
   <div class="stage" aria-hidden="true">
     <div class="win">
-      <div class="win-bar"><span></span><span></span><span></span><b>Sales voucher</b><kbd>F8</kbd></div>
+      <div class="win-bar"><img src="./logo.svg" alt="" width="16" height="16" /><b>Stockwell</b><span class="win-co">Samal Distributors</span><kbd>F8</kbd></div>
+      <div class="win-title">Sales Voucher Creation</div>
       <div class="win-body">
         <div class="bill-head"><div><small>Party</small><b class="typed" data-text="Ramesh Stores, Cuttack"></b></div><div class="r"><small>Bill no.</small><b>S/1042</b><span class="saved"><span class="dot"></span>Saved</span></div></div>
         <table class="bill">
@@ -101,15 +101,18 @@
 </section>
 
 <section class="features" id="features">
+  <span class="kicker reveal">Features</span>
   <h2 class="reveal">Everything the counter needs, nothing it doesn't</h2>
-  <div class="grid">
-    <div class="feat reveal">
+  <div class="grid bento">
+    <div class="feat reveal wide">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M6 10h1M10 10h1M14 10h1M18 10h1M6 14h12"/></svg>
-      <h3>Tally keys, no retraining</h3><p>F8 for sales, F9 purchase, F5 receipt, Alt+C to create on the fly. Gateway, Day Book and reports are where staff expect them.</p>
+      <h3>Tally keys, no retraining</h3><p>F8 for sales, F9 purchase, F6 receipt, Alt+C to create on the fly. Gateway, Day Book and reports are where staff expect them.</p>
+      <div class="keys-demo" aria-hidden="true"><span><kbd>F8</kbd>Sales</span><span><kbd>F9</kbd>Purchase</span><span><kbd>F5</kbd>Payment</span><span><kbd>F6</kbd>Receipt</span><span><kbd>Alt+C</kbd>Create</span><span><kbd>Ctrl+A</kbd>Save</span></div>
     </div>
-    <div class="feat reveal">
+    <div class="feat reveal wide">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13l2 2 4-4"/></svg>
       <h3>GST done the free way</h3><p>GSTR-1 and GSTR-3B files, e-Way Bill JSON and HSN summary, made from your bills and ready to upload on the portal.</p>
+      <div class="files-demo" aria-hidden="true"><span><i>JSON</i>GSTR-1 · December</span><span><i>JSON</i>GSTR-3B · December</span><span><i>JSON</i>e-Way Bill · S/1042</span></div>
     </div>
     <div class="feat reveal">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l9-5 9 5-9 5z"/><path d="M3 8v8l9 5 9-5V8M12 13v8"/></svg>
@@ -123,14 +126,21 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 010 7M18 14.8c1.8.8 3 2.6 3.5 5.2"/></svg>
       <h3>The right access for each person</h3><p>Owner, Manager and Billing operator logins, two-step login, and a list of who logged in and when.</p>
     </div>
-    <div class="feat reveal">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.3 8-8 9-4.7-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
-      <h3>Backed up every night</h3><p>An encrypted copy goes to your Google Drive. The office PC keeps a copy too, and bills offline when the internet drops.</p>
+    <div class="feat reveal full">
+      <div>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.3 8-8 9-4.7-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
+        <h3>Backed up every night</h3><p>An encrypted copy goes to your Google Drive. The office PC keeps a copy too, and bills offline when the internet drops.</p>
+      </div>
+      <ul class="backup-demo" aria-hidden="true">
+        <li><span class="ok-dot"></span><b>Google Drive</b><small>every night, 2:00 am</small></li>
+        <li><span class="ok-dot"></span><b>Office PC</b><small>every hour, works offline</small></li>
+      </ul>
     </div>
   </div>
 </section>
 
 <section class="how" id="how">
+  <span class="kicker reveal">How it works</span>
   <h2 class="reveal">Start billing today</h2>
   <ol class="steps-line">
     <li class="reveal"><span class="n">1</span><b>Register</b><p>Give your business's name and make a free Cloudflare account. Stockwell is put on it for you.</p></li>
@@ -141,8 +151,8 @@
 </section>
 
 <footer>
-  <span><img src="./logo.svg" alt="" width="18" height="18" /> Stockwell</span>
-  <a href="./console">Stockwell team</a>
+  <span><img src="./logo.svg" alt="" width="18" height="18" /> Stockwell <span class="muted">· billing, GST and stock for distributors</span></span>
+  <nav><a href="#features">Features</a><a href="#how">How it works</a><a href="./register">Register</a><a href="./console">Stockwell team</a></nav>
 </footer>
 </body>
 </html>

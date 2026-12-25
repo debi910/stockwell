@@ -8,6 +8,7 @@ import { Row, Text, YesNo } from '../components/Field';
 import { confirmBox } from '../components/Dialog';
 import { isOwner, useNav, useTitle } from '../nav';
 import { formatINR, paiseOf, rupeesText } from '../format';
+import { Skeleton } from '../components/Skeleton';
 
 const TWO_STEP_URL = 'https://myaccount.google.com/signinoptions/twosv';
 const APP_PASSWORD_URL = 'https://myaccount.google.com/apppasswords';
@@ -101,7 +102,7 @@ export function EmailAlerts({ active }: { active: boolean }) {
   useEffect(() => { if (active) load(); }, [active, load]);
 
   if (err) return <div className="empty-state" role="alert">{err}</div>;
-  if (!st || !f) return <div className="empty-state">Loading…</div>;
+  if (!st || !f) return <Skeleton kind="form" />;
   if (!st.available) return <div className="empty-state">Email alerts are for the firm's own companies.</div>;
   if (!manage) return <div className="empty-state">{st.connected ? `Payment reminders go from ${st.address}. An Owner or Manager changes the email settings.` : 'An Owner or Manager connects the firm\'s Gmail here.'}</div>;
   if (!st.connected) return <div className="form" style={{ maxWidth: 760 }}><ConnectGmail onDone={load} /></div>;
