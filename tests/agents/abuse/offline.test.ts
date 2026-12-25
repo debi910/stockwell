@@ -95,7 +95,7 @@ describe.runIf(onCloud)('abuse: office PC offline vs the cloud', () => {
     expect(new Set(made).size).toBe(4);
     pc1.sync!.online = true; pc2.sync!.online = true;
     const [r1, r2] = await Promise.all([pc1.sync!.push(), pc2.sync!.push()]);
-    expect(r1.sent + r2.sent, JSON.stringify({ r1, r2 })).toBe(8);
+    expect(r1.sent + r2.sent, JSON.stringify({ r1, r2, e: [...pc1.sync!.status().recent, ...pc2.sync!.status().recent].filter((x) => x.state !== "sent") })).toBe(8);
     const sales = (await dayBook(today, today)).filter((v) => v.type === 'sales' && !v.optional);
     const nums = sales.map((v) => Number(v.number.split('/')[2])).sort((a, b) => a - b);
     expect(new Set(nums).size).toBe(nums.length);

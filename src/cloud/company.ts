@@ -548,8 +548,15 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
    * A bill that is refused now (say, a party's credit was used up online meanwhile) is not lost: it is kept as an
    * optional voucher (outside the books, Ctrl+L) with the reason, for an Owner or Manager to check and make regular.
    */
+  /**
+   * Offline entries are saved one at a time: two office PCs sending at the same moment would otherwise both be given
+   * the series' next number (the save itself waits between picking the number and writing the bill).
+   */
+  private offlineQueue: Promise<unknown> = Promise.resolve();
   async offlineSave(id: string, origin: string, o: OfflineEntry): Promise<string> {
-    return JSON.stringify(await this.offlineSaving(id, origin, o));
+    const run = this.offlineQueue.then(() => this.offlineSaving(id, origin, o));
+    this.offlineQueue = run.catch(() => undefined);
+    return JSON.stringify(await run);
   }
   private async offlineSaving(id: string, origin: string, o: OfflineEntry): Promise<{ status: number; body: any; kept?: { id: number; number: string } }> {
     if (!this.exists()) return { status: 404, body: { error: 'That company was not found.' } };
@@ -672,7 +679,6 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
         } catch { /* the save below gives the reason */ }
       }
     }
-    const renumberedFrom = o.renumberedFrom ?? '';
     const token = site.users.sessionFor(user!.name);
     if (!token) return { status: 403, body: { error: 'Could not log in as the person who made it.' } };
     const path = o.kind === 'voucher' ? '/api/vouchers' : o.kind === 'ledger' ? '/api/ledgers' : '/api/items';
@@ -686,8 +692,19 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
         headers: { 'content-type': 'application/json', origin, 'x-stockwell-company': id, cookie: `${cookieName(id)}=${token}` },
         body: JSON.stringify(o.input),
       });
-      const res = await offlineMadeOn.run(madeOn, () => this.fetch(req));
-      const body = await res.json().catch(() => ({ error: `Stockwell Cloud answered ${res.status}.` })) as any;
+      const send = (input: Record<string, unknown>) => offlineMadeOn.run(madeOn, () => this.fetch(new Request(req.url, { method: 'POST', headers: req.headers, body: JSON.stringify(input) })));
+      let res = await send(o.input);
+      let body = await res.json().catch(() => ({ error: `Stockwell Cloud answered ${res.status}.` })) as any;
+      // A bill made online took the number in the moment between picking it and saving: the next free one, once.
+      const printed = o.kind === 'voucher' && typeof o.input.number === 'string' ? regularNumber(String(o.input.type) as VoucherType, o.input.number) : null;
+      if (!res.ok && printed && /already used/i.test(String(body?.error ?? '')) && o.input.optional !== true) {
+        const was = String(o.input.number);
+        const next = books.nextNumber(String(o.input.type) as VoucherType, String(o.input.date)).number;
+        o = { ...o, input: { ...o.input, number: next }, renumberedFrom: o.renumberedFrom || was };
+        res = await send(o.input);
+        body = await res.json().catch(() => ({ error: `Stockwell Cloud answered ${res.status}.` })) as any;
+      }
+      const renumberedFrom = o.renumberedFrom ?? '';
       if (res.ok && renumberedFrom && body?.id) {
         books.audit('voucher', body.id, 'offline-renumbered', { by: user!.name, from: renumberedFrom, to: body.number });
         body.renumberedFrom = renumberedFrom;
