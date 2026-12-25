@@ -48,7 +48,8 @@ async function fillBill(qty: string, item = 'Lux') {
   await field('Quantity 1').press('Enter');
 }
 
-describe('a careless clerk on the Sales screen', () => {
+// Screens run in the cloud test round (npm run test:cloud), which has a browser, as the other screen tests here.
+describe.runIf(onCloud)('a careless clerk on the Sales screen', () => {
   beforeAll(async () => {
     srv = await startServer({ name: 'abuse-screen', company: 'Screen Abuse Distributors' });
     if (onCloud) {
