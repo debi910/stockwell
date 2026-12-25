@@ -3,7 +3,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
-import { Books, BooksError } from '../server/books';
+import { Books, BooksError, regularNumber, type VoucherType } from '../server/books';
 import { setupBooks } from '../server/schema';
 import { DurableSqlDb, type DurableStorageLike } from '../server/sql/durable';
 import { Users, type Role } from '../server/users';
@@ -556,19 +556,41 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       const rest: Record<string, unknown> = { ...o.input };
       delete rest.number;
       const v = site.books.createVoucher({ ...rest, optional: true, narration } as never) as unknown as { id: number; number: string };
+      // A bill printed offline with a number of the regular series (S/2026-27/106) keeps that number while it waits,
+      // so no other bill is given it meanwhile: two different bills never go out with the same number.
+      const printed = typeof o.input.number === 'string' ? o.input.number : '';
+      if (printed && printed !== v.number && regularNumber(String(o.input.type) as VoucherType, printed)
+        && !site.books.db.prepare(`SELECT 1 FROM vouchers WHERE type=? AND number=? COLLATE NOCASE`).get(String(o.input.type), printed)) {
+        site.books.db.prepare(`UPDATE vouchers SET number=? WHERE id=? AND optional=1`).run(printed, v.id);
+        v.number = printed;
+      }
       site.books.audit('voucher', v.id, 'offline-kept-optional', { by: who, number: o.input.number ?? '', why });
       return { id: v.id, number: v.number };
     };
     // What an office PC sends is a day's work made while the internet was down: dated in the last few days, and
-    // numbered in an office PC's own series (SX…/…) or not at all. Anything else (an old date, a regular number) is
-    // not taken into the books on the key's word alone: it is kept as an optional voucher for an Owner to check.
+    // numbered in the regular series (S/2026-27/106, continued on the PC), in an older PC's own series (SXA/…/1) or
+    // not at all. Anything else (an old date, a number typed by hand) is not taken into the books on the key's word
+    // alone: it is kept as an optional voucher for an Owner to check.
+    let renumberedFrom = '';
     if (o.kind === 'voucher') {
       const date = String(o.input.date ?? '');
       const num = o.input.number === undefined || o.input.number === null ? '' : String(o.input.number);
+      const regular = num ? regularNumber(String(o.input.type) as VoucherType, num) : null;
       const odd = !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < addDays(todayISO(), -OFFLINE_BACK_DAYS) ? `It is dated ${date || 'without a date'}, more than ${OFFLINE_BACK_DAYS} days back for an entry made without internet.`
-        : num && !/^[A-Z]{1,4}X[A-Z]?\//.test(num) ? `Its number ${num} is not in an office PC's own series.` : '';
+        : num && !regular && !/^[A-Z]{1,4}X[A-Z]?\//.test(num) ? `Its number ${num} is not in the regular series or an office PC's own series.` : '';
       if (odd) {
         try { return { status: 400, body: { error: odd }, kept: keep(o.user || 'someone', odd) }; } catch (e) { return { status: 400, body: { error: `${odd} ${(e as Error).message}` } }; }
+      }
+      // The PC continued the regular series from the last number it knew. If the cloud has given that number to
+      // another bill meanwhile (someone billed online during the outage, or on a second PC), this bill takes the
+      // series' next free number instead, so there is never a clash or a gap; the PC then asks for a reprint.
+      // (A repeat of a send that was already saved is left alone: the books return the first save.)
+      const again = typeof o.input.clientKey === 'string' && o.input.clientKey && site.books.db.prepare(`SELECT 1 FROM vouchers WHERE client_key=?`).get(o.input.clientKey.slice(0, 64));
+      if (regular && !again && o.input.optional !== true) {
+        try {
+          const next = site.books.nextNumber(String(o.input.type) as VoucherType, date).number;
+          if (next !== num) { o = { ...o, input: { ...o.input, number: next } }; renumberedFrom = num; }
+        } catch { /* the save below gives the reason */ }
       }
     }
     const user = site.users.list().find((u) => u.name === o.user && u.active);
@@ -606,6 +628,11 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       });
       const res = await this.fetch(req);
       const body = await res.json().catch(() => ({ error: `Stockwell Cloud answered ${res.status}.` })) as any;
+      if (res.ok && renumberedFrom && body?.id) {
+        site.books.audit('voucher', body.id, 'offline-renumbered', { by: user.name, from: renumberedFrom, to: body.number });
+        body.renumberedFrom = renumberedFrom;
+      }
+      if (!res.ok && renumberedFrom) o = { ...o, input: { ...o.input, number: renumberedFrom } };
       if (res.ok || o.kind !== 'voucher' || res.status >= 500 || ['licence-paused', 'licence-ended', 'moved'].includes(body?.code)) return { status: res.status, body };
       // Refused: keep it as an optional voucher with the reason, made directly (it does not touch the books).
       try {
@@ -614,6 +641,13 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     } finally {
       site.users.logout(token);
     }
+  }
+
+  /** The next number of each regular series, for an office PC to continue from if the internet goes (see seriesNext). */
+  async seriesNext(id: string): Promise<Record<string, number>> {
+    if (!this.exists()) return {};
+    const today = todayISO();
+    return this.open(id).books.seriesNext([...new Set([today, addDays(today, -OFFLINE_BACK_DAYS)])]);
   }
 
   async packed(id: string, key?: string): Promise<Uint8Array> {

@@ -70,6 +70,10 @@ async function pick(p: Page, name: string, text: string) {
   await field(p, name).fill(text);
   await p.locator('.picker .opt.sel').filter({ hasText: new RegExp(text, 'i') }).first().waitFor();
   await p.keyboard.press('Enter');
+  // The screen moves the cursor to the next field a moment after Enter (as for a person). Wait for that, so the
+  // next step's typing cannot land in a field the cursor is just leaving or arriving at (a slow machine).
+  await p.waitForFunction((n) => document.activeElement?.getAttribute('aria-label') !== n, name, { timeout: 3000 }).catch(() => {});
+  await p.waitForTimeout(50);
 }
 async function switchTo(p: Page, companyName: string) {
   await p.keyboard.press('Alt+F3');
@@ -475,7 +479,7 @@ describe.runIf(onCloud)('companies agent: several companies, their people, the o
     });
 
     let sx: Record<string, any> = {};
-    it('bills offline on two counters while the online operator bills on the cloud; numbers do not clash and stock is right', async () => {
+    it('bills offline on two counters while the online operator bills on the cloud; each bill ends up with its own number of the one series, and stock is right', async () => {
       const tara1 = await pcLogin(pc1, A, 'Tara', 'tara-pass-1');
       const mina2 = await pcLogin(pc2, A, 'Mina', 'mina-pass-1');
       const bina1 = await pcLogin(pc1, B, 'Bina', 'bina-pass-1');
@@ -492,20 +496,27 @@ describe.runIf(onCloud)('companies agent: several companies, their people, the o
       expect(online.number).toMatch(new RegExp(`^S/${fy.replace('-', '\\-')}/\\d+$`));
       // Internet back on both counters.
       for (const pc of [pc1, pc2]) { pc.sync!.online = true; await pc.sync!.sync(); }
-      const st2 = pc2.sync!.status().recent.find((r: any) => r.number === sx.pc2);
-      console.log('PC2 OUTBOX', JSON.stringify(st2), 'PC1', JSON.stringify(pc1.sync!.status().recent.find((r: any) => r.number === sx.pc1)));
+      // Both counters carried on the same series from the same place, so they printed the same number (the screen
+      // asks to bill on one PC at a time); online took it too. Each bill moves to its own number when it goes up.
+      expect(sx.pc1).toBe(sx.pc2);
+      const r1 = pc1.sync!.status().recent.find((r: any) => r.number === sx.pc1 && r.user === 'Tara')!;
+      const r2 = pc2.sync!.status().recent.find((r: any) => r.number === sx.pc2 && r.user === 'Mina')!;
+      expect([r1.state, r2.state]).toEqual(['sent', 'sent']);
       const book = await dayBook(owner, A);
       const regular = book.filter((v) => !v.optional && v.type === 'sales');
       const nums = regular.map((v) => v.number);
       expect(new Set(nums).size).toBe(nums.length);
-      // Both counters' bills are in the books as regular bills, with the numbers printed on them.
-      expect(nums).toEqual(expect.arrayContaining([sx.pc1, sx.pc2, online.number]));
-      expect(sx.pc1, 'two office PCs offline gave the same bill number').not.toBe(sx.pc2);
+      // Both counters' bills are in the books as regular bills, each with its own number, and the counters whose
+      // printed number went to another bill show the new one, to reprint.
+      expect(nums).toEqual(expect.arrayContaining([r1.cloudNumber, r2.cloudNumber, online.number]));
+      expect(new Set([r1.cloudNumber, r2.cloudNumber, online.number]).size, JSON.stringify({ r1, r2, online: online.number, nums })).toBe(3);
+      expect(r1.cloudNumber !== sx.pc1 && r2.cloudNumber !== sx.pc2).toBe(true);
+      sx = { pc1: r1.cloudNumber!, pc2: r2.cloudNumber!, b: sx.b };
       const stockA = (await ok(as(owner, 'GET', '/api/items', A))).find((x: any) => x.id === ids[A].item).stock;
       expect(stockA).toBe(stockA0 - 2 - 3 - 1);
       // Agencies' offline bill went into Agencies, not Traders.
       expect((await dayBook(owner, B)).map((v) => v.number)).toContain(sx.b);
-      expect(book.map((v) => v.number).filter((n) => n === sx.b && sx.b !== sx.pc1 && sx.b !== sx.pc2)).toEqual([]);
+      // (and not into Traders: Traders' stock above fell only by its own three bills.)
     }, 120_000);
 
     it('a bill made offline by someone disabled online meanwhile is not lost: it is kept as an optional voucher with the reason', async () => {
@@ -520,7 +531,7 @@ describe.runIf(onCloud)('companies agent: several companies, their people, the o
       const st = pc1.sync!.status();
       const mine = st.recent.find((r: any) => r.number === s.body.number);
       const book = await dayBook(owner, A);
-      const inCloud = book.find((v) => (v.number === s.body.number) || (v.optional && /tara offline|numbered SX/.test(v.narration ?? '') && (v.narration ?? '').includes(s.body.number)));
+      const inCloud = book.find((v) => (v.number === s.body.number) || (v.optional && /tara offline|numbered S/.test(v.narration ?? '') && (v.narration ?? '').includes(s.body.number)));
       // Restore for later tests (and refresh the PC's copy so Tara can log in there again).
       await ok(as(owner, 'PUT', `/api/users/${await userId(A, 'Tara')}`, A, { active: true }));
       await pc1.sync!.sync();

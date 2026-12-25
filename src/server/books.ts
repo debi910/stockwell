@@ -133,6 +133,14 @@ export interface InventoryLineInput {
 export interface TaxLineInput { ledgerId: number; amount: number; gstRate?: number; hsn?: string; taxability?: string }
 export interface ChargeLineInput { ledgerId: number; amount: number }
 
+/** A number of a voucher type's regular series (S/2026-27/106): its financial year and place, or null. */
+export function regularNumber(type: VoucherType, number: string): { fy: string; n: number } | null {
+  const vt = VOUCHER_TYPES[type];
+  if (!vt || !Object.prototype.hasOwnProperty.call(VOUCHER_TYPES, type) || vt.memo) return null;
+  const m = /^([A-Z]+)\/(\d{4}-\d{2})\/([1-9]\d{0,8})$/.exec(String(number ?? ''));
+  return m && m[1] === vt.prefix ? { fy: m[2], n: Number(m[3]) } : null;
+}
+
 export interface BillAllocation { ref: string; amount: number; kind?: 'agst' | 'onacc' | 'new' }
 
 export interface VoucherInput {
@@ -1052,6 +1060,19 @@ export class Books {
   }
 
   // ---------- vouchers ----------
+  /**
+   * The next number of each regular series (sales, receipts, …) for the financial years of the given dates, as
+   * "type fy" -> number: what an office PC working without internet continues from (see src/server/offline.ts).
+   */
+  seriesNext(dates: string[]): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const date of dates) {
+      const fy = financialYear(date).label;
+      for (const type of Object.keys(VOUCHER_TYPES) as VoucherType[]) if (!VOUCHER_TYPES[type].memo) out[`${type} ${fy}`] = this.nextNumber(type, date).seq;
+    }
+    return out;
+  }
+
   nextNumber(type: VoucherType, date: string): { number: string; seq: number } {
     if (!VOUCHER_TYPES[type] || !Object.prototype.hasOwnProperty.call(VOUCHER_TYPES, type)) fail(`Unknown voucher type ${type}.`);
     const fy = financialYear(date);
@@ -1431,7 +1452,7 @@ export class Books {
     else {
       // New voucher, one moved into another financial year, or an optional one made regular: next number of the series.
       numbering = this.nextNumber(type, input.date);
-      // A number typed in another form (or an office PC's offline series, SX/…) is not part of the regular series:
+      // A number typed in another form (or an older office PC's offline series, SX/…) is not part of the regular series:
       // it must not use up the series' next number, or the series would have a gap.
       if (typed && (!existing || typed !== existing.number) && !typed.startsWith('OPT/') && typed !== numbering.number) numbering = { number: typed, seq: 0 };
     }

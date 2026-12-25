@@ -195,11 +195,15 @@ function watchInternet() {
     if (closing || !config?.url) return;
     const ok = await reachable(config.url);
     if (sync) sync.online = ok;
+    const wasDown = misses > 0;
     misses = ok ? 0 : misses + 1;
     if (!ok && misses === 2 && showing === 'cloud') {
       await showLocal('Stockwell Cloud cannot be reached, so Stockwell has opened the copy of the books kept on this PC. Log in with your usual name and password. New bills, receipts and parties made here go up to Stockwell Cloud by themselves when the internet is back.');
     }
-    if (ok && sync) sync.sync().catch(() => {});
+    // Back from a miss: send what waits and refresh the copy now. Otherwise the copy is refreshed every 10 minutes
+    // and the bill numbers every minute (OfflineSync.start): a whole copy every 20 seconds would cost the cloud far
+    // too much of its free daily allowance.
+    if (ok && sync && wasDown) sync.sync().catch(() => {});
   };
   setInterval(tick, 20_000);
 }

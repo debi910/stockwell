@@ -116,7 +116,7 @@ const ALL_GUIDES: Guide[] = [
     words: ['internet', 'internet down', 'no internet', 'offline', 'net nahi', 'network gone', 'wifi', 'without internet'],
     steps: [
       'Use the Stockwell Windows app on the linked office PC. When the internet drops, it opens its own copy of the books by itself.',
-      'Make bills and receipts as usual. They get their own series (like SX/1) so their numbers never clash with the cloud\'s.',
+      'Make bills and receipts as usual. They carry on the same number series as the cloud; if a number was used online meanwhile, the bill takes the next free number when it goes up and the office PC asks you to reprint it.',
       'New parties and items can be made; other changes wait for the internet.',
       'When the internet is back, the PC sends those entries up by itself, in the name of whoever made them.',
     ],

@@ -71,6 +71,10 @@ async function pick(page: Page, name: string, text: string) {
   await f(page, name).fill(text);
   await page.locator('.picker .opt.sel').filter({ hasText: new RegExp(text, 'i') }).first().waitFor();
   await page.keyboard.press('Enter');
+  // The screen moves the cursor to the next field a moment after Enter (as for a person). Wait for that, so the
+  // next step's typing cannot land in a field the cursor is just leaving or arriving at (a slow machine).
+  await page.waitForFunction((n) => document.activeElement?.getAttribute('aria-label') !== n, name, { timeout: 3000 }).catch(() => {});
+  await page.waitForTimeout(50);
 }
 const errorToast = (page: Page) => page.locator('[data-sonner-toast][data-type="error"]:not([data-qa-seen])');
 /** Marks the toasts on screen as seen (an attribute only: removing them would upset React). */

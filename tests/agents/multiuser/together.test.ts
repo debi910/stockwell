@@ -51,6 +51,8 @@ async function person(name: string, password: string, ctx?: BrowserContext): Pro
   }
   const page = await ctx.newPage();
   page.setDefaultTimeout(10_000);
+  // STOCKWELL_SLOW_CPU=4 runs the screens 4 times slower, as on a busy CI machine, to find timing-sensitive steps.
+  if (process.env.STOCKWELL_SLOW_CPU) await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.STOCKWELL_SLOW_CPU) });
   page.on('pageerror', (e) => problems.push(`${name} pageerror: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) problems.push(`${name} console: ${m.text()}`); });
   await page.goto(srv.base);
@@ -77,9 +79,22 @@ async function home(page: Page) {
   await gateway(page);
 }
 async function pick(page: Page, label: string, text: string) {
+  const option = page.locator('.picker .opt.sel').filter({ hasText: new RegExp(text, 'i') }).first();
   await vis(page, label).fill(text);
-  await page.locator('.picker .opt.sel').filter({ hasText: new RegExp(text, 'i') }).first().waitFor();
+  await option.waitFor();
   await page.keyboard.press('Enter');
+  // The screen moves the cursor to the next field a moment after Enter (as for a person). Wait for that, so the
+  // next step's typing cannot land in a field the cursor is just leaving or arriving at (a slow machine).
+  await page.waitForFunction((n) => document.activeElement?.getAttribute('aria-label') !== n, label, { timeout: 3000 }).catch(() => {});
+  await page.waitForTimeout(50);
+}
+/** The company details (GET /api/company) reach this screen 1.5 seconds late, as on a slow line. */
+async function slowCompany(page: Page) {
+  await page.route('**/api/company', async (r) => {
+    if (r.request().method() === 'GET') await new Promise((x) => setTimeout(x, 1500));
+    // Let go of meanwhile (unroute): Playwright has already sent it on.
+    await r.continue().catch(() => {});
+  });
 }
 /** F8 and fill a one-line bill (not saved). */
 async function fillSale(page: Page, party: string, item: string, qty: number) {
@@ -436,11 +451,16 @@ describe.runIf(onCloud)('several people in the same company at the same time, on
     expect((await call(owner, 'GET', '/api/company')).body.gstin).toBe(GSTIN);
     // Some minutes later the Manager opens Company settings and only fixes the phone number.
     await home(mina);
+    await slowCompany(mina);
     await mina.keyboard.press('F3');
     await vis(mina, 'Phone').waitFor();
     const gstinShown = await vis(mina, 'GSTIN').inputValue();
     await shot(mina, 'stale-company-settings');
+    // Typed before the fresh details arrive (a slow line).
     await vis(mina, 'Phone').fill('0674-2500000');
+    await mina.waitForTimeout(2000);
+    await mina.unroute('**/api/company');
+    expect(await vis(mina, 'Phone').inputValue()).toBe('0674-2500000');
     await accept(mina);
     await toastText(mina, /saved|./);
     const co = (await call(owner, 'GET', '/api/company')).body;
@@ -460,9 +480,16 @@ describe.runIf(onCloud)('several people in the same company at the same time, on
     await toastText(ownerPage, /Features saved/);
     expect((await call(owner, 'GET', '/api/company')).body.price_levels).toBe('Wholesale');
     await home(mina);
+    // On a slow line the fresh company details arrive after Mina has already typed: the change she did not make
+    // (the Owner's price levels) must still not be undone by her save.
+    await slowCompany(mina);
     await mina.keyboard.press('F11');
     const shown = await vis(mina, 'Price levels').inputValue();
     await vis(mina, 'Expiry days').fill('45');
+    await mina.waitForTimeout(2000);
+    await mina.unroute('**/api/company');
+    expect(await vis(mina, 'Price levels').inputValue(), 'the fresh price levels show once they arrive').toBe('Wholesale');
+    expect(await vis(mina, 'Expiry days').inputValue(), 'what Mina typed stays').toBe('45');
     await accept(mina);
     await toastText(mina, /saved|./);
     const co = (await call(owner, 'GET', '/api/company')).body;
