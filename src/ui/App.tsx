@@ -204,7 +204,7 @@ function Main() {
     window.addEventListener('unhandledrejection', onRejection);
     return () => window.removeEventListener('unhandledrejection', onRejection);
   }, []);
-  const toaster = <><DialogHost /><Toaster position="bottom-left" duration={3000} visibleToasts={3} gap={8} offset={{ bottom: 36, left: 16 }} toastOptions={{ className: 'sw-toast' }} /></>;
+  const toaster = <><DialogHost /><Toaster position="top-center" duration={3000} visibleToasts={3} gap={8} offset={{ top: 38 }} toastOptions={{ className: 'sw-toast' }} /></>;
   sessionRef.current = session;
   if (failed) return <div className="empty-state">{isCloud() ? `Stockwell could not open: ${failed}` : `Cannot reach the Stockwell server: ${failed}. If this is the second PC, check the main PC is on.`}</div>;
   if (chosen === undefined) return <div className="empty-state">Opening Stockwell…</div>;

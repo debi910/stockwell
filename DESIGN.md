@@ -34,7 +34,7 @@ icons, animated money amounts (an accountant must read the exact figure at once)
 - **Keys** are shown as key caps (`<kbd>`, or `.k` in the key bar): white, 1 px border, 2 px bottom border.
 - **Labels** over cards, table heads and section titles: 10.5–11 px, 600, uppercase, 0.06–0.1 em tracking, muted.
 - **Tables**: rounded panel, sticky head, numbers right-aligned, total row on a light ground with a top rule.
-- **Toasts** (Sonner): dark, bottom left of the screen, where they cover neither the bill totals nor the keys.
+- **Toasts** (Sonner): dark, at the top over the title strip, where they cover nothing that can be clicked or read for totals.
 - **Loading**: a grey skeleton in the screen's shape (`components/Skeleton.tsx`), never a bare "Loading…".
 - **Go To (Alt+G)** is a command palette: search, grouped list, key hints in the footer.
 

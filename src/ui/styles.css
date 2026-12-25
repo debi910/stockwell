@@ -165,7 +165,8 @@ table.mini th.num { text-align: right; }
 table.mini td { padding: 2px 6px 2px 0; }
 .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
 .btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px;
+  /* inline-block, not flex: labels like <u>Y</u>es must stay one word for the eye and for screen readers. */
+  display: inline-block; text-align: center; vertical-align: middle; line-height: 18px; min-height: 30px;
   border: 1px solid var(--line-strong); background: var(--paper); padding: 5px 12px; border-radius: var(--r);
   cursor: pointer; font-weight: 500; color: var(--ink); text-decoration: none; box-shadow: var(--shadow-xs);
 }
@@ -177,7 +178,7 @@ table.mini td { padding: 2px 6px 2px 0; }
 .btn.danger { color: var(--danger); border-color: #ecc3bd; }
 .btn.danger:hover:not(:disabled) { background: #fdf2f0; border-color: var(--danger); }
 .btn.ghost { border-color: transparent; background: none; box-shadow: none; }
-.btn.small { min-height: 24px; padding: 2px 8px; font-size: 12px; }
+.btn.small { min-height: 24px; padding: 2px 8px; font-size: 12px; line-height: 18px; }
 .btn:disabled { opacity: .5; cursor: default; }
 .check { display: flex; align-items: center; gap: 6px; }
 input[type='checkbox'], input[type='radio'] { accent-color: var(--navy); }
@@ -243,7 +244,7 @@ table.lines tr.empty td { height: 26px; }
 .twocol > div:last-child table.r { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .card { position: relative; background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 14px; box-shadow: var(--shadow-xs); }
-.card > .subtle:first-child { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.card > .subtle:first-child { font-size: 12px; font-weight: 500; color: var(--muted); }
 .card .v { font-size: 20px; font-weight: 600; margin: 4px 0 2px; letter-spacing: -.015em; font-variant-numeric: tabular-nums; color: var(--navy-ink); }
 .card.bad { border-color: #f1cbc6; }
 .card.bad .v { color: var(--danger); }
@@ -258,17 +259,21 @@ table.lines tr.empty td { height: 26px; }
 .steps li { margin: 3px 0; }
 
 /* ---------- messages ---------- */
-/* Sonner toasts, styled to match: dark, compact, at the bottom left, clear of the bill totals and the keys. */
+/* Sonner toasts, styled to match: dark and compact, over the title strip at the top, where nothing can be clicked
+   (never over the bill totals, the keys or a field someone may click). */
 [data-sonner-toaster] { --width: 380px; font-family: inherit; }
+/* Messages only inform (none has a button), so the mouse goes straight through them: a message never blocks a click,
+   and one that appears under a resting mouse still goes away on time (Sonner pauses while hovered). */
+[data-sonner-toaster], [data-sonner-toaster] * { pointer-events: none !important; }
 [data-sonner-toaster] [data-sonner-toast].sw-toast {
-  background: var(--navy-ink); color: #fff; border: 0; border-radius: var(--r-lg); padding: 10px 14px; font-size: 13px;
+  background: var(--navy-ink); color: #fff; border: 0; border-radius: var(--r-lg); padding: 8px 14px; font-size: 13px;
   box-shadow: 0 12px 28px -6px rgba(16, 24, 40, .35), 0 0 0 1px rgba(255, 255, 255, .06) inset;
 }
 [data-sonner-toaster] [data-sonner-toast].sw-toast[data-type='error'] { background: var(--danger); }
 [data-sonner-toaster] [data-sonner-toast].sw-toast [data-icon] { color: var(--amber); }
 [data-sonner-toaster] [data-sonner-toast].sw-toast[data-type='success'] [data-icon] { color: #7ad3a2; }
 [data-sonner-toaster] [data-sonner-toast].sw-toast[data-type='error'] [data-icon] { color: #fff; }
-.modal-back { position: fixed; inset: 0; background: rgba(19, 35, 59, .32); backdrop-filter: blur(2px); display: flex; align-items: center; justify-content: center; z-index: 40; }
+.modal-back { position: fixed; inset: 0; background: rgba(19, 35, 59, .32); display: flex; align-items: center; justify-content: center; z-index: 40; }
 .modal { background: var(--paper); border-radius: 12px; padding: 20px 22px; min-width: 380px; max-width: 640px; max-height: 80vh; overflow: auto; box-shadow: var(--shadow-lg), 0 0 0 1px rgba(16, 24, 40, .06); }
 .modal h3 { margin: 0 0 12px; color: var(--navy-ink); font-size: 15px; font-weight: 600; }
 .modal pre { white-space: pre-wrap; background: var(--sunken); border: 1px solid var(--line-soft); padding: 10px 12px; border-radius: var(--r); font-family: inherit; }
