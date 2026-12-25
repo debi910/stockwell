@@ -37,7 +37,7 @@ async function measure(job: string, route: string, scales = true, note?: string)
 
 describe('abuse: free-plan limits for a large company', () => {
   beforeAll(async () => {
-    const out = await build({ entryPoints: [path.resolve('tests/agents/abuse/limitsWorker.ts')], bundle: true, format: 'esm', platform: 'neutral', target: 'es2022', write: false, external: ['node:*'], mainFields: ['module', 'main'], logLevel: 'silent' });
+    const out = await build({ entryPoints: [path.resolve('tests/bench/abuse/limitsWorker.ts')], bundle: true, format: 'esm', platform: 'neutral', target: 'es2022', write: false, external: ['node:*'], mainFields: ['module', 'main'], logLevel: 'silent' });
     mf = new Miniflare({ modules: true, script: out.outputFiles[0].text, compatibilityDate: '2025-09-01', compatibilityFlags: ['nodejs_compat'], durableObjects: { BOOKS: { className: 'CompanyBooks', useSQLite: true } } });
     await mf.ready;
     await call('/masters?parties=2000&items=500');

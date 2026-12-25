@@ -72,21 +72,26 @@ function threeDigits(n: number): string {
   return [h ? `${ONES[h]} Hundred` : '', r ? twoDigits(r) : ''].filter(Boolean).join(' ');
 }
 
+/** A whole number in words, Indian system; crores of crores are said as such ("One Thousand Crore"). */
+function indianWords(n: number): string {
+  const parts: string[] = [];
+  const crore = Math.floor(n / 1_00_00_000);
+  const lakh = Math.floor((n % 1_00_00_000) / 1_00_000);
+  const thousand = Math.floor((n % 1_00_000) / 1000);
+  const rest = n % 1000;
+  if (crore) parts.push(`${indianWords(crore)} Crore`);
+  if (lakh) parts.push(`${twoDigits(lakh)} Lakh`);
+  if (thousand) parts.push(`${twoDigits(thousand)} Thousand`);
+  if (rest) parts.push(threeDigits(rest));
+  return parts.join(' ');
+}
+
 /** Amount in words, Indian system: "Rupees One Lakh Twenty Thousand Only". */
 export function amountInWords(paise: Paise): string {
   const rupees = Math.floor(Math.abs(paise) / 100);
   const p = Math.abs(paise) % 100;
   if (rupees === 0 && p === 0) return 'Rupees Zero Only';
-  const parts: string[] = [];
-  const crore = Math.floor(rupees / 1_00_00_000);
-  const lakh = Math.floor((rupees % 1_00_00_000) / 1_00_000);
-  const thousand = Math.floor((rupees % 1_00_000) / 1000);
-  const rest = rupees % 1000;
-  if (crore) parts.push(`${threeDigits(crore)} Crore`);
-  if (lakh) parts.push(`${twoDigits(lakh)} Lakh`);
-  if (thousand) parts.push(`${twoDigits(thousand)} Thousand`);
-  if (rest) parts.push(threeDigits(rest));
-  let words = rupees ? `Rupees ${parts.join(' ')}` : 'Rupees Zero';
+  let words = rupees ? `Rupees ${indianWords(rupees)}` : 'Rupees Zero';
   if (p) words += ` and ${twoDigits(p)} Paise`;
   return `${words} Only`;
 }

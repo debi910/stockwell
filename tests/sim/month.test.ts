@@ -282,12 +282,14 @@ async function receive(op: Staff, date: string, partyKey: string, mode: 'cash' |
 async function returnGoods(op: Staff, date: string, ev: Extract<Event, { kind: 'return' }>) {
   const it = itemSpec.get(ev.item)!;
   const pid = id.party.get(ev.party)!;
-  // The bill it came on: the shop's latest bill with that item, if it is in these books.
+  // The bill it came on: the shop's latest bill with at least that much of the item, if it is in these books (a return
+  // against a bill cannot send back more than the bill had; otherwise it goes without a bill).
   const sales = (await ok(op.token, 'GET', `/api/vouchers?type=sales&ledgerId=${pid}&to=${date}`) as any[]).filter((v) => !v.cancelled);
   let against: any = null;
   for (const s of sales.sort((a, b) => b.id - a.id)) {
     const full = await ok(op.token, 'GET', `/api/vouchers/${s.id}`);
-    if ((full.lines as any[]).some((l) => l.item_id === id.item.get(ev.item))) { against = full; break; }
+    const had = (full.lines as any[]).filter((l) => l.item_id === id.item.get(ev.item)).reduce((n, l) => n + l.qty + (l.free_qty || 0), 0);
+    if (had >= ev.qty) { against = full; break; }
   }
   const rate = against ? (against.lines as any[]).find((l) => l.item_id === id.item.get(ev.item)).rate : rates.get(ev.item)!;
   const line: Record<string, unknown> = { itemId: id.item.get(ev.item), qty: ev.qty, rate, freeQty: 0, godownId: id.ledger.get('godown:Damaged & Expiry') };

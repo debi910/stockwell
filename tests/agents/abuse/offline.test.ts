@@ -8,6 +8,7 @@ import path from 'node:path';
 import { startServer, onCloud, CLOUD_OWNER, type TestServer } from '../../e2e/server';
 import { buildApp } from '../../../src/server/app';
 import { Outbox } from '../../../src/server/offline';
+import { offlineSigned, signOffline, unlockOfflineKey } from '../../../src/server/offlineKey';
 import { addDays, financialYear, todayISO } from '../../../src/core/dates';
 
 const C = '100000';
@@ -71,6 +72,10 @@ describe.runIf(onCloud)('abuse: office PC offline vs the cloud', () => {
     const p = await srv.call('/api/vouchers', { type: 'purchase', date: addDays(today, -10), partyId: ids.supplier, lines: [{ itemId: ids.ghee, qty: 500, rate: 55000 }] });
     expect(p.id, JSON.stringify(p)).toBeTruthy();
     expect((await srv.call('/api/users', { name: 'Ravi', role: 'operator', password: 'ravi-pass-1' })).id).toBeTruthy();
+    // Ravi has logged in to Stockwell Cloud once (as staff do before working offline): that gives the office PC what
+    // it needs to sign Ravi's entries (offlineKey.ts).
+    const li = await fetch(`${srv.base}/api/cloud/login`, { method: 'POST', headers: { 'content-type': 'application/json', origin: srv.base }, body: JSON.stringify({ name: 'Ravi', password: 'ravi-pass-1' }) });
+    expect(li.status).toBe(200);
     pc1 = await linkPc('Counter 1');
     pc2 = await linkPc('Counter 2');
   }, 180_000);
@@ -104,6 +109,8 @@ describe.runIf(onCloud)('abuse: office PC offline vs the cloud', () => {
     const temp = await srv.call('/api/ledgers', { name: 'Temp Kirana', group_id: ids.debtors });
     pc1.sync!.online = true;
     await pc1.sync!.sync();
+    // (A copy is fetched at most hourly unless asked for: asked for, so the PC has Temp Kirana.)
+    await pc1.cloudCopy!.run(true);
     pc1.sync!.online = false;
     const t = await pcLogin(pc1, 'Ravi', 'ravi-pass-1');
     // Offline: a bill to Temp Kirana.
@@ -179,7 +186,14 @@ describe.runIf(onCloud)('abuse: office PC offline vs the cloud', () => {
     // The outbox item the PC holds for a bill Ravi made 4 days ago (the day the internet went), sent today.
     const date = addDays(today, -4);
     const nextNo = (await srv.call(`/api/vouchers/next-number?type=sales&date=${date}`, undefined, 'GET')).number;
-    const r = await offlinePost(pc1, { user: 'Ravi', kind: 'voucher', input: { ...bill(1, { date, narration: 'outage day 1' }), number: nextNo, clientKey: `pc-outage-${Date.now()}` } });
+    // Signed as the PC signs Ravi's entries (with the secret Ravi's password unlocks there; see offlineKey.ts), and sent
+    // with the time it was made (4 days ago).
+    const clientKey = `pc-outage-${Date.now()}`;
+    const books = pc1.store.get(C).books;
+    const uid = (books.db.prepare(`SELECT id FROM users WHERE name='Ravi'`).get() as { id: number }).id;
+    const secret = unlockOfflineKey(books.db, uid, 'ravi-pass-1');
+    expect(secret).toBeTruthy();
+    const r = await offlinePost(pc1, { user: 'Ravi', kind: 'voucher', sig: signOffline(secret!, offlineSigned(C, 'voucher', 'Ravi', clientKey)), at: `${date}T10:00:00.000Z`, input: { ...bill(1, { date, narration: 'outage day 1' }), number: nextNo, clientKey } });
     // Ravi was allowed to bill that date on the PC that day. In the cloud it should become a regular bill, not an optional one.
     expect({ status: r.status, kept: !!r.body?.kept }, JSON.stringify(r.body)).toEqual({ status: 200, kept: false });
   }, 60_000);
@@ -212,7 +226,9 @@ describe.runIf(onCloud)('abuse: office PC offline vs the cloud', () => {
     const r = await offlinePost(pc1, { user: 'Ravi', kind: 'item', input: { name: 'Phantom Stock', unit_id: ids.pcs, opening_qty: 100000, opening_value: 9000000000 } });
     await srv.call(`/api/users/${ravi.id}`, { active: true }, 'PUT');
     const item = (await srv.call('/api/items', undefined, 'GET')).find((x: any) => x.name === 'Phantom Stock');
-    expect({ made: !!item, value: item?.opening_value ?? 0 }, JSON.stringify(r)).toEqual({ made: false, value: 0 });
+    // Decided Dec 25: a disabled maker's offline party or item is still made (their offline bills, kept aside for the
+    // Owner, need it), but never with an opening balance or opening stock on the key's word.
+    expect({ value: item?.opening_value ?? 0, qty: item?.opening_qty ?? 0 }, JSON.stringify(r)).toEqual({ value: 0, qty: 0 });
   }, 60_000);
 
   it('an offline party with the name of an existing supplier is not silently merged into the supplier', async () => {

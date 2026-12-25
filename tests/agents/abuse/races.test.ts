@@ -7,6 +7,7 @@ import path from 'node:path';
 import { startServer, onCloud, CLOUD_OWNER, type TestServer } from '../../e2e/server';
 import { buildApp } from '../../../src/server/app';
 import { addDays, todayISO } from '../../../src/core/dates';
+import { offlineSigned, signOffline, unlockOfflineKey } from '../../../src/server/offlineKey';
 
 const C = '100000';
 const today = todayISO();
@@ -34,6 +35,14 @@ async function raw(method: string, url: string, body?: unknown, headers: Record<
 }
 const keyOf = (pc: Pc) => pc.cloudCopy!.state().key;
 const offlinePost = (pc: Pc, body: unknown) => raw('POST', `/api/copy/companies/${C}/offline`, body, { authorization: `Bearer ${keyOf(pc)}` });
+/** Signs an entry as the PC does for Ravi (with the secret Ravi's password unlocks in the PC's copy). */
+function signed(b: { user: string; kind: string; input: Record<string, unknown> }) {
+  const books = pcs[0].store.get(C).books;
+  const uid = (books.db.prepare(`SELECT id FROM users WHERE name=?`).get(b.user) as { id: number }).id;
+  const secret = unlockOfflineKey(books.db, uid, 'ravi-pass-1')!;
+  const key = b.kind === 'voucher' ? String(b.input.clientKey) : String(b.input.name);
+  return { ...b, sig: signOffline(secret, offlineSigned(C, b.kind, b.user, key)) };
+}
 const dayBook = (): Promise<any[]> => srv.call(`/api/reports/day-book?from=${addDays(today, -5)}&asOf=${today}`, undefined, 'GET');
 const bill = (qty: number, o: Record<string, unknown> = {}) => ({ type: 'sales', date: today, partyId: ids.ramesh, lines: [{ itemId: ids.ghee, qty, rate: 1000 }], ...o });
 
@@ -46,6 +55,8 @@ describe.runIf(onCloud)('abuse: races', () => {
     ids.ramesh = (await srv.call('/api/ledgers', { name: 'Ramesh Stores', group_id: ids.debtors })).id;
     ids.ghee = (await srv.call('/api/items', { name: 'Ghee', unit_id: units.find((u: any) => u.symbol === 'Pcs').id, gst_rate: 0, sale_rate: 1000, opening_qty: 100000, opening_value: 50000000 })).id;
     expect((await srv.call('/api/users', { name: 'Ravi', role: 'operator', password: 'ravi-pass-1' })).id).toBeTruthy();
+    // Ravi logs in to Stockwell Cloud once, so the PCs' copies can sign Ravi's entries (offlineKey.ts).
+    expect((await raw('POST', '/api/cloud/login', { name: 'Ravi', password: 'ravi-pass-1' }, { origin: srv.base })).status).toBe(200);
     await linkPc('Race PC 1');
     await linkPc('Race PC 2');
   }, 180_000);
@@ -57,7 +68,7 @@ describe.runIf(onCloud)('abuse: races', () => {
       const next = (await srv.call(`/api/vouchers/next-number?type=sales&date=${today}`, undefined, 'GET')).number;
       // The PC printed `next` offline; it goes up while the counter staff keep billing online.
       const [up] = await Promise.all([
-        offlinePost(pcs[0], { user: 'Ravi', kind: 'voucher', input: { ...bill(1, { narration: `race up ${round}` }), number: next, clientKey: `race-${round}-${Date.now()}` } }),
+        offlinePost(pcs[0], signed({ user: 'Ravi', kind: 'voucher', input: { ...bill(1, { narration: `race up ${round}` }), number: next, clientKey: `race-${round}-${Date.now()}` } })),
         ...Array.from({ length: 4 }, (_, i) => srv.call('/api/vouchers', bill(1, { narration: `online ${round}-${i}` }))),
       ]);
       outcomes.push(up.body?.kept ? `kept: ${up.body.error}` : up.status === 200 ? 'ok' : `${up.status} ${up.body?.error}`);

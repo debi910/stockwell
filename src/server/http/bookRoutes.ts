@@ -278,8 +278,10 @@ export function bookRoutes(r: Router, opts: BookRouteOptions) {
     const id = Number((req.params as Q).id);
     const ewbNo = String((req.body as { ewbNo?: unknown } | null)?.ewbNo ?? '').trim();
     if (ewbNo && !/^\d{12}$/.test(ewbNo)) throw new BooksError('An e-Way Bill number has 12 digits.');
-    const v = books.db.prepare(`SELECT ewb_no, cancelled FROM vouchers WHERE id=?`).get(id) as { ewb_no: string | null; cancelled: number } | undefined;
+    const v = books.db.prepare(`SELECT ewb_no, cancelled, date, number FROM vouchers WHERE id=?`).get(id) as { ewb_no: string | null; cancelled: number; date: string; number: string } | undefined;
     if (!v) throw new BooksError('Voucher not found.');
+    // The e-Way Bill number is printed on the bill: a bill in a locked (GST-filed) period keeps the one it had.
+    books.assertOpen(v.date, v.number);
     if (v.cancelled) throw new BooksError('This voucher is cancelled. Cancel its e-Way Bill on the portal too.');
     books.db.transaction(() => {
       books.db.prepare(`UPDATE vouchers SET ewb_no=? WHERE id=?`).run(ewbNo || null, id);

@@ -77,10 +77,13 @@ describe.runIf(onCloud)('Stockwell Cloud abuse (new holes)', () => {
       update: await req(`/api/vouchers/${vid}`, { method: 'PUT', body: { date: inLock, accountId: bankLedger, entries: [{ ledgerId: party, amount: 2000 }] }, cookie: owner }),
       cancel: await req(`/api/vouchers/${vid}/cancel`, { body: {}, cookie: owner }),
       delete: await req(`/api/vouchers/${vid}`, { method: 'DELETE', raw: '', type: 'text/plain', cookie: owner }),
-      // These two SHOULD also be refused: they change a voucher dated in the locked period.
+      // The e-Way Bill number is printed on the bill: refused too.
       ewb: await req(`/api/vouchers/${vid}/ewb`, { method: 'PUT', body: { ewbNo: '123456789012' }, cookie: owner }),
-      bankDate: await req(`/api/vouchers/${vid}/bank-date`, { method: 'PUT', body: { date: todayISO() }, cookie: owner }),
     };
+    // Bank reconciliation stays open on a locked voucher, as in Tally: a cheque written before the lock date clears
+    // after it. It changes no amount, tax or return (decided Dec 25, see books.ts setBankDate).
+    const bank = await req(`/api/vouchers/${vid}/bank-date`, { method: 'PUT', body: { date: todayISO() }, cookie: owner });
+    expect(bank.status, JSON.stringify(bank.body)).toBe(200);
     const out = Object.fromEntries(Object.entries(probes).map(([k, r]) => [k, `${r.status} ${r.body?.code ?? JSON.stringify(r.body).slice(0, 60)}`]));
     log('locked-period probes', JSON.stringify(out));
     // Every route that writes a voucher dated in the locked period must be refused.

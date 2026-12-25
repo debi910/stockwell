@@ -25,7 +25,8 @@ export interface Snapshot {
 /** Kept out of a snapshot: logins in use and wrong-password counts belong to one running server. (Tables of
  *  SQLite itself, Cloudflare's own (_cf_) and the local test runtime's (__) are never part of the books.) */
 /** Totals worked out from the vouchers (totals.ts) are left out too, and made again after a restore. */
-const LEFT_OUT = new Set(['sessions', 'login_failures', ...TOTALS_TABLES]);
+// offline_secrets: each login's offline secret (see offlineKey.ts) never leaves the books it was made in.
+const LEFT_OUT = new Set(['sessions', 'login_failures', 'offline_secrets', ...TOTALS_TABLES]);
 const fail = (msg: string): never => { throw new BooksError(msg); };
 
 function bookTables(db: SqlDb): string[] {

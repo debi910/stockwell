@@ -14,7 +14,7 @@ let page: Page;
 let cookie = '';
 const C = '100000';
 const today = todayISO();
-let party: any, soap: any, cased: any;
+let soap: any, cased: any;
 
 async function api(method: string, path: string, body?: unknown) {
   const res = await fetch(srv.base + path, {
@@ -60,7 +60,7 @@ describe('a careless clerk on the Sales screen', () => {
     const units = (await api('GET', '/api/units')).body as any[];
     const pcs = units.find((u) => u.symbol === 'Pcs').id;
     const cs = units.find((u) => u.symbol === 'Case').id;
-    party = (await api('POST', '/api/ledgers', { name: 'Ramesh General Store', group_id: g('Sundry Debtors') })).body;
+    await api('POST', '/api/ledgers', { name: 'Ramesh General Store', group_id: g('Sundry Debtors') });
     const sup = (await api('POST', '/api/ledgers', { name: 'HUL Depot', group_id: g('Sundry Creditors') })).body;
     soap = (await api('POST', '/api/items', { name: 'Lux Soap 100g', unit_id: pcs, hsn: '3401', gst_rate: 18, sale_rate: 10000 })).body;
     cased = (await api('POST', '/api/items', { name: 'Parle G 100g', unit_id: pcs, alt_unit_id: cs, alt_conv: 24, hsn: '1905', gst_rate: 5, sale_rate: 1000 })).body;

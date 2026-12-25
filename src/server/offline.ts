@@ -21,6 +21,7 @@ import { VOUCHER_TYPES, regularNumber, type Books, type VoucherType } from './bo
 import type { CompanyStore } from './companies';
 import type { CloudCopy } from './cloudCopy';
 import { unpackSnapshot, type Snapshot } from './snapshot';
+import { offlineSigned, signOffline, unlockOfflineKey } from './offlineKey';
 
 export type OutboxKind = 'voucher' | 'ledger' | 'item';
 export interface OutboxItem {
@@ -38,6 +39,8 @@ export interface OutboxItem {
   type?: string;
   input: Record<string, unknown>;
   user: string;
+  /** The maker's signature, made with their offline secret (unlocked by their password at login; see offlineKey.ts). */
+  sig?: string;
   at: string;
   state: 'waiting' | 'sending' | 'sent' | 'kept' | 'failed' | 'dropped';
   cloudId?: number;
@@ -57,8 +60,24 @@ export const OFFLINE_REFUSED = 'Stockwell is working without internet now. New b
 /** The outbox, kept in a file next to the books (written whole each time, never half). */
 export class Outbox {
   private data: OutboxFile;
+  /** Set when the outbox file could not be read: nothing is made offline until someone looks at it. */
+  broken = '';
   constructor(private file: string) {
-    try { this.data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { this.data = { next: 1, items: [], base: {} }; }
+    let text: string | null = null;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { /* no outbox yet */ }
+    try {
+      this.data = text === null ? { next: 1, items: [], base: {} } : JSON.parse(text);
+      if (!this.data || typeof this.data !== 'object' || !Array.isArray(this.data.items)) throw new Error('not an outbox');
+      this.data.base ??= {};
+      this.data.next ??= this.data.items.reduce((m, i) => Math.max(m, i.n + 1), 1);
+    } catch {
+      // A damaged file (a power cut, a disk error) is never overwritten: it is put aside, whole, and the bills in it
+      // are not lost. Until it is looked at, no new entries are made here without internet.
+      const aside = `${file}.broken-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+      try { fs.renameSync(file, aside); } catch { /* keep going */ }
+      this.broken = `The list of entries waiting to go up to Stockwell Cloud could not be read, so it was put aside as ${path.basename(aside)}. Entries in it may not have gone up. Ask for help before making new entries without internet.`;
+      this.data = { next: 1, items: [], base: {} };
+    }
     // A send cut short by the app closing is tried again (the cloud knows a repeat by its key).
     for (const i of this.data.items) if (i.state === 'sending') i.state = 'waiting';
   }
@@ -135,14 +154,35 @@ const ALWAYS = new Set(['/api/login', '/api/logout', '/api/client-error', '/api/
  * each new entry in the outbox.
  */
 export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outbox; onChange?: () => void }): Fetch {
+  /** Each person's offline secret, unlocked with their password as they log in here (company|name -> secret). */
+  const secrets = new Map<string, string>();
   return async (req, env) => {
     const url = new URL(req.url);
     const p = url.pathname;
+    if (p === '/api/login' && req.method === 'POST') {
+      const b = await req.clone().json().catch(() => null) as { password?: unknown } | null;
+      const res = await inner(req, env);
+      if (res.ok && b && typeof b.password === 'string') {
+        try {
+          const companyId = req.headers.get('x-stockwell-company') || o.store.defaultId();
+          const who = (await res.clone().json() as { user?: { id?: number; name?: string } }).user;
+          const company = o.store.get(companyId);
+          const secret = who?.id ? unlockOfflineKey(company.books.db, who.id, b.password) : null;
+          if (secret && who?.name) secrets.set(`${companyId}|${who.name.toLowerCase()}`, secret);
+        } catch { /* entries made without a signature are kept aside in the cloud, not lost */ }
+      }
+      return res;
+    }
     if (req.method === 'GET' || req.method === 'HEAD' || !p.startsWith('/api/') || ALWAYS.has(p)) return inner(req, env);
+    if (o.outbox.broken) return json(503, { error: o.outbox.broken, code: 'offline' });
     const companyId = req.headers.get('x-stockwell-company') || o.store.defaultId();
     let company: ReturnType<CompanyStore['get']>;
     try { company = o.store.get(companyId); } catch { return inner(req, env); }
     const user = () => company.users.fromToken(req.headers.get('x-stockwell-token') ?? undefined)?.name ?? '';
+    const sign = (kind: OutboxKind, who: string, key: string) => {
+      const secret = secrets.get(`${companyId}|${who.toLowerCase()}`);
+      return secret && key ? signOffline(secret, offlineSigned(companyId, kind, who, key)) : undefined;
+    };
     const body = async () => { try { return (await req.clone().json()) as Record<string, unknown>; } catch { return null; } };
     const send = (b: Record<string, unknown>) => {
       const h = new Headers(req.headers);
@@ -164,7 +204,8 @@ export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outb
         const v = await res.clone().json() as { id: number; number: string };
         if (!o.outbox.find(companyId, 'voucher', v.id)) {
           const party = (company.books.db.prepare(`SELECT COALESCE(p.name, '') AS name, v.total FROM vouchers v LEFT JOIN ledgers p ON p.id=v.party_id WHERE v.id=?`).get(v.id) as { name: string; total: number } | undefined);
-          o.outbox.add({ company: companyId, kind: 'voucher', localId: v.id, number: v.number, type, name: party?.name || undefined, total: party?.total, input: { ...input, number: v.number }, user: user() });
+          const who = user();
+          o.outbox.add({ company: companyId, kind: 'voucher', localId: v.id, number: v.number, type, name: party?.name || undefined, total: party?.total, input: { ...input, number: v.number }, user: who, sig: sign('voucher', who, String(input.clientKey)) });
           o.onChange?.();
         }
       }
@@ -176,7 +217,9 @@ export function offlineGate(inner: Fetch, o: { store: CompanyStore; outbox: Outb
       const res = await inner(req, env);
       if (res.ok && b) {
         const made = await res.clone().json() as { id: number; name: string };
-        o.outbox.add({ company: companyId, kind: p === '/api/ledgers' ? 'ledger' : 'item', localId: made.id, name: made.name, input: b, user: user() });
+        const who = user();
+        const kind = p === '/api/ledgers' ? 'ledger' : 'item';
+        o.outbox.add({ company: companyId, kind, localId: made.id, name: made.name, input: b, user: who, sig: sign(kind, who, String(b.name ?? '')) });
         o.onChange?.();
       }
       return res;
@@ -213,8 +256,16 @@ export function forCloud(input: Record<string, unknown>, books: Books, base: Bas
   if (out.againstRef) out.againstRef = ref(out.againstRef);
   if (Array.isArray(out.entries)) for (const e of out.entries) if (e && Array.isArray(e.bills)) for (const b of e.bills) if (b) b.ref = ref(b.ref);
   let missing = '';
+  // Parties and items that came from the cloud go by their ids there; their names go along, so the cloud can tell if
+  // one was deleted (and its id given to a new one) while this PC was offline.
+  const names = { ledgers: {} as Record<string, string>, items: {} as Record<string, string> };
+  const nameOf = (table: 'ledgers' | 'items', n: number) => {
+    const r = books.db.prepare(`SELECT name FROM ${table} WHERE id=?`).get(n) as { name?: string } | undefined;
+    if (r?.name) names[table][String(n)] = r.name;
+  };
   const ledger = (id: unknown) => {
     const n = Number(id);
+    if (n && n <= base.ledger && Number.isFinite(base.ledger)) nameOf('ledgers', n);
     if (!n || n <= base.ledger) return id;
     if (ids.ledger.has(n)) return ids.ledger.get(n);
     missing ||= `the party or ledger "${(books.db.prepare(`SELECT name FROM ledgers WHERE id=?`).get(n) as { name?: string } | undefined)?.name ?? n}", which could not be sent`;
@@ -222,6 +273,7 @@ export function forCloud(input: Record<string, unknown>, books: Books, base: Bas
   };
   const item = (id: unknown) => {
     const n = Number(id);
+    if (n && n <= base.item && Number.isFinite(base.item)) nameOf('items', n);
     if (!n || n <= base.item) return id;
     if (ids.item.has(n)) return ids.item.get(n);
     missing ||= `the item "${(books.db.prepare(`SELECT name FROM items WHERE id=?`).get(n) as { name?: string } | undefined)?.name ?? n}", which could not be sent`;
@@ -244,6 +296,7 @@ export function forCloud(input: Record<string, unknown>, books: Books, base: Bas
     const n = Number(out.againstId);
     if (n > base.voucher) { if (ids.voucher.has(n)) out.againstId = ids.voucher.get(n); else delete out.againstId; }
   }
+  if (Object.keys(names.ledgers).length || Object.keys(names.items).length) out._names = names;
   return missing ? { missing } : { input: out };
 }
 
@@ -311,7 +364,7 @@ export class OfflineSync {
     const s = this.o.copy.state();
     return {
       online: this.online, url: s.url, linked: !!s.key,
-      waiting: this.o.outbox.waiting().length, lastSync: this.o.outbox.lastSync, lastError: this.o.outbox.lastError,
+      waiting: this.o.outbox.waiting().length, lastSync: this.o.outbox.lastSync, lastError: this.o.outbox.broken || this.o.outbox.lastError,
       recent: this.o.outbox.items.slice(-50).reverse().filter((i) => i.state !== 'dropped').map((i) => ({ n: i.n, kind: i.kind, number: i.number, name: i.name, total: i.total, type: i.type, user: i.user, at: i.at, state: i.state, cloudNumber: i.cloudNumber, error: i.error })),
     };
   }
@@ -320,8 +373,9 @@ export class OfflineSync {
   sync(): Promise<void> {
     this.busy ??= (async () => {
       try {
-        await this.push();
-        await this.o.copy.run();
+        const pushed = await this.push();
+        // Entries just went up: the copy here is fetched again now, so it holds them under their cloud numbers.
+        await this.o.copy.run(pushed.sent + pushed.failed > 0);
         await this.refreshNumbers();
       } catch (e) { this.o.log?.('offline sync', e); }
     })().finally(() => { this.busy = null; });
@@ -339,6 +393,12 @@ export class OfflineSync {
       let company: ReturnType<CompanyStore['get']>;
       try { company = this.o.store.get(item.company); } catch { this.o.outbox.update(item.n, { state: 'failed', error: 'The company is no longer on this PC.' }); failed++; continue; }
       const base = this.o.outbox.base(item.company) ?? { ledger: Infinity, item: Infinity, voucher: Infinity, batch: Infinity };
+      if (!Number.isFinite(base.ledger) && item.kind === 'voucher') {
+        // Which parties and items were made here is not known (the copy here was never set up as working books):
+        // sending ids as they are could land a bill on someone else.
+        this.o.outbox.update(item.n, { state: 'failed', error: 'This PC does not know which parties and items it made itself. Enter it again in Stockwell Cloud.', sentAt: new Date().toISOString() });
+        failed++; continue;
+      }
       const done = this.o.outbox.items.filter((i) => i.company === item.company && (i.state === 'sent' || i.state === 'kept') && i.cloudId);
       const ids = {
         ledger: new Map(done.filter((i) => i.kind === 'ledger').map((i) => [i.localId, i.cloudId!])),
@@ -358,7 +418,7 @@ export class OfflineSync {
         res = await doFetch(`${s.url}/api/copy/companies/${item.company}/offline`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${s.key}` },
-          body: JSON.stringify({ user: item.user, kind: item.kind, input }),
+          body: JSON.stringify({ user: item.user, kind: item.kind, input, sig: item.sig, at: item.at }),
           signal: AbortSignal.timeout(60_000),
         });
       } catch (e) {
@@ -366,8 +426,10 @@ export class OfflineSync {
         this.o.outbox.noteError(`Stockwell Cloud could not be reached (${(e as Error).message}).`);
         break;
       }
-      const body = await res.json().catch(() => ({})) as { id?: number; number?: string; error?: string; kept?: { id: number; number: string } };
-      if (res.ok && body.id) {
+      const body = await res.json().catch(() => ({})) as { id?: number; number?: string; optional?: number | boolean; error?: string; kept?: { id: number; number: string } };
+      // Saved, but outside the books (optional): it is not in the books, so it is "kept", never "sent".
+      if (res.ok && body.id && body.optional && !body.kept) body.kept = { id: body.id, number: body.number ?? '' };
+      if (res.ok && body.id && !body.kept) {
         // body.renumberedFrom: the number printed here was given to another bill meanwhile, so it took body.number.
         this.o.outbox.update(item.n, { state: 'sent', cloudId: body.id, cloudNumber: body.number ?? item.number, error: undefined, sentAt: new Date().toISOString() });
         sent++;
