@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type Page, type CDPSession } from 'playwright';
 import { startServer, onCloud, CLOUD_OWNER, type TestServer } from '../../../e2e/server';
-import { api, collectErrors, field, focusState, gateway, home, newPage, openApp, pick, seed, shot, today, sleep, writeJson } from './helpers';
+import { api, collectErrors, field, focusState, gateway, home, newPage, openApp, pick, seed, shot, today, writeJson } from './helpers';
 
 let srv: TestServer;
 let browser: Browser;

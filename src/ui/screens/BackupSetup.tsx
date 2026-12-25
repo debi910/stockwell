@@ -51,7 +51,7 @@ export function BackupSetup({ active }: { active: boolean }) {
           The books live on Cloudflare. A copy also goes every night to the firm's Google Drive, and every hour to the office PC,
           so they are safe even if one place fails. This takes about five minutes, once.
         </p>
-        <div className="setup-progress" aria-label={`${steps} of 2 done`}><span style={{ width: `${steps * 50}%` }} /></div>
+        <div className="setup-progress" role="progressbar" aria-valuemin={0} aria-valuemax={2} aria-valuenow={steps} aria-label={`${steps} of 2 done`}><span style={{ width: `${steps * 50}%` }} /></div>
       </div>
 
       <section className={`setup-step ${st.drive.connected ? 'is-done' : ''}`} aria-label="Step 1: Google Drive">

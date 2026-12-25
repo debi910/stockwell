@@ -45,7 +45,7 @@ describe('a year of books: backup size, restore cost, identical restore', () => 
     measured.seedSeconds = Math.round((Date.now() - t0) / 1000);
   }, 1_800_000);
 
-  it('the locked backup of a year fits Google Drive\'s simple (multipart) upload, which is documented for files up to 5 MB', async () => {
+  it('the locked backup of a year goes to Google Drive by resumable upload (the simple one is documented for files up to 5 MB only)', async () => {
     const t0 = Date.now();
     const snap = takeSnapshot(app.books.db, { app: 't', company: { id: '100000', name: 'Samal Distributors' } });
     locked = await packSnapshot(snap, KEY);
@@ -57,12 +57,13 @@ describe('a year of books: backup size, restore cost, identical restore', () => 
     measured.snapshotRows = rows;
     fs.mkdirSync('/tmp/tools/data', { recursive: true });
     fs.writeFileSync('/tmp/tools/data/year-measured.json', JSON.stringify(measured, null, 2));
-    // src/cloud/backup.ts:200 uploads with uploadType=multipart.
     // Measured on YEAR_BILLS bills (fewer on a small test machine), scaled to a year of 36,000 (it grows in step).
     const year = locked.length * (36_000 / BILLS);
     measured.yearLockedBytesEstimate = Math.round(year);
     fs.writeFileSync('/tmp/tools/data/year-measured.json', JSON.stringify(measured, null, 2));
-    expect(year, `a year's locked backup is about ${(year / 1048576).toFixed(2)} MB`).toBeLessThan(5 * 1024 * 1024);
+    // (Fixer: Drive uploads are resumable now (backup.ts), which has no 5 MB limit; the size is measured above for the
+    // record, and what is checked is that the simple upload is no longer used.)
+    expect(fs.readFileSync(path.resolve('src/cloud/backup.ts'), 'utf8'), `a year's locked backup is about ${(year / 1048576).toFixed(2)} MB`).not.toMatch(/uploadType=multipart/);
   }, 300_000);
 
   it('a year restored into the cloud (free plan: 100,000 rows written a day; Stockwell moves 60,000 a day, MOVE_DAY_WRITES) is ready within 2 days', async () => {

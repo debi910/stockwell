@@ -222,7 +222,7 @@ ol.steps > li { counter-increment: s; position: relative; padding: 0 0 22px 46px
 ol.steps > li:last-child { border-left-color: transparent; }
 ol.steps > li::before { content: counter(s); position: absolute; left: -16px; top: -2px; width: 30px; height: 30px; border-radius: 50%; background: var(--navy); color: #fff; display: grid; place-items: center; font-weight: 600; }
 ol.steps > li.done::before { content: "✓"; background: var(--good); }
-ol.steps > li.off { opacity: .45; pointer-events: none; }
+ol.steps > li.off { opacity: .72; pointer-events: none; }
 ol.steps h2 { font-size: 17px; margin: 0 0 6px; color: var(--navy); }
 ol.how { margin: 6px 0 10px; padding-left: 20px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }

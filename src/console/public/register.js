@@ -37,7 +37,7 @@ async function check() {
     }
     account = d.account.id; subdomain = d.subdomain;
     $('s3').classList.add('done');
-    if (d.installed) { $('s4').classList.add('done'); return showDone(d.url, '', '', false); }
+    if (d.installed) { $('s4').classList.add('done'); return showDone(d.url, '', '', false, d.canRekey); }
     $('s4').classList.remove('off');
     $('namerow').hidden = !!subdomain;
     if (!subdomain) $('name').value = d.suggested;
@@ -87,7 +87,18 @@ async function install() {
   } catch (e) { err(e.message); $('install').disabled = false; }
 }
 
-function showDone(url, key, code, waiting) {
+// The page was closed (or the setup key lost) before the Owner's login was made: put a new setup key on it.
+async function rekey(btn) {
+  err('');
+  btn.disabled = true; btn.textContent = 'Making a new setup key…';
+  try {
+    const r = await post('rekey', { token: token(), account });
+    showDone(r.url, r.setupKey, r.code, false);
+  } catch (e) { err(e.message); btn.disabled = false; btn.textContent = 'Get a new setup key'; }
+}
+
+function showDone(url, key, code, waiting, canRekey) {
+  $('already')?.remove();
   $('s5').classList.remove('off');
   $('opened').hidden = false;
   $('url').href = url; $('url').textContent = url;
@@ -98,9 +109,20 @@ function showDone(url, key, code, waiting) {
   $('open').href = url + (key ? '/#setup=' + encodeURIComponent(key) : '');
   $('open').textContent = waiting ? 'Open Stockwell (it may need a few minutes)' : (key ? 'Open Stockwell and make the Owner’s login' : 'Open Stockwell');
   if (!key) {
+    const box = document.createElement('div');
+    box.id = 'already';
     const p = document.createElement('p');
     p.textContent = 'Stockwell is already installed on this Cloudflare account.';
-    $('url').parentElement.after(p);
+    box.append(p);
+    if (canRekey) {
+      const q = document.createElement('p');
+      q.textContent = 'Closed this page before making the Owner\u2019s login, and Stockwell now asks for a setup key? Get a new one here. (Once the Owner\u2019s login is made, this is not needed: use Forgot password? on the login page.)';
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn'; b.textContent = 'Get a new setup key';
+      b.addEventListener('click', () => rekey(b));
+      box.append(q, b);
+    }
+    $('url').parentElement.after(box);
   }
 }
 

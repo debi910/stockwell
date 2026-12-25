@@ -11,7 +11,6 @@ import { AXE, axe, field, gateway, home, layoutProblems, newPage, openApp, pick,
 
 let srv: TestServer;
 let browser: Browser;
-let s: Awaited<ReturnType<typeof seed>>;
 const report: Record<string, string[]> = {};
 const axeHits: AxeHit[] = [];
 
@@ -68,7 +67,7 @@ async function screensOn(p: Page, tag: string) {
 describe.runIf(onCloud)('Laptops, large screens, tablets and phones', () => {
   beforeAll(async () => {
     srv = await startServer({ name: 'final-devices', company: 'Utkal Distributors' });
-    s = await seed(srv);
+    await seed(srv);
     browser = await chromium.launch();
   }, 180_000);
   afterAll(async () => { writeJson('devices', report); writeJson('devices-axe', axeHits); await browser?.close(); await srv?.close(); });

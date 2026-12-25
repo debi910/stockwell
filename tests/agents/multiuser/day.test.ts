@@ -703,10 +703,10 @@ describe.runIf(onCloud)('A business day of an FMCG distributor in Bhubaneswar wi
     const receipts = live('receipt');
     const purchases = live('purchase');
     const payments = live('payment');
-    await expect.poll(async () => (await cards.nth(0).innerText()).replace(/\s+/g, ' ')).toBe(`Sales ₹${formatINR(sum(sales, 'total'))} ${sales.length} bills`);
-    expect((await cards.nth(1).innerText()).replace(/\s+/g, ' ')).toBe(`Received ₹${formatINR(sum(receipts, 'total'))} ${receipts.length} receipts`);
-    expect((await cards.nth(2).innerText()).replace(/\s+/g, ' ')).toBe(`Purchases ₹${formatINR(sum(purchases, 'total'))} ${purchases.length} bills`);
-    expect((await cards.nth(3).innerText()).replace(/\s+/g, ' ')).toBe(`Paid out ₹${formatINR(sum(payments, 'total'))} ${payments.length} payments`);
+    await expect.poll(async () => (await cards.nth(0).innerText()).replace(/\s+/g, ' ')).toBe(`Sales ₹${formatINR(sum(sales, 'total'))} ${sales.length} bill${sales.length === 1 ? '' : 's'}`);
+    expect((await cards.nth(1).innerText()).replace(/\s+/g, ' ')).toBe(`Received ₹${formatINR(sum(receipts, 'total'))} ${receipts.length} receipt${receipts.length === 1 ? '' : 's'}`);
+    expect((await cards.nth(2).innerText()).replace(/\s+/g, ' ')).toBe(`Purchases ₹${formatINR(sum(purchases, 'total'))} ${purchases.length} bill${purchases.length === 1 ? '' : 's'}`);
+    expect((await cards.nth(3).innerText()).replace(/\s+/g, ' ')).toBe(`Paid out ₹${formatINR(sum(payments, 'total'))} ${payments.length} payment${payments.length === 1 ? '' : 's'}`);
     // Cash in hand = cash sales + cash receipts − cash paid.
     const cash = sum(sales.filter((v) => v.party === 'Cash'), 'total') + sum(receipts, 'total') - sum(payments, 'total');
     const cashRow = page.locator('.dashboard table.r tr').filter({ has: page.locator('td', { hasText: /^Cash$/ }) }).first();

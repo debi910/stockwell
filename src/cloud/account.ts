@@ -19,7 +19,16 @@ const fail = (m: string, status = 400, code?: string): never => { throw new Acco
 /** r***@gmail.com: enough for the person to know which inbox to open. */
 export const maskEmail = (e: string) => e.replace(/^(.)[^@]*(@.*)$/, (_m, a: string, d: string) => `${a}***${d}`);
 
-const ASKED = 'Your request has gone to your Owner (and to Stockwell support). They will give you a new password. You can also ask your Owner or Manager to set one in Users and Passwords.';
+/**
+ * What to do when no code can be emailed. The same words for every name (whether it exists, or is an Owner's, is not
+ * told), so they cover the firm's own Owner too. Stockwell support is named only while the Owner lets it help.
+ */
+async function asked(env: CloudEnv): Promise<string> {
+  const support = (await directoryOf(env).support()).on;
+  return support
+    ? 'Your request is noted. Your Owner or Manager can set a new password for you in Users and Passwords, and Stockwell support can too. If you are the Owner, Stockwell support will help you.'
+    : 'Your request is noted. Your Owner or Manager can set a new password for you in Users and Passwords. If you are the only Owner, nobody else can set it while outside help is switched off: call the person who set up Stockwell for your firm.';
+}
 
 async function loginsOf(env: CloudEnv, name: string) {
   const list = await directoryOf(env).list(MAIN_CUSTOMER);
@@ -32,7 +41,7 @@ export async function forgot(body: { name?: unknown }, env: CloudEnv, ctx?: { wa
   if (!name || name.length > 60) fail('Type your user name.');
   const dir = directoryOf(env);
   const companies = await loginsOf(env, name);
-  if (!companies.length) return { sent: 'asked', message: ASKED };
+  if (!companies.length) return { sent: 'asked', message: await asked(env) };
   let email = '';
   let from = companies[0];
   for (const c of companies) {
@@ -50,12 +59,12 @@ export async function forgot(body: { name?: unknown }, env: CloudEnv, ctx?: { wa
       // Email failed: fall through to asking the Owner, and say so.
       await dir.askPasswordHelp(name);
       ctx?.waitUntil(sendReport(env));
-      return { sent: 'asked', message: `The email could not be sent (${explainSmtp(e)}). ${ASKED}` };
+      return { sent: 'asked', message: `The email could not be sent (${explainSmtp(e)}). ${await asked(env)}` };
     }
   }
   await dir.askPasswordHelp(name);
   ctx?.waitUntil(sendReport(env));
-  return { sent: 'asked', message: ASKED };
+  return { sent: 'asked', message: await asked(env) };
 }
 
 export async function forgotReset(body: { name?: unknown; code?: unknown; password?: unknown }, env: CloudEnv) {

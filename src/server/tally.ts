@@ -201,15 +201,19 @@ export interface TallyMasters {
   groups: TallyGroup[];
   voucherTypes?: { name: string; parent: string }[];
   ledgers: { name: string; parent: string; gstHead?: string; opening: number; gstin: string; state: string; address: string; pincode: string; phone: string; email?: string; creditDays: number;
+    beat?: string; msmeSupplier?: boolean; msmeBuyer?: boolean; udyam?: string;
     bills: { ref: string; date: string | null; amount: number; creditDays: number }[] }[];
   units: string[];
   unitDefs?: TallyUnit[];
   stockGroups: string[];
   godowns: string[];
   items: { name: string; group: string; unit: string; tallyUnit?: string; hsn: string; gstRate: number; gstRates?: { from: string; rate: number }[]; taxability?: string;
-    openingQty: number; openingValue: number;
+    openingQty: number; openingValue: number; reorderLevel?: number;
     batches: { name: string; godown: string; expiry: string | null; mfg: string | null; qty: number; value: number }[] }[];
 }
+
+/** A user-defined field (UDF) of a Tally master, as Stockwell writes its own details that Tally has no field for. */
+export const udf = (n: Node, name: string) => text(list(n[`UDF:${name}.LIST`])[0]?.[`UDF:${name}`]);
 
 /** Tally writes its own names with a leading control character ("&#4; Primary", "&#4; Any"). */
 export const plain = (v: unknown) => text(v).replace(/[\x00-\x1f]/g, '').trim();
@@ -306,6 +310,11 @@ export function parseTallyMasters(xml: string, today = todayISO()): TallyMasters
         phone: text(l.LEDGERMOBILE) || text(l.LEDGERPHONE),
         email: text(l.EMAIL),
         creditDays: firstNumber(l.BILLCREDITPERIOD),
+        // Details Tally has no field for, as Stockwell writes them (user-defined fields); the Udyam number as Tally keeps it.
+        beat: udf(l, 'STOCKWELLBEAT'),
+        msmeSupplier: /^yes$/i.test(udf(l, 'STOCKWELLMSMESUPPLIER')),
+        msmeBuyer: /^yes$/i.test(udf(l, 'STOCKWELLMSMEBUYER')),
+        udyam: text(inForce(list(l['LEDMSMEREGDETAILS.LIST']), today)?.UDYAMREGNUMBER),
         // Each pending bill of the party, so outstandings and overdue days carry over bill by bill.
         bills: list(l['BILLALLOCATIONS.LIST']).map((b) => ({
           ref: text(b.NAME), date: tallyDate(b.BILLDATE), amount: tallyAmount(b.OPENINGBALANCE), creditDays: firstNumber(b.BILLCREDITPERIOD),
@@ -331,6 +340,7 @@ export function parseTallyMasters(xml: string, today = todayISO()): TallyMasters
         taxability: taxabilityOf(i),
         openingQty: qty(i.OPENINGBALANCE),
         openingValue: Math.abs(tallyAmount(i.OPENINGVALUE)),
+        reorderLevel: Math.max(0, firstNumber(i.REORDERBASE)),
         batches: list(i['BATCHALLOCATIONS.LIST']).map((b) => ({
           name: text(b.BATCHNAME) || 'Primary Batch', godown: text(b.GODOWNNAME), expiry: tallyDate(b.EXPIRYPERIOD), mfg: tallyDate(b.MFDON),
           qty: qty(b.OPENINGBALANCE), value: Math.abs(tallyAmount(b.OPENINGVALUE)),
@@ -411,6 +421,7 @@ export function importTallyMasters(books: Books, m: TallyMasters) {
         name, group_id: group.id, opening: l.opening,
         gstin: isValidGstin(l.gstin) ? l.gstin : '', state_code: isValidGstin(l.gstin) ? '' : stateCode(l.state), address: l.address,
         pincode: l.pincode, phone: l.phone, credit_days: l.creditDays,
+        beat: l.beat ?? '', msme_supplier: l.msmeSupplier || !!l.udyam ? 1 : 0, msme_buyer: l.msmeBuyer ? 1 : 0, udyam_no: (l.udyam ?? '').slice(0, 30),
         // Tally does not check its email field: only good addresses come across, so one typo does not stop the import.
         email: parseAddresses(l.email ?? '', 3).list.join(', '),
       }));
@@ -454,7 +465,7 @@ export function importTallyMasters(books: Books, m: TallyMasters) {
       const taxability = i.taxability && i.taxability !== 'taxable' ? i.taxability : i.gstRate > 0 ? 'taxable' : undefined;
       const created = named('Stock item', i.name, () => books.createItem({
         name: i.name, unit_id: unit.id, stock_group_id: sg?.id ?? null, hsn: i.hsn, gst_rate: i.gstRate, taxability: taxability as never,
-        opening_qty: i.openingQty, opening_value: i.openingValue, track_batch: realBatches.length ? 1 : 0,
+        opening_qty: i.openingQty, opening_value: i.openingValue, track_batch: realBatches.length ? 1 : 0, reorder_level: i.reorderLevel ?? 0,
         opening_batch_no: 'Opening',
       }));
       // Rate changes over the years (e.g. the GST rate cuts of 22 Sep 2025), each from its own date.

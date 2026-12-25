@@ -39,8 +39,14 @@ function useSave(save: () => Promise<void>) {
   useKeyBar([{ key: 'Ctrl+A', label: 'Accept', run: once }], [save]);
 }
 
+/** After a new master is saved. Opened from Create (or Go To), TallyPrime shows a blank creation screen for the
+ *  next one (Esc leaves); from a bill's Alt+C or a list it goes back there. */
+function done(nav: ReturnType<typeof useNav>, name: string, again?: boolean) {
+  if (again) nav.replace({ name, props: { again: true } }); else nav.pop();
+}
+
 // ---------------- Ledger ----------------
-export function LedgerForm({ id, name: initialName, groupHint, onSaved }: { id?: number; name?: string; groupHint?: string; onSaved?: (l: any) => void }) {
+export function LedgerForm({ id, name: initialName, groupHint, onSaved, again }: { id?: number; name?: string; groupHint?: string; onSaved?: (l: any) => void; again?: boolean }) {
   const nav = useNav();
   const [groups, setGroups] = useState<any[]>([]);
   const [l, setL] = useState<any>({ name: initialName ?? '', group_id: null, opening: 0, credit_days: 0, msme_buyer: 0, msme_supplier: 0 });
@@ -127,7 +133,7 @@ export function LedgerForm({ id, name: initialName, groupHint, onSaved }: { id?:
       const saved = id ? await api.put(`/api/ledgers/${id}`, body) : await api.post('/api/ledgers', body);
       nav.toast(`Ledger "${saved.name}" saved`);
       onSaved?.(saved);
-      nav.pop();
+      done(nav, 'ledger-form', again && !id);
     } catch (e: any) { nav.toast(e.message, true); }
   };
   useSave(save);
@@ -251,7 +257,7 @@ export function LedgerForm({ id, name: initialName, groupHint, onSaved }: { id?:
 }
 
 // ---------------- Stock item ----------------
-export function ItemForm({ id, name: initialName, onSaved }: { id?: number; name?: string; onSaved?: (i: any) => void }) {
+export function ItemForm({ id, name: initialName, onSaved, again }: { id?: number; name?: string; onSaved?: (i: any) => void; again?: boolean }) {
   const nav = useNav();
   const [units, setUnits] = useState<any[]>([]);
   const [sgroups, setSgroups] = useState<any[]>([]);
@@ -304,7 +310,7 @@ export function ItemForm({ id, name: initialName, onSaved }: { id?: number; name
       if (newRate.rate !== '') await api.post('/api/items/gst-rate', { itemIds: [saved.id], rate: Number(newRate.rate), from: parseDate(newRate.from) });
       nav.toast(`Item "${saved.name}" saved`);
       onSaved?.(saved);
-      nav.pop();
+      done(nav, 'item-form', again && !id);
     } catch (e: any) { nav.toast(e.message, true); }
   };
   useSave(save);
@@ -399,7 +405,7 @@ function useDelete(id: number | undefined, what: string, url: string) {
 
 const NATURES = [{ value: 'asset', label: 'Assets' }, { value: 'liability', label: 'Liabilities' }, { value: 'income', label: 'Income' }, { value: 'expense', label: 'Expenses' }];
 
-export function GroupForm({ id }: { id?: number }) {
+export function GroupForm({ id, again }: { id?: number; again?: boolean }) {
   const nav = useNav();
   const [groups, setGroups] = useState<any[]>([]);
   const [g, setG] = useState<any>({ name: '', parentId: null, nature: 'asset' });
@@ -420,7 +426,7 @@ export function GroupForm({ id }: { id?: number }) {
     const body = { name: g.name, parentId: g.parentId === 0 ? null : g.parentId, nature: g.nature };
     try {
       if (id) await api.put(`/api/groups/${id}`, body); else await api.post('/api/groups', body);
-      nav.toast(`Group "${g.name.trim()}" saved`); nav.pop();
+      nav.toast(`Group "${g.name.trim()}" saved`); done(nav, 'group-form', again && !id);
     } catch (e: any) { nav.toast(e.message, true); }
   };
   useSave(save);
@@ -443,7 +449,7 @@ export function GroupForm({ id }: { id?: number }) {
   );
 }
 
-export function StockGroupForm({ id }: { id?: number }) {
+export function StockGroupForm({ id, again }: { id?: number; again?: boolean }) {
   const nav = useNav();
   const [name, setName] = useState('');
   const [loaded, setLoaded] = useState(!id);
@@ -453,7 +459,7 @@ export function StockGroupForm({ id }: { id?: number }) {
     if (!name.trim()) { nav.toast('Type the stock group name.', true); return; }
     try {
       if (id) await api.put(`/api/stock-groups/${id}`, { name }); else await api.post('/api/stock-groups', { name });
-      nav.toast(`"${name.trim()}" saved`); nav.pop();
+      nav.toast(`"${name.trim()}" saved`); done(nav, 'stock-group-form', again && !id);
     } catch (e: any) { nav.toast(e.message, true); }
   };
   useSave(save);
@@ -469,7 +475,7 @@ export function StockGroupForm({ id }: { id?: number }) {
   );
 }
 
-export function UnitForm({ id }: { id?: number }) {
+export function UnitForm({ id, again }: { id?: number; again?: boolean }) {
   const nav = useNav();
   const [u, setU] = useState({ symbol: '', name: '', uqc: 'PCS' });
   const [loaded, setLoaded] = useState(!id);
@@ -479,7 +485,7 @@ export function UnitForm({ id }: { id?: number }) {
     if (!u.symbol.trim()) { nav.toast('Type the unit symbol, like Pcs or Kg.', true); return; }
     try {
       if (id) await api.put(`/api/units/${id}`, u); else await api.post('/api/units', u);
-      nav.toast(`Unit "${u.symbol.trim()}" saved`); nav.pop();
+      nav.toast(`Unit "${u.symbol.trim()}" saved`); done(nav, 'unit-form', again && !id);
     } catch (e: any) { nav.toast(e.message, true); }
   };
   useSave(save);
@@ -651,7 +657,7 @@ export function MasterList({ kind, mode, active, only }: { kind: 'ledger' | 'ite
 }
 
 // ---------------- Salesmen (like Marg's salesman master) ----------------
-export function SalesmanForm({ id, name: initialName, onSaved }: { id?: number; name?: string; onSaved?: (s: any) => void }) {
+export function SalesmanForm({ id, name: initialName, onSaved, again }: { id?: number; name?: string; onSaved?: (s: any) => void; again?: boolean }) {
   const nav = useNav();
   const [s, setS] = useState<any>({ name: initialName ?? '', phone: '', area: '', active: 1 });
   const [areas, setAreas] = useState<string[]>([]);
@@ -667,7 +673,7 @@ export function SalesmanForm({ id, name: initialName, onSaved }: { id?: number; 
       const saved = id ? await api.put(`/api/salesmen/${id}`, body) : await api.post('/api/salesmen', body);
       nav.toast(`Salesman "${saved.name}" saved`);
       onSaved?.(saved);
-      nav.pop();
+      done(nav, 'salesman-form', again && !id);
     } catch (e: any) { nav.toast(e.message, true); }
   };
   useSave(save);

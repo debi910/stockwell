@@ -120,7 +120,9 @@ describe('Stockwell -> Tally XML -> Stockwell', () => {
     // merely missing from it is not taken as deleted).
     vouchers[jIdx] = vouchers[jIdx].replace('ACTION="Create"', 'ACTION="Delete"');
     const changed = await b.call<any>('POST', '/api/import/tally', { xml: vouchers.join('') });
-    expect(changed.vouchers.removed ?? (await get(b, `/api/reports/day-book?from=${Y0}&to=${Y1}`)).some((v: any) => v.type === 'journal') ? 0 : 1, `deleted in Tally: ${JSON.stringify(changed.vouchers)}`).toBe(1);
+    // (Fixer: brackets added; without them `removed ?? …` was the condition of the ?:, so removed = 1 gave 0.)
+    expect(changed.vouchers.removed ?? ((await get(b, `/api/reports/day-book?from=${Y0}&to=${Y1}`)).some((v: any) => v.type === 'journal') ? 0 : 1), `deleted in Tally: ${JSON.stringify(changed.vouchers)}`).toBe(1);
+    expect((await get(b, `/api/reports/day-book?from=${Y0}&to=${Y1}`)).some((v: any) => v.type === 'journal'), 'the journal deleted in Tally is still here').toBe(false);
     expect(changed.vouchers.updated, `altered in Tally: ${JSON.stringify(changed.vouchers)}`).toBe(1);
     const rentL = (await get(b, '/api/ledgers')).find((l: any) => l.name === 'Godown Rent');
     const tb = await get(b, `/api/reports/trial-balance?asOf=${Y1}`);

@@ -6,12 +6,12 @@ Built for a distributor in Bhubaneswar, Odisha, that handles Patanjali, Parag Mi
 
 ## What it does
 
-- **Tally-style keyboard flow.** Gateway menu with hot letters. F4 Contra, F5 Payment, F6 Receipt, F7 Journal, F8 Sales, F9 Purchase, Ctrl+F8 Credit Note, Ctrl+F9 Debit Note. Enter moves to the next field, Ctrl+A saves, Alt+C creates a master from inside a voucher, Esc goes back, F2 changes the date.
+- **Tally-style keyboard flow.** Gateway menu with hot letters. F4 Contra, F5 Payment, F6 Receipt, F7 Journal, F8 Sales, F9 Purchase, Alt+F6 Credit Note (sales return), Alt+F5 Debit Note (purchase return), Ctrl+F8 Sales Order, Ctrl+F9 Purchase Order. Enter moves to the next field, Ctrl+A saves, Alt+C creates a master from inside a voucher, Esc goes back, F2 changes the date. Ctrl+N opens the calculator and Ctrl+T marks a payment or receipt post-dated; in a web browser, which keeps Ctrl+N and Ctrl+T for itself, use Alt+N and Alt+T.
 - **Masters.** The same 28 groups as Tally, plus ledgers (GSTIN, credit days, beat, salesman, MSME flags), stock items (HSN, GST rate, MRP, schemes such as "buy 10 get 1 free", batch and expiry tracking), stock groups (one per company you distribute for) and units.
 - **Vouchers.** GST invoices work out CGST and SGST, or IGST, from the party's state. Bills round to the rupee, batches are picked soonest-expiry first (FEFO), and scheme free quantity is filled in by itself. Receipts and payments are tracked bill by bill.
 - **Reports.** Day Book, Trial Balance, Profit & Loss, Balance Sheet, Ledger, Stock Summary, Outstandings with ageing, and an Edit Log of every change and who made it.
 - **Extras Tally does not have:**
-  - Sending a bill on WhatsApp: Alt+W saves the bill as a PDF and opens the party's chat with the message typed in.
+  - Sending a bill on WhatsApp: Ctrl+Alt+W (or Alt+W) saves the bill as a PDF and opens the party's chat with the message typed in.
   - Payment reminders on WhatsApp, from Alerts & Reminders.
   - A UPI QR code printed on every bill.
   - MSME late-payment alerts in both directions: money owed to you with interest, and the 45-day Section 43B(h) deadline for paying MSME suppliers.
@@ -30,7 +30,7 @@ Built for a distributor in Bhubaneswar, Odisha, that handles Patanjali, Parag Mi
 
 The books live on the firm's own free Cloudflare account and open in any browser. The Windows app on the office PC keeps an hourly copy and goes on billing when the internet is down.
 
-1. **Register your business** on Stockwell's front page (the console's address, for example `https://stockwell-console.<name>.workers.dev`). It walks you through making a free Cloudflare account and an install code, then puts Stockwell on your account in under a minute and joins it to Stockwell support. No terminal and no GitHub. At the end it shows your **company code**. (The older `/install` page on any Stockwell Cloud still works, without joining support.)
+1. **Register your business** on Stockwell's front page (the console's address, for example `https://stockwell-console.<name>.workers.dev`). It walks you through making a free Cloudflare account and an install code, then puts Stockwell on your account in under a minute and joins it to Stockwell support. No terminal and no GitHub. At the end it shows your **company code**: the name in your Stockwell's address (`stockwell.<code>.workers.dev`), also shown in Users and passwords. If the page is closed before the Owner's login is made, open Register again with the same install code and press **Get a new setup key**. (The older `/install` page on any Stockwell Cloud still works, without joining support.)
 2. **Press "Open Stockwell"** at the end of the wizard. Type the firm's name and the Owner's name and password. You are logged in straight away.
 3. **Link the office PC.** In the browser, the backup screen shows **Link an office PC** with an 8-digit code. On the office PC, install the Windows app, choose **Use Stockwell Cloud → I have an 8-digit code instead**, type the web address and the code, and press **Link this PC**.
 4. **Add staff** from F3 → Users and passwords, and give them the web address or the company code. On the front page, **Log in to your company** takes the code and opens the firm's own Stockwell.
@@ -41,7 +41,11 @@ The books live on the firm's own free Cloudflare account and open in any browser
 
 For developers: `npm run console:deploy` deploys the front page and console (it carries the install package for Register); `npm run cloud:deploy` still deploys a firm's copy from this folder, and also builds the wizard's install package (`npm run build:install`). `tests/live/install-trial.ts` tries the installer on a real account under a throwaway name and deletes it again.
 
-Google Drive backup is optional. It needs Google sign-in keys added once (`GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`); without them the office PC's copy and "Download the books" keep the books safe.
+**Bringing a backup back into the cloud** (a new Cloudflare account after losing the old one, or a damaged company) is done in parts, to stay inside the free plan's 100,000 rows written a day: a small company opens at once, but a busy firm's full year takes many nights (the screen says how many). Meanwhile the office PC carries on billing from its own copy, and its bills go up when the company is open. To be back within a day, put the Cloudflare account on the Workers Paid plan for that month and give the Worker the variable `MOVE_DAY_WRITES` (for example `5000000`) before bringing the backup in; remove it afterwards.
+
+**Updating.** Update the Windows app on the office PC together with Stockwell Cloud, and let the office PC send everything waiting (its status shows 0 waiting) before the cloud is updated. Bills an older Windows app sends without internet cannot be signed by their maker, so the cloud keeps them aside as optional vouchers (Ctrl+L) for an Owner or Manager to check and make regular.
+
+Google Drive backup is optional. It needs Google sign-in keys added once (`GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`), which Register does not add, so a firm registered from the front page keeps its books safe with the office PC's hourly copy and "Download the books".
 
 ### Without the cloud: the main PC (where the books live)
 
@@ -74,7 +78,7 @@ Until you create a user, Stockwell opens without asking for a password. When you
 
 ## Sending bills on WhatsApp
 
-Install **WhatsApp Desktop** on the PC and log in with the firm's number. On a saved bill, press **Alt+W**. Stockwell saves the PDF to `Documents\Stockwell\Bills`, opens that folder, and opens the party's chat with the message ready. Drag the PDF into the chat and press Send.
+Install **WhatsApp Desktop** on the PC and log in with the firm's number. On a saved bill, press **Ctrl+Alt+W** (Alt+W works too). Stockwell saves the PDF to `Documents\Stockwell\Bills`, opens that folder, and opens the party's chat with the message ready. Drag the PDF into the chat and press Send.
 
 WhatsApp does not let free apps attach files automatically. Sending fully automatically would need the paid WhatsApp Business API.
 

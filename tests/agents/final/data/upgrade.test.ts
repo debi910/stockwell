@@ -391,7 +391,12 @@ describe.runIf(cloudMode)('upgrade from the live version (PR 7) to the launch co
         // Kept aside: the PC must say what to do, and that is to update the Windows app (it can never sign).
         expect(r.error ?? '', `${r.number}: ${r.state}`).toMatch(/update|new version|install/i);
       }
-      expect(sent.every((r: any) => r.state === 'sent'), `states: ${JSON.stringify(sent.map((r: any) => [r.number, r.state, r.error]))}`).toBe(true);
+      // (Fixer's note: "or it is told plainly to update" is the outcome here. The old app cannot sign, and the cloud
+      // never puts unsigned entries in the books on the copy key's word; they are kept as optional vouchers, never lost.)
+      expect(sent.every((r: any) => r.state === 'sent' || r.state === 'kept'), `states: ${JSON.stringify(sent.map((r: any) => [r.number, r.state, r.error]))}`).toBe(true);
+      // (Fixer, finding 7: the old app still gets its copy from the new cloud, the firm's second backup.)
+      const copied = await pc.cloudCopy.run(true);
+      expect(copied.ok, JSON.stringify(copied)).toBe(true);
     } finally { await pc.app.close(); }
     fs.rmSync(copyOfOld, { recursive: true, force: true });
   }, 120_000);

@@ -90,6 +90,25 @@ describe('a company as one backup file', () => {
     expect(newBackupKey()).toMatch(/^([A-HJ-NP-Z2-9]{4}-){7}[A-HJ-NP-Z2-9]{4}$/);
   });
 
+  it('refuses a plain file changed by hand: its checksum, and entries that no longer balance', async () => {
+    const { gzipSync, gunzipSync } = await import('node:zlib');
+    const plain = await packSnapshot(snap(), undefined, { check: true });
+    const json = JSON.parse(gunzipSync(plain.subarray(5)).toString());
+    expect(json.check).toMatch(/^[0-9a-f]{64}$/);
+    expect((await unpackSnapshot(plain)).company.name).toBe('Samal Distributors');
+    // Unpacked, an amount changed, packed again with gzip (not with Stockwell): the checksum no longer matches.
+    const e = json.tables.entries;
+    e.rows[0][e.columns.indexOf('amount')] += 100000;
+    const edited = new Uint8Array([...plain.subarray(0, 5), ...gzipSync(JSON.stringify(json))]);
+    await expect(unpackSnapshot(edited)).rejects.toThrow(/changed after Stockwell made it/);
+    // Without a checksum (an older Stockwell's file, or the checksum taken out too): the entries do not balance.
+    delete json.check;
+    const other = await setup();
+    const noCheck = await unpackSnapshot(new Uint8Array([...plain.subarray(0, 5), ...gzipSync(JSON.stringify(json))]));
+    expect(() => restoreSnapshot(other.books.db, noCheck)).toThrow(/debits and credits .* do not match/);
+    expect(fingerprint(other.books.db).vouchers).toBe(0);
+  });
+
   it('changes nothing when a backup does not fit, and replaces everything when it does', async () => {
     const other = await setup();
     await other.call('PUT', '/api/company', { name: 'Other Books' });

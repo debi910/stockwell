@@ -4,7 +4,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { Books, BooksError, cleanName, regularNumber, type VoucherType } from '../server/books';
-import { offlineSigOk, offlineSigned } from '../server/offlineKey';
+import { offlineSigOk, offlineSigned, offlineWraps, type OfflineWrap } from '../server/offlineKey';
 import { offlineMadeOn } from '../server/http/rules';
 import { setupBooks } from '../server/schema';
 import { DurableSqlDb, type DurableStorageLike } from '../server/sql/durable';
@@ -565,7 +565,10 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     // What the PC says the parties and items on the entry were called (for ids that came from the cloud): checked
     // below, then not passed on.
     const names = (o.input as { _names?: unknown })._names;
-    if ('_names' in o.input) { const { _names: _drop, ...rest } = o.input as Record<string, unknown>; o = { ...o, input: rest }; }
+    // ... and the last edit-log line of the copy the PC had: a party or item made after it under the same number is
+    // another one (an older PC does not send it: then the names are compared).
+    const since = Number((o.input as { _since?: unknown })._since);
+    if ('_names' in o.input || '_since' in o.input) { const { _names: _drop, _since: _drop2, ...rest } = o.input as Record<string, unknown>; o = { ...o, input: rest }; }
     /** Keeps a bill that cannot be saved as an optional voucher (outside the books), with the reason. */
     const keep = (who: string, why: string) => {
       const narration = `[Made on the office PC without internet by ${who}${o.input.number ? `, numbered ${o.input.number}` : ''}. Not saved because: ${why} Check it and make it regular (Ctrl+L), or delete it.] ${String(o.input.narration ?? '')}`.slice(0, 500);
@@ -606,7 +609,10 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     const proven = !!user && !!signedKey && offlineSigOk(books.db, user.id, offlineSigned(id, o.kind, user.name, signedKey), o.sig);
     const notProven = !user
       ? `${who} has no active login in Stockwell Cloud (it may have been switched off).`
-      : `It could not be confirmed that ${user.name} made it. ${user.name} should log in to Stockwell Cloud once with their password (online), and log in again on the office PC.`;
+      : typeof o.sig !== 'string' || !o.sig
+        // No signature at all: an older Windows app (it cannot sign), or a login whose key had not reached the PC.
+        ? `It was made on the office PC without ${user.name}'s signature (by a Windows app older than this Stockwell, or before ${user.name}'s login could sign there). Update the Windows app on the office PC. An Owner or Manager should check it here and make it regular (Ctrl+L).`
+        : `Its signature is not ${user.name}'s (their password may have changed since). An Owner or Manager should check it here and make it regular (Ctrl+L), or delete it.`;
 
     if (o.kind !== 'voucher') {
       // A party or item made offline may have been made online too in the meantime: the same name, in the same group
@@ -655,19 +661,32 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       if (odd) return keptAnswer(400, user!.name, odd);
       // The parties and items it names must still be the ones the PC had: one deleted online meanwhile, whose number
       // went to a new party, must not take the bill.
+      // A party or item only renamed (a spelling fixed) is the same one, so the bill goes in. The test is whether that
+      // number was given to a new one since the PC's copy (one edit-log read of what changed since then).
       if (names && typeof names === 'object') {
+        // The edit log is read only when a name differs (rare), and only what was written since the PC's copy.
         const changed: string[] = [];
+        let madeSince: Set<string> | null | undefined;
+        const made = () => (madeSince ??= Number.isInteger(since) && since >= 0
+          ? new Set((books.db.prepare(`SELECT entity, entity_id FROM audit WHERE id>? AND action='create' AND entity IN ('ledger','item')`).all(since) as { entity: string; entity_id: number }[]).map((r) => `${r.entity}s ${r.entity_id}`))
+          : null);
         for (const [kind, table] of [['ledgers', 'ledgers'], ['items', 'items']] as const) {
           const m = (names as Record<string, unknown>)[kind];
           if (!m || typeof m !== 'object') continue;
           for (const [rid, nm] of Object.entries(m as Record<string, unknown>).slice(0, 600)) {
             const now = books.db.prepare(`SELECT name FROM ${table} WHERE id=?`).get(Number(rid)) as { name: string } | undefined;
-            if (!now || cleanName(now.name).toLowerCase() !== cleanName(String(nm)).toLowerCase()) changed.push(`"${String(nm).slice(0, 60)}"`);
+            const renamed = !!now && cleanName(now.name).toLowerCase() !== cleanName(String(nm)).toLowerCase();
+            const other = !now || (renamed && (made()?.has(`${table} ${Number(rid)}`) ?? true));
+            if (other) changed.push(`"${String(nm).slice(0, 60)}"`);
           }
         }
-        // Not kept aside either: an optional voucher would show the party that now has that number. The PC shows it as
-        // not sent, with the reason, to be entered again in Stockwell Cloud.
-        if (changed.length) return { status: 409, body: { error: `${changed.join(', ')} ${changed.length > 1 ? 'were' : 'was'} changed or deleted in Stockwell Cloud while the office PC was offline. Enter this bill again in Stockwell Cloud.` } };
+        // Not kept aside as an optional voucher: it would show the party that now has that number. The PC keeps it as
+        // not sent, with the reason, to be entered again in Stockwell Cloud; the edit log here notes it too.
+        if (changed.length) {
+          const why = `${changed.join(', ')} ${changed.length > 1 ? 'were' : 'was'} deleted in Stockwell Cloud while the office PC was offline. Enter this bill again in Stockwell Cloud.`;
+          books.audit('voucher', null, 'offline-refused', { by: user!.name, number: o.input.number ?? '', date, type: o.input.type, names, why });
+          return { status: 409, body: { error: why } };
+        }
       }
       // The PC continued the regular series from the last number it knew. If the cloud has given that number to
       // another bill meanwhile (someone billed online during the outage, or on a second PC), this bill takes the
@@ -735,9 +754,16 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     return this.open(id).books.seriesNext([...new Set([today, addDays(today, -OFFLINE_BACK_DAYS)])]);
   }
 
-  async packed(id: string, key?: string): Promise<Uint8Array> {
+  /** olderPc: a copy for an office PC on an older Windows app, which would refuse the logins' offline keys. */
+  async packed(id: string, key?: string, olderPc = false): Promise<Uint8Array> {
     const { books } = this.open(id);
-    return packSnapshot(takeSnapshot(books.db, { app: CLOUD_VERSION, company: { id, name: books.company().name } }), key);
+    return packSnapshot(takeSnapshot(books.db, { app: CLOUD_VERSION, company: { id, name: books.company().name } }, olderPc ? ['offline_wraps'] : []), key);
+  }
+
+  /** The office PC's minute-by-minute check: the next bill numbers, and the logins' locked offline keys (a few rows). */
+  async pcPoll(id: string): Promise<{ numbers: Record<string, number>; wraps: OfflineWrap[] }> {
+    if (!this.exists()) return { numbers: {}, wraps: [] };
+    return { numbers: await this.seriesNext(id), wraps: offlineWraps(this.open(id).books.db) };
   }
 
   /**
@@ -1028,6 +1054,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       return directoryOf(env).newLinkCode(await customerOf(req.site.id), req.user?.name ?? '');
     });
     // The backup setup asked for on opening: Google Drive and the office PC's copy, until both are done.
+    const hasManager = (users: Users) => users.list().some((u) => u.role === 'manager' && u.active);
     r.get('/api/backup/setup', async (req) => {
       const dir = directoryOf(env);
       const cust = await customerOf(req.site.id);
@@ -1037,7 +1064,9 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       const copied = keys.filter((k) => k.last_used).sort((a, b) => b.last_used.localeCompare(a.last_used))[0];
       // Without Google sign-in keys on this copy, Drive cannot be asked for: the office PC's copy is enough then.
       const done = (!!drive || !(own && driveAvailable(env))) && !!copied;
-      const mine = role === 'owner' ? who.handed !== 'manager' : role === 'manager' && who.handed === 'manager';
+      // Handed to the Managers while none is active (all switched off): the Owner is asked again.
+      const handed = who.handed === 'manager' && hasManager(req.site.users) ? 'manager' : null;
+      const mine = role === 'owner' ? handed !== 'manager' : role === 'manager' && handed === 'manager';
       return {
         drive: { available: own && driveAvailable(env), connected: !!drive, email: drive?.email ?? '' },
         pc: { keys: keys.length, copied: !!copied, last: copied?.last_used ?? '', label: copied?.label ?? '' },
@@ -1048,6 +1077,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
     r.post('/api/backup/setup', async (req) => {
       if (req.user && req.user.role !== 'owner') { const e = new BooksError('Only an Owner can hand the backup setup over.'); e.status = 403; throw e; }
       const hand = (req.body as { hand?: unknown } | null)?.hand === 'manager' ? 'manager' : null;
+      if (hand && !hasManager(req.site.users)) throw new BooksError('There is no Manager yet. Add a Manager first (F3 → Users and passwords), then hand the backup setup over.');
       const cust = await customerOf(req.site.id);
       await directoryOf(env).setBackupSetup(cust, hand, req.user?.name ?? '');
       req.site.books.audit('backup', null, hand ? 'setup-handed-to-managers' : 'setup-taken-back', { by: req.user?.name ?? '' });

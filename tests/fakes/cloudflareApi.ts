@@ -43,6 +43,7 @@ export function standInCloudflare() {
     }
     if (url === `/accounts/${ACC}/workers/scripts/stockwell` && req.method === 'PUT') { script = true; return send(200, { id: 'stockwell' }); }
     if (url === `/accounts/${ACC}/workers/scripts/stockwell/subdomain`) return send(200, { enabled: true, previews_enabled: false });
+    if (url === `/accounts/${ACC}/workers/scripts/stockwell/secrets` && req.method === 'PUT') return script ? send(200, { name: JSON.parse(body.toString()).name, type: 'secret_text' }) : send(404, null, [{ code: 10007, message: 'workers.api.error.script_not_found' }]);
     if (url === `/accounts/${ACC}/workers/scripts/stockwell/schedules`) return send(200, { schedules: JSON.parse(body.toString()) });
     return send(404, null, [{ code: 7003, message: 'No route for that URI' }]);
   });

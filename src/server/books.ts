@@ -77,7 +77,7 @@ export interface Company {
   invoice_terms: string; backup_dir: string; allow_negative_stock: number; last_backup: string;
   gst_filing: string; price_levels: string;
   cloud_backup_dir: string; backup_every_hours: number; last_cloud_backup: string; backup_error: string;
-  bill_paper: 'a4' | '80mm' | '58mm';
+  bill_paper: 'a4' | 'a5' | '80mm' | '58mm';
   /** Books locked up to this date ('' = not locked), e.g. once that month's GST returns are filed. */
   lock_upto: string;
   email_reminders: number; email_remind_every: number; email_due_soon: number; email_min_due: number;
@@ -232,6 +232,8 @@ export class Books {
     // When the last backups ran is kept by Stockwell itself, never typed in.
     const allowed = Object.keys(this.company()).filter((k) => !['id', 'last_backup', 'last_cloud_backup', 'backup_error', 'email_error'].includes(k));
     const keys = Object.keys(patch).filter((k) => allowed.includes(k));
+    // Kept as the 15 capital letters, however it was typed or pasted (" 21aakfm 1234c1z0 "): it goes on every bill.
+    if (typeof patch.gstin === 'string') patch.gstin = patch.gstin.replace(/\s+/g, '').toUpperCase();
     if (patch.gstin && !isValidGstin(patch.gstin)) fail('The company GSTIN is not valid. Check the 15 characters.');
     if (patch.name !== undefined) {
       if (typeof patch.name !== 'string' || !patch.name.trim()) fail('The company name cannot be empty.');
@@ -265,7 +267,7 @@ export class Books {
       patch.price_levels = String(patch.price_levels ?? '').split(',').map((x) => x.trim()).filter((x) => x && !seen.has(x.toLowerCase()) && !!seen.add(x.toLowerCase())).slice(0, 10).join(', ');
     }
     if (patch.backup_every_hours !== undefined && ![0, 1, 2, 4, 8, 12].includes(Number(patch.backup_every_hours))) fail('Back up every 1, 2, 4, 8 or 12 hours, or 0 for once a day.');
-    if (patch.bill_paper !== undefined && !['a4', '80mm', '58mm'].includes(String(patch.bill_paper))) fail('Bill paper must be A4, 80 mm or 58 mm.');
+    if (patch.bill_paper !== undefined && !['a4', 'a5', '80mm', '58mm'].includes(String(patch.bill_paper))) fail('Bill paper must be A4, A5, 80 mm or 58 mm.');
     for (const k of ['backup_dir', 'cloud_backup_dir'] as const) {
       if (patch[k] !== undefined && typeof patch[k] !== 'string') fail('A backup folder must be a folder path.');
       if (patch[k]) patch[k] = String(patch[k]).trim();
@@ -708,7 +710,7 @@ export class Books {
       if (seen.has(ref.toLowerCase())) fail(`Bill ${ref} is typed twice.`);
       seen.add(ref.toLowerCase());
       const date = isoDate(b.date, `The date of bill ${ref}`) ?? fail(`Enter the date of bill ${ref}.`);
-      if (date >= from) fail(`Bill ${ref} is dated ${shortDate(date)}, on or after the books start (${shortDate(from)}). Enter it as a sales or purchase voucher instead.`);
+      if (date >= from) fail(`Bill ${ref} is dated ${shortDate(date)}, on or after the books start (${shortDate(from)}). Opening bills are the ones from before the books start. If you began using Stockwell later than that, change Books begin from (F3 → Company) to the day you began, then type the old bills here. (Do not enter an old bill as a sales or purchase voucher: it was already filed in GST from the old books.)`);
       const amount = num(b.amount, `amount of bill ${ref}`);
       if (!Number.isInteger(amount) || amount <= 0 || amount > 1e13) fail(`Enter the pending amount of bill ${ref}.`);
       return { ref, date, amount: Math.sign(opening) * amount };
@@ -1724,7 +1726,8 @@ export class Books {
           if (item.taxability !== 'taxable') gstRate = 0;
           // An unregistered supplier cannot charge GST, so there is no tax (and no input credit) on the purchase.
           if (purchaseSide && !registered) gstRate = 0;
-          if ((type === 'sales' || type === 'credit_note') && gstRate > 0 && !HSN_RE.test(item.hsn || '')) {
+          // GSTR-1's HSN summary (Table 12) needs a code for every line of goods, nil-rated and exempt too; non-GST goods stay out of it.
+          if ((type === 'sales' || type === 'credit_note') && (gstRate > 0 || (item.taxability !== 'nongst' && !!company.gstin)) && !HSN_RE.test(item.hsn || '')) {
             fail(`Add a 4, 6 or 8 digit HSN code to "${item.name}" first (Alter → Stock Item). GSTR-1 needs it.`);
           }
           // Keep the rate to 1/100 paise, so landing rates like ₹42.3729 are not cut short before qty × rate.

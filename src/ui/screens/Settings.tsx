@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { api, isCloud, desktop, downloadFile, openExternal, saveTextFile, setToken, getToken, getCompany } from '../api';
 import { Row, Select, Text } from '../components/Field';
 import { confirmBox, promptBox } from '../components/Dialog';
@@ -100,7 +101,7 @@ export function CompanySettings() {
         <Row label="Terms" wide><Text name="Terms" value={c.invoice_terms} onChange={set('invoice_terms')} /></Row>
         <Row label="Bill paper">
           <Select name="Bill paper" value={c.bill_paper || 'a4'} onChange={set('bill_paper')}
-            options={[['a4', 'A4 sheet'], ['80mm', 'Thermal roll 80 mm'], ['58mm', 'Thermal roll 58 mm']].map(([value, label]) => ({ value, label }))} />
+            options={[['a4', 'A4 sheet'], ['a5', 'A5 half sheet'], ['80mm', 'Thermal roll 80 mm'], ['58mm', 'Thermal roll 58 mm']].map(([value, label]) => ({ value, label }))} />
         </Row>
         <div className="section-title">{cloud ? 'Books' : 'Books and backup'}</div>
         <Row label="Books begin from"><Text name="Books from" value={c.books_from} onChange={set('books_from')} placeholder="YYYY-MM-DD" /></Row>
@@ -176,6 +177,8 @@ function SupportPanel({ owner, users }: { owner: boolean; users: any[] }) {
   const load = useCallback(() => api.get('/api/users-support').then(setS).catch(() => setS(null)), []);
   useEffect(() => { load(); }, [load, users]);
   if (!s || !s.own) return null;
+  // A firm registered on Stockwell's front page: its company code is the name in its address (stockwell.NAME.workers.dev).
+  const code = s.linked ? /^stockwell\.([a-z0-9-]+)\.workers\.dev$/.exec(location.hostname)?.[1] ?? '' : '';
   const toggle = async () => {
     const on = !s.on;
     if (!on && !(await confirmBox('Switch off Stockwell support\'s access to logins? Support will no longer see who logs in, and cannot give anyone a new password. You can switch it on again at any time.', { yes: 'Switch off', danger: true }))) return;
@@ -198,6 +201,7 @@ function SupportPanel({ owner, users }: { owner: boolean; users: any[] }) {
         {!s.mail && ' Forgotten passwords: connect the firm\'s Gmail in Alerts and add each person\'s email below, and they can reset it themselves with an emailed code.'}
       </span>{' '}
       {owner && <button className="btn small" onClick={toggle}>{s.on ? 'Switch off' : 'Switch on'}</button>}
+      {code && <p className="subtle" style={{ margin: '8px 0 0' }}>Company code: <b>{code}</b>. Staff type it in "Log in to your company" on Stockwell's front page.</p>}
     </div>
   );
 }
@@ -414,6 +418,8 @@ export function LoginScreen({ onLogin, note, endpoint = '/api/login', title }: {
       const r = await api.post(endpoint, { name, password, ...(needCode ? { code } : {}) });
       setToken(r.token ?? null);
       onLogin(r.user, r);
+      // The office PC: this login cannot sign bills made without internet yet (src/server/offline.ts OFFLINE_NO_KEY).
+      if (r.warning) toast.warning(r.warning, { duration: 20000 });
     } catch (e: any) {
       if (e.code === 'two-step') {
         // The first time this only means "now the code"; after that the code was wrong.
@@ -716,6 +722,7 @@ export function GstScreen({ active }: { active: boolean }) {
               {g3.nonGst.taxable !== 0 && <tr><td>3.1(e) Non-GST supplies</td><td className="num">{rs(g3.nonGst.taxable)}</td><td /><td /><td /></tr>}
               <tr><td>4(A)(5) Input tax credit (from registered suppliers, per books)</td><td className="num">{rs(g3.itc.taxable)}</td><td className="num">{rs(g3.itc.igst)}</td><td className="num">{rs(g3.itc.cgst)}</td><td className="num">{rs(g3.itc.sgst)}</td></tr>
               <tr><td>5. Exempt and nil-rated purchases (inter-state / intra-state)</td><td className="num">{rs(g3.inwardExempt.inter)} / {rs(g3.inwardExempt.intra)}</td><td /><td /><td /></tr>
+              {g3.broughtForward && (g3.broughtForward.igst || g3.broughtForward.cgst || g3.broughtForward.sgst) ? <tr><td>Credit brought forward from earlier months (per books)</td><td /><td className="num">{rs(g3.broughtForward.igst)}</td><td className="num">{rs(g3.broughtForward.cgst)}</td><td className="num">{rs(g3.broughtForward.sgst)}</td></tr> : null}
               <tr className="total"><td>Cash to pay after using credit (Rule 88A order)</td><td /><td className="num">{rs(g3.payable.igst)}</td><td className="num">{rs(g3.payable.cgst)}</td><td className="num">{rs(g3.payable.sgst)}</td></tr>
               <tr><td>Credit carried forward</td><td /><td className="num">{rs(g3.carryForward.igst)}</td><td className="num">{rs(g3.carryForward.cgst)}</td><td className="num">{rs(g3.carryForward.sgst)}</td></tr>
             </tbody>
@@ -728,7 +735,7 @@ export function GstScreen({ active }: { active: boolean }) {
           )}
           <p className="hint" style={{ marginTop: 10 }}>
             Type these figures into GSTR-3B on the portal. Before filing, match the input credit with GSTR-2B (and accept or reject invoices in IMS): only credit shown there can be claimed,
-            so use the portal's figure if it is lower. Set-off follows the legal order: IGST credit first, then CGST and SGST credit.
+            so use the portal's figure if it is lower. Credit brought forward is read from the CGST, SGST and IGST ledgers; if the portal's electronic credit ledger shows less, pay the difference in cash. Set-off follows the legal order: IGST credit first, then CGST and SGST credit.
           </p>
         </>
       )}

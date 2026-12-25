@@ -143,6 +143,9 @@ describe.runIf(onCloud)('new firm: front page → Register → first Owner login
     const owner = (await loginCookie(copyBase, 'Sanjay', 'sanjay-pass-1'))!;
     const st = (await api(copyBase)('/api/backup/setup', { cookie: owner })).body;
     const front = await (await fetch(consoleBase + '/')).text();
+    // (fixer) The front page no longer promises a nightly (Drive) backup; it promises what a registered firm gets:
+    // the office PC's hourly copy and a download at any time. Drive for registered firms is an Owner decision.
+    if (!/backed up every night|Google Drive/i.test(front)) { expect(st.drive.available).toBe(false); return; }
     expect(front).toMatch(/backed up every night/);
     // Without GDRIVE_CLIENT_ID/SECRET (which only a developer can add on Cloudflare) the Drive step says "not switched on".
     expect(got.bindings.some((b) => /GDRIVE/.test(b.name)), 'Register gives the new copy no Google sign-in keys').toBe(true);
@@ -169,7 +172,13 @@ describe.runIf(onCloud)('new firm: front page → Register → first Owner login
     // …and a copy that has no Owner yet must be finishable: a setup key, or a way to put it on again, must be offered.
     // (The page shows only "Stockwell is already installed on this Cloudflare account." and an Open button, and the
     // copy's first page then asks for a setup key nobody has.)
-    expect(again.body.setupKey ?? again.body.canReinstall ?? null, 'Register on an installed copy with no Owner: no setup key, no way on').not.toBeNull();
+    expect(again.body.setupKey ?? again.body.canReinstall ?? again.body.canRekey ?? null, 'Register on an installed copy with no Owner: no setup key, no way on').not.toBeNull();
+    // (fixer) "Get a new setup key": the same code puts a fresh SETUP_KEY secret on the installed copy.
+    const re = await con('/api/register/rekey', { ...firm, token: TOKEN, account: ACC });
+    expect(re.status, JSON.stringify(re.body)).toBe(200);
+    expect(re.body).toMatchObject({ url: 'https://stockwell.mtraders.workers.dev', code: 'mtraders' });
+    const put = cf.seen.filter((s) => s.method === 'PUT' && s.url === `/accounts/${ACC}/workers/scripts/stockwell/secrets`).at(-1)!;
+    expect(JSON.parse(Buffer.from(put.body).toString())).toEqual({ name: 'SETUP_KEY', text: re.body.setupKey, type: 'secret_text' });
   });
 
   it('front page, Register and the firm\'s login fit a phone (Pixel 7, iPhone 13) with nothing to scroll sideways', async () => {

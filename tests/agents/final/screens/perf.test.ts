@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright';
 import { startServer, type TestServer } from '../../../e2e/server';
-import { addDays, api, field, home, newPage, openApp, seed, shot, writeJson } from './helpers';
+import { addDays, field, home, newPage, openApp, seed, shot, writeJson } from './helpers';
 
 let srv: TestServer;
 let browser: Browser;

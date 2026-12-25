@@ -20,6 +20,11 @@ export interface CloudCopyRun { at: string; ok: boolean; companies: { id: string
 export interface CloudCopyState extends CloudCopySettings { last?: CloudCopyRun; lastGood?: string; /** Each company's last copy fetched: the cloud's change mark then, and when. */ fetched?: Record<string, { stamp: string; at: string }>; /** This PC's own mark from the cloud (a letter); older versions numbered offline bills with it (SXA/2026-27/1). */ pc?: string }
 
 const SETTINGS_FILE = 'cloud-copy.json';
+/**
+ * Sent with the office PC's copy requests: this Windows app knows the logins' locked offline keys (offline_wraps).
+ * An older one gets copies without them (it would refuse a table it does not know, and could not sign anyway).
+ */
+export const PC_COPY_HEADERS = { 'x-stockwell-pc': '2' };
 export const KEEP_HOURLY = 48;
 export const KEEP_DAYS = 60;
 const fail = (m: string): never => { throw new BooksError(m); };
@@ -190,7 +195,7 @@ export class CloudCopy {
       if (!s.url || !s.key) fail('Set Stockwell Cloud\'s address and the PC copy key first.');
       const get = async (p: string) => {
         let r: Response;
-        try { r = await this.fetchImpl(s.url + p, { headers: { authorization: `Bearer ${s.key}` }, signal: AbortSignal.timeout(10 * 60_000) }); } catch (e) {
+        try { r = await this.fetchImpl(s.url + p, { headers: { authorization: `Bearer ${s.key}`, ...PC_COPY_HEADERS }, signal: AbortSignal.timeout(10 * 60_000) }); } catch (e) {
           return fail(`Cannot reach Stockwell Cloud (${(e as Error).message}). Check the internet on this PC.`);
         }
         if (!r.ok) {

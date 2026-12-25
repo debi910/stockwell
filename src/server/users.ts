@@ -88,6 +88,9 @@ export class Users {
       const s = stored(u.role);
       const r = this.db.prepare(`INSERT INTO users (name, role, manager, salt, hash) VALUES (?, ?, ?, ?, ?)`).run(name, s.role, s.manager, salt, hashOf(u.password, salt));
       const user = this.get(Number(r.lastInsertRowid));
+      // The password is known now: the login's offline key is made at once, so it reaches the office PC with the next
+      // copy, even for someone who only ever works there.
+      if (this.opts.offlineKeys) ensureOfflineKey(this.db, user.id, u.password);
       this.books.audit('user', user.id, 'create', { name: user.name, role: user.role });
       return user;
     })();
@@ -116,7 +119,11 @@ export class Users {
       if (patch.password !== undefined) {
         const salt = crypto.randomBytes(16).toString('hex');
         this.db.prepare(`UPDATE users SET salt=?, hash=? WHERE id=?`).run(salt, hashOf(patch.password, salt), id);
-        if (this.opts.offlineKeys) dropOfflineWrap(this.db, id);
+        // The copy locked with the old password goes; one locked with the new one is made (the secret stays the same).
+        if (this.opts.offlineKeys) { dropOfflineWrap(this.db, id); ensureOfflineKey(this.db, id, patch.password); }
+        // A new password ends a lockout for that name: the person who just set it can log in with it at once.
+        const prefix = `${before.name.toLowerCase().slice(0, 60)}|`;
+        this.db.prepare(`DELETE FROM login_failures WHERE substr(key, 1, ?)=?`).run(prefix.length, prefix);
       }
       if (email !== undefined) this.db.prepare(`UPDATE users SET email=? WHERE id=?`).run(email, id);
       if (twoStepOff) this.db.prepare(`UPDATE users SET totp_secret='', totp_pending='', totp_step=0, recovery='[]' WHERE id=?`).run(id);

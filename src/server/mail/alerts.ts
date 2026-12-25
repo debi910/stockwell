@@ -180,15 +180,11 @@ export function ownerSummary(books: Books, input: SummaryInput, asOf = todayISO(
   const yesterday = addDays(asOf, -1);
   const d = dashboard(books, yesterday, 'cloud');
   const a = alerts(books, asOf, 'cloud');
-  const overdueParties = new Map<number, { name: string; amount: number; days: number }>();
-  for (const b of a.overdue) {
-    const x = overdueParties.get(b.ledger_id) ?? { name: b.ledger_name, amount: 0, days: 0 };
-    x.amount += b.pending; x.days = Math.max(x.days, b.overdue_days);
-    overdueParties.set(b.ledger_id, x);
-  }
-  const top = [...overdueParties.values()].sort((x, y) => y.amount - x.amount).slice(0, 10);
+  // Each party's late amount, after money it paid on account (never more than it owes).
+  const overdueParties = a.overdueParties;
+  const top = overdueParties.slice(0, 10);
   const msmeInterest = a.msmeReceivables.reduce((s, b) => s + b.interest, 0);
-  const subject = `${c.name} – ${shortDate(asOf)}: ${rs(a.overdueTotal)} overdue from ${overdueParties.size} part${overdueParties.size === 1 ? 'y' : 'ies'}${input.sent.length ? `, ${input.sent.length} reminder${input.sent.length > 1 ? 's' : ''} emailed` : ''}`;
+  const subject = `${c.name} – ${shortDate(asOf)}: ${rs(a.overdueTotal)} overdue from ${overdueParties.length} part${overdueParties.length === 1 ? 'y' : 'ies'}${input.sent.length ? `, ${input.sent.length} reminder${input.sent.length > 1 ? 's' : ''} emailed` : ''}`;
 
   // Sections: [title, lines of text, html body]
   const sections: { title: string; text: string[]; html: string }[] = [];
@@ -204,9 +200,9 @@ export function ownerSummary(books: Books, input: SummaryInput, asOf = todayISO(
   });
   sections.push({
     title: 'Money owed to you',
-    text: [`Customers owe ${rs(d.receivable.total)}; ${rs(a.overdueTotal)} of it is overdue (${a.overdue.length} bills, ${overdueParties.size} parties).`,
+    text: [`Customers owe ${rs(d.receivable.total)}; ${rs(a.overdueTotal)} of it is overdue (${a.overdue.length} bills, ${overdueParties.length} parties).`,
       ...top.map((p) => `• ${p.name}: ${rs(p.amount)}, up to ${p.days} days late`)],
-    html: `<p style="margin:0">Customers owe <b>${rsHtml(d.receivable.total)}</b>; <b style="color:#b42318">${rsHtml(a.overdueTotal)}</b> of it is overdue (${a.overdue.length} bills, ${overdueParties.size} parties).</p>${top.length ? list(top.map((p) => `${esc(p.name)}: <b>${rsHtml(p.amount)}</b>, up to ${p.days} days late`)) : ''}`,
+    html: `<p style="margin:0">Customers owe <b>${rsHtml(d.receivable.total)}</b>; <b style="color:#b42318">${rsHtml(a.overdueTotal)}</b> of it is overdue (${a.overdue.length} bills, ${overdueParties.length} parties).</p>${top.length ? list(top.map((p) => `${esc(p.name)}: <b>${rsHtml(p.amount)}</b>, up to ${p.days} days late`)) : ''}`,
   });
 
   const r: string[] = [];

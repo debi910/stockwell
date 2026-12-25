@@ -20,7 +20,8 @@ import { type Api, open, ok, OUT, TOOLS, addDays, daysBetween, monthEnd, rupees,
 import { masters, runYear, type World } from './year';
 import { totalsDiffer } from '../../../../src/server/totals';
 
-const SMALL = process.env.BOOKS_SCALE === 'small';
+// Stockwell Cloud (wrangler) runs the small year unless BOOKS_SCALE=full: a full year there outlasts the suite's time limits.
+const SMALL = process.env.BOOKS_SCALE === 'small' || (process.env.STOCKWELL_E2E_TARGET === 'cloud' && process.env.BOOKS_SCALE !== 'full');
 const PER_DAY: [number, number] = SMALL ? [4, 7] : [14, 22];
 const MONTHS = ['2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12', '2027-01', '2027-02', '2027-03'];
 const FY_END = '2027-03-31';

@@ -5,7 +5,8 @@ import { api, getCompany, setCompany, setToken } from './api';
 import { LoginScreen } from './screens/Settings';
 import { formatINR } from './format';
 
-const rs = (p: number) => `₹${formatINR(Math.round(p / 100) * 100).replace(/\.00$/, '')}`;
+/** Whole rupees; an overdrawn bank reads −₹500, the usual way. */
+const rs = (p: number) => { const r = Math.round(p / 100) * 100; return `${r < 0 ? '−' : ''}₹${formatINR(Math.abs(r)).replace(/\.00$/, '')}`; };
 const ago = (iso: string) => {
   if (!iso) return 'never';
   const h = (Date.now() - new Date(iso).getTime()) / 3600_000;
@@ -107,10 +108,11 @@ export function Phone() {
           </section>
           <section className={`ph-card ${d.backup.stale || d.backup.error ? 'warn' : ''}`} aria-label="Backup">
             <h2>Backup</h2>
-            <p>Last good backup {ago(d.backup.last)}.{d.backup.error ? ` Problem: ${d.backup.error}` : ''}</p>
+            <p>{d.backup.last ? `Last good backup ${ago(d.backup.last)}.` : 'No backup yet. Open Backup in Stockwell to set one up.'}{d.backup.error ? ` Problem: ${d.backup.error}` : ''}</p>
           </section>
         </>
       )}
+      <p className="ph-full"><a href="/?full">Open the full Stockwell</a></p>
     </div>
   );
 }

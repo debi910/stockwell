@@ -113,7 +113,8 @@ export async function check(ctx: InstallCtx, b: { token?: unknown; account?: unk
   const existing = await ctx.fetch(`${ctx.apiBase || API}/accounts/${chosen.id}/workers/scripts/${scriptOf(ctx)}/settings`, { headers: { authorization: `Bearer ${t}` } });
   const account = { id: chosen.id, name: chosen.name };
   if (existing.ok) {
-    return { account, subdomain, installed: true, url: subdomain ? copyUrl(subdomain, scriptOf(ctx)) : '' };
+    // A page closed before the Owner's login was made: a new setup key can be put on it (rekey, below).
+    return { account, subdomain, installed: true, url: subdomain ? copyUrl(subdomain, scriptOf(ctx)) : '', canRekey: !!subdomain };
   }
   return { account, subdomain, installed: false, suggested: subdomain ? '' : suggestName(String(b.firm ?? '')) };
 }
@@ -201,6 +202,28 @@ export async function finish(ctx: InstallCtx, b: { token?: unknown; account?: un
   return { url: copyUrl(sub, scriptOf(ctx)), setupKey, version: pkg.version };
 }
 
+/**
+ * For a firm that closed the wizard (or lost the setup key) before making the Owner's login: a fresh setup key is put
+ * on the Stockwell already on its account, with the same install code. Whoever has that code could put a whole new
+ * Stockwell there anyway, so it proves enough. Refused once the copy has its firm and Owner (the setup page is closed
+ * for good then, and a lost password has Forgot password? on the login page).
+ */
+export async function rekey(ctx: InstallCtx, b: { token?: unknown; account?: unknown }) {
+  const t = token(b);
+  const acc = accountId(b);
+  const sub = (await cf<{ subdomain?: string }>(ctx, t, `/accounts/${acc}/workers/subdomain`).catch(() => null))?.subdomain || '';
+  const existing = await ctx.fetch(`${ctx.apiBase || API}/accounts/${acc}/workers/scripts/${scriptOf(ctx)}/settings`, { headers: { authorization: `Bearer ${t}` } });
+  if (!existing.ok || !sub) fail('Stockwell is not on this Cloudflare account yet. Press Check the code again to install it.');
+  const url = copyUrl(sub, scriptOf(ctx));
+  const hello = await ctx.fetch(`${url}/api/cloud/hello`, { signal: AbortSignal.timeout(8000) }).then((r) => r.json() as Promise<{ ready?: boolean }>).catch(() => null);
+  if (hello?.ready) fail(`Stockwell at ${url} is already set up with its firm and Owner. Open it and log in; if the password is lost, press Forgot password? there.`);
+  const setupKey = crypto.randomBytes(18).toString('base64url');
+  await cf(ctx, t, `/accounts/${acc}/workers/scripts/${scriptOf(ctx)}/secrets`, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'SETUP_KEY', text: setupKey, type: 'secret_text' }),
+  });
+  return { url, setupKey };
+}
+
 /** Step 5, asked every few seconds: is the new copy answering yet? (A brand-new address can take a few minutes.) */
 export async function ready(ctx: InstallCtx, b: { url?: unknown }, allowed: RegExp = /^https:\/\/stockwell\.[a-z0-9-]{3,63}\.workers\.dev$/) {
   const url = typeof b.url === 'string' ? b.url : '';
@@ -212,7 +235,7 @@ export async function ready(ctx: InstallCtx, b: { url?: unknown }, allowed: RegE
   } catch { return { ready: false }; }
 }
 
-/** The wizard's routes: POST /api/install/{check,start,upload,finish,ready}. */
+/** The wizard's routes: POST /api/install/{check,start,upload,finish,ready,rekey}. */
 export async function handleInstall(step: string, body: Record<string, unknown>, ctx: InstallCtx, readyUrl?: RegExp) {
   switch (step) {
     case 'check': return check(ctx, body);
@@ -220,6 +243,7 @@ export async function handleInstall(step: string, body: Record<string, unknown>,
     case 'upload': return upload(ctx, body);
     case 'finish': return finish(ctx, body);
     case 'ready': return ready(ctx, body, readyUrl);
+    case 'rekey': return rekey(ctx, body);
     default: return fail('Not found.', 404);
   }
 }

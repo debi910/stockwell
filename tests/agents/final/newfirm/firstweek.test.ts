@@ -236,7 +236,7 @@ describe.runIf(onCloud)('a new firm\'s first week', () => {
     const page = await ctx.newPage();
     await page.goto(srv.base + '/m');
     await page.locator('[aria-label="Name of user"]').fill('Ravi');
-    await page.locator('[aria-label="Password"]').fill('ravi-pass-1');
+    await page.locator('[aria-label="Password"]').fill('ravi-pass-2'); // (fixer) changed by the "own passwords" test above
     await page.keyboard.press('Enter');
     await page.getByText("This page is for an Owner's or Manager's login.").waitFor();
     await ctx.close();

@@ -73,10 +73,10 @@ const loadConfig = () => {
 };
 
 /** Saves the bill as PDF (desktop) or opens it for printing (browser). */
-export async function printVoucher(id: number, fileName: string, toast: (m: string, e?: boolean) => void) {
+export async function printVoucher(id: number, fileName: string, toast: (m: string, e?: boolean) => void, opened?: Window | null) {
   if (!desktop) {
     // Open the window first (browsers only allow it straight after a key press), then point it at the bill.
-    const w = window.open('about:blank', '_blank');
+    const w = opened === undefined ? window.open('about:blank', '_blank') : opened;
     if (!w) throw new Error('The browser blocked the print window. Allow pop-ups for Stockwell.');
     w.location.href = await printUrl(id);
     setTimeout(() => { try { w.print(); } catch { /* window closed */ } }, 800);
@@ -87,9 +87,10 @@ export async function printVoucher(id: number, fileName: string, toast: (m: stri
   return path;
 }
 
-export async function sendBillOnWhatsApp(id: number, toast: (m: string, e?: boolean) => void, withLink = false) {
+export async function sendBillOnWhatsApp(id: number, toast: (m: string, e?: boolean) => void, withLink = false, opened?: Window | null) {
   // In the cloud the message carries a link to the bill (a browser cannot attach the PDF to the chat).
-  const win = blankWindow();
+  const win = opened === undefined ? blankWindow() : opened;
+  if (!desktop && !win) toast('The browser blocked the WhatsApp window. Press Alt+W again, or allow pop-ups for Stockwell.', true);
   let msg: any;
   try { msg = await api.get(`/api/vouchers/${id}/whatsapp${withLink ? '?link=1' : ''}`); } catch (e) { win?.close(); throw e; }
   if (!msg.phone) toast(`No mobile number for ${msg.partyName}. Add it in the ledger to send directly.`, true);
@@ -152,6 +153,21 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
   const [cancelled, setCancelled] = useState(false);
   const narrationRef = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLDivElement>(null);
+  // The totals stay stuck to the bottom of the screen; a line the cursor moves to is scrolled up clear of them.
+  useEffect(() => {
+    const form = formRef.current;
+    if (!form) return;
+    const clear = (e: FocusEvent) => {
+      const el = e.target as HTMLElement;
+      const foot = form.querySelector<HTMLElement>('.vtotals');
+      const scroller = form.closest<HTMLElement>('.main');
+      if (!foot || !scroller || foot.contains(el) || el.closest('.modal-back')) return;
+      const over = el.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
+      if (over > 0) scroller.scrollTop += over + 8;
+    };
+    form.addEventListener('focusin', clear);
+    return () => form.removeEventListener('focusin', clear);
+  }, [loaded]);
   const label = VOUCHER_LABEL[type];
   useTitle(id ? `Alter ${label} Voucher` : `${label} Voucher Creation`);
   const modal = billEdit !== null || details || query !== null || showConfig;
@@ -456,6 +472,11 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
   // Enter at the end of a voucher asks "Accept?", as Tally does; Ctrl+A saves straight away.
   const askAccept = async () => { if (await confirmBox('Accept?', { yes: 'Yes', no: 'No' })) save(); };
   const saving = useRef(false);
+  // Shown while the save is on its way, so on a slow line the clerk sees the key was taken (and after 5 s, why it waits).
+  const [busy, setBusy] = useState<'' | 'saving' | 'slow'>('');
+  // Ctrl+P or Alt+W pressed while the bill is still being saved: done for this bill once it is saved (never for the one
+  // before). The browser window is opened now, while the key press still allows it.
+  const afterSave = useRef<{ kind: 'print' | 'whatsapp'; win: Window | null } | null>(null);
   const save = async () => {
     if (saving.current) return; // a second Ctrl+A while saving must not make a second voucher
     if (!date) { nav.toast('Enter a valid date', true); return; }
@@ -485,7 +506,12 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
         && !(await confirmBox(`${cash.name} has ${drCr(cash.balance ?? 0) || 'nil'}. This ${label.toLowerCase()} of ₹${formatINR(out)} takes it below zero.\nSave anyway?`, { yes: 'Save anyway', no: 'Go back' }))) return;
     }
     saving.current = true;
-    try { await doSave(false); } finally { saving.current = false; }
+    setBusy('saving');
+    const slow = setTimeout(() => setBusy('slow'), 5000);
+    try { await doSave(false); } finally {
+      saving.current = false; clearTimeout(slow); setBusy('');
+      if (afterSave.current) { afterSave.current.win?.close(); afterSave.current = null; } // not saved: nothing to print or send
+    }
   };
   const doSave = async (overrideCredit: boolean) => {
     const badExpiry = inventory && filledLines.find((l) => l.expiry && !parseDate(l.expiry, date ?? undefined));
@@ -535,6 +561,11 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
       const moved = !body.number && !optional && number && v.number !== number;
       nav.toast(`${label} ${v.number} saved · ₹${formatINR(v.total)}${moved ? ` (No. ${number} was just used ${isCloud() ? 'by someone else' : 'by another PC'}, so this bill got the next number)` : ''}`);
       if (date) api.get(`/api/vouchers/next-number?type=${type}&date=${date}`).then((r) => setNumber(r.number)).catch(() => {});
+      const then = afterSave.current;
+      afterSave.current = null;
+      if (then?.kind === 'print') print(v.id, v.number, then.win);
+      else if (then && v.type === 'sales') whatsapp(v.id, then.win);
+      else then?.win?.close();
       if (Object.keys(batches).length) Object.keys(batches).forEach((k) => loadBatches(Number(k)));
     } catch (e: any) {
       // Over the credit limit or overdue: the owner may save anyway; an operator is told to ask.
@@ -566,8 +597,8 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
     try { const j = await api.post(`/api/vouchers/${id}/bounce`, { date: nav.workDate }); nav.toast(`Bounce entered as ${j.number}`); nav.pop(); } catch (e: any) { nav.toast(e.message, true); }
   };
 
-  const print = async (vid: number, no: string) => { try { await printVoucher(vid, `${no.replace(/[\\/:*?"<>|]/g, '-')}.pdf`, nav.toast); } catch (e: any) { nav.toast(e.message, true); } };
-  const whatsapp = async (vid: number) => { try { await sendBillOnWhatsApp(vid, nav.toast, !desktop && !!nav.meta?.shareLinks); } catch (e: any) { nav.toast(e.message, true); } };
+  const print = async (vid: number, no: string, opened?: Window | null) => { try { await printVoucher(vid, `${no.replace(/[\\/:*?"<>|]/g, '-')}.pdf`, nav.toast, opened); } catch (e: any) { nav.toast(e.message, true); } };
+  const whatsapp = async (vid: number, opened?: Window | null) => { try { await sendBillOnWhatsApp(vid, nav.toast, !desktop && !!nav.meta?.shareLinks, opened); } catch (e: any) { nav.toast(e.message, true); } };
 
   /** Ctrl+R: narration of the last voucher of this type. Alt+R: of this party. */
   const retrieveNarration = async (byParty: boolean) => {
@@ -663,7 +694,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
       return true;
     }
     if (k === 'Ctrl+L') { setOptional((o) => !o); nav.toast(optional ? 'Regular voucher' : 'Optional: saved, but kept out of the books until you make it regular (Ctrl+L again)'); return true; }
-    if (k === 'Ctrl+T') {
+    if (k === 'Ctrl+T' || k === 'Alt+T') {
       if (inventory) { nav.toast('Only receipts, payments, contra and journals can be post-dated.', true); return true; }
       setPdc((p) => !p); nav.toast(pdc ? 'Regular voucher' : 'Post-dated: stays out of the balances until its date'); return true;
     }
@@ -696,22 +727,29 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
     if (k === 'Alt+X' && id) { cancelVoucher(); return true; }
     if (k === 'Alt+D' && id) { deleteVoucher(); return true; }
     if (k === 'Alt+2' && (id ?? last?.id)) { nav.push({ name: 'voucher', props: { type, copyFrom: id ?? last.id } }); return true; }
+    const printKey = k === 'Ctrl+P' || k === 'Alt+P';
+    const waKey = k === 'Ctrl+Alt+W' || k === 'Alt+W';
+    if ((printKey || (waKey && type === 'sales')) && saving.current && !id && inventory) {
+      if (!afterSave.current) afterSave.current = { kind: printKey ? 'print' : 'whatsapp', win: desktop ? null : window.open('about:blank', '_blank') };
+      return true;
+    }
     const target = id ?? last?.id;
     const targetNo = id ? number : last?.number;
-    if ((k === 'Ctrl+P' || k === 'Alt+P') && target && inventory) { print(target, targetNo); return true; }
-    if ((k === 'Ctrl+Alt+W' || k === 'Alt+W') && target && (id ? type === 'sales' : last?.type === 'sales')) { whatsapp(target); return true; }
+    if (printKey && target && inventory) { print(target, targetNo); return true; }
+    if (waKey && target && (id ? type === 'sales' : last?.type === 'sales')) { whatsapp(target); return true; }
     return false;
   });
   const target = id ?? last?.id;
   useKeyBar([
-    { key: 'Ctrl+A', label: 'Accept', run: save },
+    { key: 'Ctrl+A', label: busy ? 'Saving…' : 'Accept', run: save, disabled: !!busy },
     { key: 'Ctrl+P', label: 'Print / PDF', run: () => target && print(target, id ? number : last.number), disabled: !target || !inventory },
     { key: 'Ctrl+Alt+W', label: 'WhatsApp bill', run: () => target && whatsapp(target), disabled: !target || !(id ? type === 'sales' : last?.type === 'sales') },
     { key: 'Alt+2', label: 'Duplicate', run: () => target && nav.push({ name: 'voucher', props: { type, copyFrom: target } }), disabled: !target },
     ...(books ? [{ key: 'Ctrl+H', label: mode === 'item' ? 'Accounting mode' : 'Item mode', run: () => setMode((m) => (m === 'item' ? 'accounting' : 'item')) }] : []),
     { key: 'Ctrl+I', label: 'More details', run: () => setDetails(true) },
     { key: 'Ctrl+L', label: optional ? 'Make regular' : 'Optional', run: () => setOptional((o) => !o) },
-    ...(!inventory ? [{ key: 'Ctrl+T', label: pdc ? 'Not post-dated' : 'Post-dated', run: () => setPdc((p) => !p) }] : []),
+    // Ctrl+T as in Tally; a browser keeps Ctrl+T for a new tab, so there Alt+T is shown (both work everywhere).
+    ...(!inventory ? [{ key: desktop ? 'Ctrl+T' : 'Alt+T', label: pdc ? 'Not post-dated' : 'Post-dated', run: () => setPdc((p) => !p) }] : []),
     ...(inventory && mode === 'item' ? [{ key: 'Alt+S', label: 'Stock query', run: () => { const r = lines.find((l) => l.itemId); if (r) setQuery(r.itemId); } }] : []),
     { key: 'Ctrl+R', label: 'Last narration', run: () => retrieveNarration(false) },
     { key: 'F12', label: 'Configure', run: () => setShowConfig(true) },
@@ -721,7 +759,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
     { key: 'PageDown', label: 'Next voucher', run: () => neighbour('next'), hidden: true },
     { key: 'Alt+I', label: 'Insert line', hidden: true },
     { key: 'Alt+R', label: 'Party narration', hidden: true, run: () => retrieveNarration(true) },
-  ], [save, target, inventory, type, id, number, last, mode, optional, pdc, books, loadedVoucher, owner]);
+  ], [save, target, inventory, type, id, number, last, mode, optional, pdc, books, loadedVoucher, owner, busy]);
 
   if (!loaded) return <Skeleton kind="form" />;
 
@@ -738,7 +776,11 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
   const itemOptions = items.map((i) => ({ id: i.id, label: i.name, meta: `${i.stock} ${i.unit}${i.alt_unit ? ` (${Math.floor(i.stock / i.alt_conv)} ${i.alt_unit})` : ''} · ₹${formatINR(defaultRate(i))}` }));
   const createParty = (typed: string) => nav.push({
     name: 'ledger-form',
-    props: { name: typed, groupHint: SELL.includes(type) ? 'Sundry Debtors' : 'Sundry Creditors', onSaved: (l: any) => { reloadMasters(); setPartyId(l.id); } },
+    // Back in the bill with the new party chosen, the cursor moves on to the next field, as after picking one from the list.
+    props: { name: typed, groupHint: SELL.includes(type) ? 'Sundry Debtors' : 'Sundry Creditors', onSaved: async (l: any) => {
+      await reloadMasters(); setPartyId(l.id);
+      setTimeout(() => focusNext(formRef.current?.querySelector<HTMLElement>('[aria-label="Party"]') ?? null), 80);
+    } },
   });
   const alterLedger = (lid: number) => (nav.push({ name: 'ledger-form', props: { id: lid, onSaved: () => reloadMasters() } }));
   const alterItem = (iid: number) => (nav.push({ name: 'item-form', props: { id: iid, onSaved: () => reloadMasters() } }));
@@ -790,7 +832,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
   );
 
   return (
-    <div className="voucher" data-form ref={formRef}>
+    <div className="voucher" data-form ref={formRef} aria-busy={!!busy}>
       <div className="vhead">
         <div>
           <span className="vtype">{label}</span>
@@ -799,6 +841,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
           {pdc && <span className="tag warn" style={{ marginLeft: 8 }}>POST-DATED</span>}
           {mode === 'accounting' && <span className="tag" style={{ marginLeft: 8 }}>ACCOUNTING MODE</span>}
           {loadedVoucher?.bounced_by && <span className="tag bad" style={{ marginLeft: 8 }}>CHEQUE BOUNCED</span>}
+          {busy && <span className="tag" role="status" style={{ marginLeft: 8 }}>{busy === 'slow' ? 'Saving… still waiting for the internet' : 'Saving…'}</span>}
           <span className="vno">No. <input className="f" style={{ width: 150, display: 'inline-block' }} aria-label="Voucher number" value={number} disabled={optional && !id}
             onChange={(e) => { numberTyped.current = true; setNumber(e.target.value); }} onKeyDown={enterNext} /></span>
         </div>
@@ -909,7 +952,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
                         onBlur={() => { if (l.alt && it) setLine(l.key, { qty: `${qtyParts(l.qty).n} ${it.alt_unit}` }); }} />
                         {l.alt && it && <div className="subtle" style={{ fontSize: 11, textAlign: 'right' }}>= {baseOf(l).qty} {it.unit}</div>}</td>
                       {config.showFree && <td><input className="f num" aria-label={`Free ${idx + 1}`} value={l.free} onChange={(e) => setLine(l.key, { free: e.target.value, freeTouched: true })} onKeyDown={enterNext} onFocus={(e) => e.currentTarget.select()} /></td>}
-                      <td><input className="f num" aria-label={`Rate ${idx + 1}`} value={l.rate} onChange={(e) => setLine(l.key, { rate: e.target.value })} onKeyDown={enterNext} onFocus={(e) => e.currentTarget.select()} />
+                      <td><input className="f num money" aria-label={`Rate ${idx + 1}`} value={l.rate} onChange={(e) => setLine(l.key, { rate: e.target.value })} onKeyDown={enterNext} onFocus={(e) => e.currentTarget.select()} />
                         {it && <div className="subtle" style={{ fontSize: 11, textAlign: 'right' }}>per {l.alt ? it.alt_unit : it.unit}</div>}</td>
                       {config.showDisc && <td><input className="f num" aria-label={`Discount ${idx + 1}`} value={l.disc} onChange={(e) => setLine(l.key, { disc: e.target.value })} onKeyDown={enterNext} onFocus={(e) => e.currentTarget.select()} /></td>}
                       <td className="num subtle">{it ? `${gstOf(it)}%` : ''}</td>
@@ -935,7 +978,7 @@ export function VoucherForm({ type: initialType, id, copyFrom, active }: { type:
                 </div>
               )}
               {showEway && <div className="hint"><span className="tag warn">e-Way Bill needed</span> This bill is over ₹{formatINR(company.ewb_threshold)}. Fill the vehicle and distance; make the e-Way Bill from GST Returns.</div>}
-              <div className="hint" style={{ marginTop: 6 }}>
+              <div className="hint keys-hint" style={{ marginTop: 6 }}>
                 {mode === 'accounting' ? 'Type ledgers and amounts; Ctrl+H goes back to items.' : `Enter on an empty item line finishes items.${(() => { const a = items.find((i) => i.alt_unit && lines.some((l) => l.itemId === i.id)) ?? items.find((i) => i.alt_unit); return a ? ` Type "2 ${a.alt_unit.toLowerCase()}" for the alternate unit.` : ''; })()}`} Ctrl+A saves.
               </div>
             </div>

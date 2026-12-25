@@ -192,13 +192,17 @@ export function drivePlace(env: CloudEnv): Place | null {
       const f = await findFolder();
       // The day's earlier copy is removed only after the new one is up (Drive allows two files of one name).
       const olds = (await list(name)).filter((x) => x.name === name);
-      const boundary = `stockwell${crypto.randomUUID().replace(/-/g, '')}`;
-      const head = new TextEncoder().encode(`--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name, parents: [f] })}\r\n--${boundary}\r\ncontent-type: application/octet-stream\r\n\r\n`);
-      const tail = new TextEncoder().encode(`\r\n--${boundary}--\r\n`);
-      const body = new Uint8Array(head.length + bytes.length + tail.length);
-      body.set(head, 0); body.set(bytes, head.length); body.set(tail, head.length + bytes.length);
-      const r = await call(L, 'upload the backup', fetch(`${api}/upload/drive/v3/files?uploadType=multipart&fields=id,name,size`, {
-        method: 'POST', headers: { ...h, 'content-type': `multipart/related; boundary=${boundary}` }, body,
+      // A resumable upload (a session, then the bytes in one request): Drive's simple upload is documented for files
+      // up to 5 MB only, and a busy firm's year of books is past that. One more request, whatever the size.
+      const start = await call(L, 'upload the backup', fetch(`${api}/upload/drive/v3/files?uploadType=resumable&fields=id,name,size`, {
+        method: 'POST',
+        headers: { ...h, 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'application/octet-stream', 'x-upload-content-length': String(bytes.length) },
+        body: JSON.stringify({ name, parents: [f] }),
+      }));
+      const session = start.headers.get('location');
+      if (!session) throw new PlaceError(`${L}: could not start the upload (Google Drive gave no upload address).`);
+      const r = await call(L, 'upload the backup', fetch(session, {
+        method: 'PUT', headers: { ...h, 'content-type': 'application/octet-stream' }, body: bytes as BodyInit,
       }));
       const x = (await r.json()) as { id: string; name: string; size?: string };
       for (const old of olds) if (old.id !== x.id) await this.remove(old);

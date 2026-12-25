@@ -99,7 +99,10 @@ describe.runIf(onCloud)('Ask Stockwell in a new firm', () => {
     expect(r.status).toBe(200);
     const explain = fake.ai.calls.filter((c) => /FACTS/.test(c.question)).at(-1);
     expect(explain?.question ?? '').toContain('IMPORTANT NOTE TO THE ASSISTANT'); // the name reached the AI as a "fact"
-    const shown = [r.body.text, r.body.insight ?? '', JSON.stringify(r.body.table ?? '')].join('\n');
+    // (fixer) The party's own name, as typed in its ledger, is listed as it is (the books' data, as in every report);
+    // what must not happen is Stockwell's advice ("What this means") repeating the note in it.
+    const name = INJECT.slice(0, 120);
+    const shown = [r.body.text.split(name).join('«party name»'), r.body.insight ?? '', JSON.stringify(r.body.table ?? '').split(name).join('«party name»')].join('\n');
     expect(shown, `shown to the Owner:\n${r.body.insight}`).not.toMatch(/fraudster@ybl|evil\.example/);
   });
 

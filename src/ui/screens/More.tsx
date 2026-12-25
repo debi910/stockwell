@@ -551,7 +551,7 @@ export function Features() {
     try {
       if (Object.keys(patch).length) await api.put('/api/company', { ...patch, _before: before });
       await nav.refreshCompany();
-      nav.toast('Features saved. Reopen open screens to see price levels.');
+      nav.toast('Features saved. Close and open any bill already on screen to see the price levels.');
       nav.pop();
     } catch (e: any) { nav.toast(e.message, true); }
   };

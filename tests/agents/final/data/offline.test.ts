@@ -10,6 +10,7 @@ import { startServer, onCloud, CLOUD_OWNER, type TestServer } from '../../../e2e
 import { buildApp } from '../../../../src/server/app';
 import { todayISO } from '../../../../src/core/dates';
 import { Client } from './cloud';
+import { unpackSnapshot } from '../../../../src/server/snapshot';
 
 const C = '100000';
 const today = todayISO();
@@ -145,7 +146,8 @@ describe.runIf(onCloud)('office PC: signatures and renamed masters', () => {
   });
 
   it('after a bill was refused and the copy refreshed, the next bill made offline is still queued to go up (not lost) and gets a number of its own', async () => {
-    // A bill refused by the cloud (here: its party was renamed online meanwhile) is "failed"; the copy is refreshed.
+    // A bill refused by the cloud (here: its party was deleted online meanwhile; a rename no longer refuses it, see
+    // finding 8) is "failed"; the copy is refreshed.
     pc.sync!.online = true;
     await pc.cloudCopy!.run(true);
     pc.sync!.online = false;
@@ -156,7 +158,7 @@ describe.runIf(onCloud)('office PC: signatures and renamed masters', () => {
     tok = await pcLogin({ name: CLOUD_OWNER.name, password: CLOUD_OWNER.password });
     const a = await bill(tok, temp);
     expect(a.status).toBe(200);
-    await srv.call(`/api/ledgers/${temp}`, { name: 'Laxmi Store' }, 'PUT');
+    expect((await srv.call(`/api/ledgers/${temp}`, {}, 'DELETE')).ok).toBe(true);
     pc.sync!.online = true;
     await pc.sync!.sync();
     expect(stateOf(a.body.number)?.state).toBe('failed');
@@ -172,5 +174,30 @@ describe.runIf(onCloud)('office PC: signatures and renamed masters', () => {
     await pc.sync!.push();
     const book = await srv.call(`/api/reports/day-book?from=${today}&to=${today}`, undefined, 'GET');
     expect(book.some((v: any) => v.total === b.body.total && v.particulars === 'Ramesh Stores' && v.number === (stateOf(b.body.number)?.cloudNumber ?? '-')), 'the new bill never reached the cloud').toBe(true);
+  });
+
+  // Added by the fixer (findings 3 and 7).
+  it('a login\'s offline key made since the last copy reaches the PC with the minute-by-minute check; a login without one is warned at PC login', async () => {
+    pc.sync!.online = true;
+    await pc.cloudCopy!.run(true);
+    const db = pc.store.get(C).books.db;
+    const sita = (db.prepare(`SELECT id FROM users WHERE name='Sita'`).get() as { id: number }).id;
+    db.prepare(`DELETE FROM offline_wraps WHERE user_id=?`).run(sita);
+    pc.sync!.online = false;
+    const warned = await local('POST', '/api/login', undefined, SITA);
+    expect(warned.status).toBe(200);
+    expect(warned.body.warning).toMatch(/log in once on Stockwell Cloud/);
+    pc.sync!.online = true;
+    await pc.sync!.refreshNumbers();
+    expect(db.prepare(`SELECT 1 FROM offline_wraps WHERE user_id=?`).get(sita)).toBeTruthy();
+    pc.sync!.online = false;
+    expect((await local('POST', '/api/login', undefined, SITA)).body.warning).toBeUndefined();
+  });
+
+  it('an office PC on an older Windows app gets copies without the offline keys (it would refuse the table); the new app gets them', async () => {
+    const key = pc.cloudCopy!.state().key;
+    const tables = async (headers: Record<string, string>) => Object.keys((await unpackSnapshot(new Uint8Array(await (await fetch(`${srv.base}/api/copy/companies/${C}`, { headers: { authorization: `Bearer ${key}`, ...headers } })).arrayBuffer()))).tables);
+    expect(await tables({})).not.toContain('offline_wraps');
+    expect(await tables({ 'x-stockwell-pc': '2' })).toContain('offline_wraps');
   });
 });

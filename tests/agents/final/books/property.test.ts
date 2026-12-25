@@ -6,7 +6,7 @@
 //   recomputation (src/server/totals.ts); GSTR-3B outward = GSTR-1; no request ever fails with a 500.
 // fast-check is loaded from /tmp/tools/books/npm (installed there, not into package.json).
 //   npx vitest run tests/agents/final/books/property.test.ts         (FC_RUNS=60 for more)
-import { describe, expect, it } from 'vitest';
+import { describe, it } from 'vitest';
 import { type Api, inProcess, ok, gstin, addDays } from './lib';
 import { totalsDiffer } from '../../../../src/server/totals';
 // @ts-ignore: a tool outside the repo, imported by path
