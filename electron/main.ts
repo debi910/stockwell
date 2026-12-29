@@ -12,6 +12,7 @@ import path from 'node:path';
 import { backupAll, backupDue, backupFolderName, buildApp, checkBackupFile, logError, type PcServer } from '../src/server/app';
 import type { CompanyStore } from '../src/server/companies';
 import { CloudCopy } from '../src/server/cloudCopy';
+import { contentHeight, rollPdfOptions, rollWidth, type Cdp } from '../src/server/rollPdf';
 import type { OfflineSync } from '../src/server/offline';
 import pkg from '../package.json';
 
@@ -286,7 +287,17 @@ ipcMain.handle('savePdf', async (e, url: string, fileName: string) => {
   const pdfWin = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
   try {
     await withTimeout(pdfWin.loadURL(u.toString()), 30_000, 'Opening the bill');
-    const pdf = await withTimeout(pdfWin.webContents.printToPDF({ pageSize: 'A4', printBackground: true, preferCSSPageSize: true }), 30_000, 'Making the PDF');
+    // A counter-roll bill becomes one page as wide as the roll and as long as the bill; a sheet bill keeps its A4/A5 page.
+    let options: Electron.PrintToPDFOptions = { pageSize: 'A4', printBackground: true, preferCSSPageSize: true };
+    try {
+      const dbg = pdfWin.webContents.debugger;
+      dbg.attach('1.3');
+      const cdp: Cdp = (method, params) => dbg.sendCommand(method, params);
+      const roll = await rollWidth(cdp);
+      if (roll) options = rollPdfOptions(roll, await contentHeight(cdp));
+      dbg.detach();
+    } catch (err) { logError(errorLog, 'roll bill size', err); }
+    const pdf = await withTimeout(pdfWin.webContents.printToPDF(options), 30_000, 'Making the PDF');
     const safe = String(fileName ?? 'bill').replace(/[\\/:*?"<>|\x00-\x1f]/g, '-').replace(/^\.+/, '').slice(0, 120) || 'bill';
     const file = path.join(dir, safe.toLowerCase().endsWith('.pdf') ? safe : `${safe}.pdf`);
     fs.writeFileSync(file, pdf);

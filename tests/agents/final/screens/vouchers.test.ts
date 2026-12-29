@@ -390,7 +390,9 @@ describe('Every voucher type by keyboard, and what happens after', () => {
     const th = await tab.evaluate(() => { const e = document.querySelector('th')!; const cs = getComputedStyle(e); return { color: cs.color, adjust: (cs as any).printColorAdjust ?? cs.getPropertyValue('-webkit-print-color-adjust') }; });
     await tab.close();
     expect(pages.length).toBeGreaterThan(1);
-    expect(pages.map((p, i) => `page ${i + 1}: ${/Item/.test(p) ? 'head' : 'NO head'}, ${p.includes(big.number) ? 'number' : 'NO bill number'}`).filter((x) => /NO/.test(x))).toEqual([]);
+    // Every page with item lines repeats the column head; the totals may take a last page of their own. The bill
+    // number is on every page (in the foot).
+    expect(pages.map((p, i) => `page ${i + 1}: ${/Patanjali/.test(p) && !/Item/i.test(p) ? 'NO head' : 'head'}, ${p.includes(big.number) ? 'number' : 'NO bill number'}`).filter((x) => /NO/.test(x))).toEqual([]);
     // White text on a navy ground that is not printed: invisible unless the colours are forced.
     expect(th.color === 'rgb(255, 255, 255)' && th.adjust !== 'exact', `th ${JSON.stringify(th)}`).toBe(false);
   }, 60_000);

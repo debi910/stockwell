@@ -24,7 +24,8 @@ describe('bills on A4 or a thermal roll', () => {
     expect(a4).toContain('@page { size: A4');
     await ctx.call('PUT', '/api/company', { bill_paper: '80mm' });
     const roll = (await ctx.app.inject({ method: 'GET', url: `/api/vouchers/${s.id}/print` })).body;
-    expect(roll).toContain('@page { size: 80mm auto');
+    expect(roll).toContain('<meta name="stockwell-roll" content="80">');
+    expect(roll).not.toMatch(/size: 80mm auto/); // not CSS: Chromium dropped it and saved rolls on a Letter page
     expect(roll).toContain('width: 72mm');
     // Every figure of the bill is on the roll too.
     for (const text of ['Samal Distributors', s.number, 'Ramesh Stores', 'Patanjali Cow Ghee 1L', 'TOTAL', 'CGST', 'SGST', '8,064.00', 'data:image/svg+xml;base64,']) expect(roll).toContain(text);

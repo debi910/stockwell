@@ -546,7 +546,13 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
           {canAsk && <button className="ask-open-btn" onClick={() => setAsking(true)} title="Ask about sales, dues, bills or stock (Ctrl+K)"><span aria-hidden="true">✦</span> Ask Stockwell</button>}
           {user && <div className="user" title={user.role === 'owner' ? 'Owner' : user.role === 'manager' ? 'Manager' : 'Billing operator'}>{user.name}</div>}
         </header>
-        <div className="print-head" aria-hidden="true" data-text={`${company.name} · ${titles[top] ?? screenTitle(stack[top])} · printed ${shortDate(todayISO())}`} />
+        {/* On paper only: who and what, as a letterhead over the report. */}
+        <div className="print-head" aria-hidden="true">
+          {/* Text from attributes (::before), so the paper's copy of the title is not a second title on the screen. */}
+          <div><div className="ph-firm" data-text={company.name} />
+            <div className="ph-sub" data-text={[[company.address, company.city, company.pincode].filter(Boolean).join(', ').replace(/\n/g, ', '), company.gstin ? `GSTIN ${company.gstin}` : ''].filter(Boolean).join(' · ')} /></div>
+          <div className="ph-title"><div data-text={titles[top] ?? screenTitle(stack[top])} /><div className="ph-sub" data-text={`Printed ${shortDate(todayISO())}`} /></div>
+        </div>
         <div className="titlebar">
           <span>{titles[top] ?? screenTitle(stack[top])}</span>
           <span className="crumbs">{stack.slice(0, -1).map((s, i) => titles[i] ?? screenTitle(s)).join('  ›  ')}</span>

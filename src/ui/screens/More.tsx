@@ -33,7 +33,7 @@ export function Register({ type, active }: { type: string; active: boolean }) {
     <div className="report">
       <div className="toolbar"><Period from={range.from} to={range.to} onChange={(from, to) => { setRange({ from, to }); setMonth(null); }} />
         {withSalesman && salesmanBox}
-        <span className="subtle">{month ? 'Esc: back to months' : 'Enter on a month shows its vouchers'}</span></div>
+        <span className="subtle tip">{month ? 'Esc: back to months' : 'Enter on a month shows its vouchers'}</span></div>
       {!month ? (
         <table className="r">
           <thead><tr><th>Month</th><th className="num">Vouchers</th><th className="num">Taxable</th><th className="num">GST</th><th className="num">Total</th></tr></thead>

@@ -317,7 +317,7 @@ export function BalanceSheet({ active }: { active: boolean }) {
   ));
   return (
     <div className="report">
-      <div className="toolbar"><Period to={to} single onChange={(_, t) => setTo(t)} /><span className="subtle">Enter on a group shows its ledgers</span></div>
+      <div className="toolbar"><Period to={to} single onChange={(_, t) => setTo(t)} /><span className="subtle tip">Enter on a group shows its ledgers</span></div>
       <div className="twocol">
         <div><table className="r"><thead><tr><th>Liabilities</th><th className="num">as at {shortDate(to)}</th></tr></thead><tbody>
           {rows(d.liabilities, -1)}
@@ -398,7 +398,7 @@ export function StockSummary({ active, to: asOn }: { active: boolean; to?: strin
   let idx = -1;
   return (
     <div className="report">
-      <div className="toolbar"><Period to={to} single onChange={(_, t) => setTo(t)} /><span className="subtle">Valued at average purchase cost · Enter shows batches</span></div>
+      <div className="toolbar"><Period to={to} single onChange={(_, t) => setTo(t)} /><span className="subtle">Valued at average purchase cost</span><span className="subtle tip">Enter shows batches</span></div>
       <table className="r">
         <thead><tr><th>Particulars</th><th className="num">Quantity</th><th className="num">Rate</th><th className="num">Value</th></tr></thead>
         <tbody>

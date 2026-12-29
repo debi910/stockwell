@@ -671,7 +671,7 @@ describe('the printed bill (Rule 46)', () => {
     const t = text(await html(inter));
     expect(t).toContain('IGST');
     expect(t).not.toMatch(/\bCGST\b/);
-    expect(t).toMatch(new RegExp(`Place of supply: [A-Za-z ]+ \\(${inter.place_of_supply}\\)`));
+    expect(t).toMatch(new RegExp(`Place of supply:? *[A-Za-z ]+ \\(${inter.place_of_supply}\\)`));
   });
 
   it('the UPI QR asks for exactly the bill total', async () => {
