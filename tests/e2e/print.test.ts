@@ -12,6 +12,7 @@ import { contentHeight, rollPdfOptions, rollWidth } from '../../src/server/rollP
 let ctx: Awaited<ReturnType<typeof setup>>;
 let s: Awaited<ReturnType<typeof seedDistributor>>;
 let browser: Browser;
+let longName = '';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stockwell-print-'));
 const today = '2026-12-20';
 const v: Record<string, { id: number; number: string; total: number }> = {};
@@ -48,7 +49,7 @@ beforeAll(async () => {
   const odia = await call('POST', '/api/ledgers', { name: 'ଶ୍ରୀ ଜଗନ୍ନାଥ ଷ୍ଟୋର୍ସ <b>&amp;</b>', group_id: s.g('Sundry Debtors'), address: 'ପୁରୀ ରୋଡ\nଭୁବନେଶ୍ୱର', state_code: '21' });
   const units = await call<any[]>('GET', '/api/units');
   const caseU = units.find((u) => u.symbol === 'Case').id;
-  const longName = 'Patanjali Divya Herbal Ayurvedic Aloe Vera Kesh Kanti Natural Hair Cleanser Shampoo Family Pack 1 Litre';
+  longName = 'Patanjali Divya Herbal Ayurvedic Aloe Vera Kesh Kanti Natural Hair Cleanser Shampoo Family Pack 1 Litre';
   const big = await call('POST', '/api/items', { name: longName, unit_id: s.pcs, alt_unit_id: caseU, alt_conv: 12, hsn: '3305', gst_rate: 18, sale_rate: 30000, purchase_rate: 25000, mrp: 35000 });
   const paneer = await call('POST', '/api/items', { name: 'Gowardhan Fresh Paneer 200 g', unit_id: s.pcs, hsn: '0406', gst_rate: 0, sale_rate: 8200, purchase_rate: 7600 });
   const freight = await call('POST', '/api/ledgers', { name: 'Freight Outward', group_id: s.g('Indirect Expenses') });
@@ -170,8 +171,8 @@ describe('every voucher on every paper', () => {
     for (const x of ['2 Case', '24 Pcs', '+2 free', '2%', 'Batch', 'Freight Outward', '211012345678', 'OD02AB1234', 'Salesman: Ravi', 'Due date 04-01-2027', 'PAN ABCDE1234F', 'Receiver\'s signature', 'Authorised signatory', 'Page 1 of 1'])
       expect(t, x).toContain(x);
     // A name too long for the column wraps and stays whole.
-    expect(t.replace(/ /g, '')).toContain('PatanjaliDivyaHerbalAyurvedicAloeVeraKeshKantiNaturalHair');
-    expect(t.replace(/ /g, '')).toContain('CleanserShampooFamilyPack1Litre');
+    // (where it breaks depends on the fonts installed, so only the words and their order are checked)
+    expect(t).toMatch(new RegExp(longName.split(' ').join('[\\s\\S]*?')));
   }, 60_000);
 
   it('a 60-line bill runs over pages: head and bill number on each page, totals once at the end, "Page n of N"', async () => {

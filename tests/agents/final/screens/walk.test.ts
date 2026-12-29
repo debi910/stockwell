@@ -100,6 +100,8 @@ describe('Every screen by keyboard: opens, looks right, passes axe, keeps a visi
 
   it('F2 opens the date box and takes Tally-style dates (1-4, 01/04/26, 31.3, 5)', async () => {
     await home(page);
+    // The working date the test found (today), put back at the end: later tests read the books as on it.
+    const before = /Date: (\S+)/.exec(await page.locator('.topbar .date').innerText())![1];
     const results: string[] = [];
     for (const [typed, want] of [['5', '5-Dec-26'], ['1-4', '1-Apr-26'], ['01/04/26', '1-Apr-26'], ['25.12.2026', '25-Dec-26'], ['31.3', '31-Mar-27'], ['1 apr', '1-Apr-26'], ['31-2-27', 'refused']] as const) {
       await page.keyboard.press('F2');
@@ -115,8 +117,9 @@ describe('Every screen by keyboard: opens, looks right, passes axe, keeps a visi
       const shown = await page.locator('.topbar .date').innerText();
       if (!shown.includes(want)) results.push(`${typed}: shows "${shown}", wanted ${want}`);
     }
-    // back to today
-    await page.keyboard.press('F2'); await page.locator('.modal input.f').fill('25-12-26'); await page.keyboard.press('Enter');
+    // back to the working date it had (it was "25-12-26", right only on the day the test was written)
+    await page.keyboard.press('F2'); await page.locator('.modal input.f').fill(before); await page.keyboard.press('Enter');
+    await expect.poll(() => page.locator('.topbar .date').innerText()).toContain(before);
     expect(results).toEqual([]);
   }, 60_000);
 
