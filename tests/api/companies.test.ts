@@ -10,6 +10,8 @@ import { seedDistributor } from './helpers';
 
 let dir: string;
 let built: Awaited<ReturnType<typeof buildApp>>;
+/** More folders to remove after the test, once the app using them is closed (Windows can't delete an open file). */
+let alsoRemove: string[] = [];
 
 const callIn = (company: string | null) => async <T = any>(method: string, url: string, payload?: unknown): Promise<T> => {
   const res = await built.app.inject({ method: method as never, url, payload: payload as never, headers: company ? { 'x-stockwell-company': company } : {} });
@@ -22,7 +24,11 @@ beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stockwell-companies-'));
   built = await buildApp({ dataDir: dir, defaultBackupDir: path.join(dir, 'Backups'), exportDir: path.join(dir, 'Exports') });
 });
-afterEach(async () => { await built.app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+afterEach(async () => {
+  await built.app.close();
+  for (const d of [dir, ...alsoRemove]) fs.rmSync(d, { recursive: true, force: true });
+  alsoRemove = [];
+});
 
 describe('several companies, each in its own folder', () => {
   it('starts with one company in Companies\\100000 and adds more in the next folders', async () => {
@@ -83,13 +89,13 @@ describe('several companies, each in its own folder', () => {
     await built.app.close();
     const old = fs.mkdtempSync(path.join(os.tmpdir(), 'stockwell-old-'));
     const first = await buildApp({ dbPath: path.join(old, 'stockwell.db') });
-    await callIn(null)('GET', '/api/meta').catch(() => {});
+    await first.app.inject({ method: 'GET', url: '/api/meta' });
     await first.app.inject({ method: 'PUT', url: '/api/company', payload: { name: 'Old Books' } });
     await first.app.close();
     built = await buildApp({ dataDir: old });
     expect(fs.existsSync(path.join(old, 'stockwell.db'))).toBe(false);
     expect((await callIn(null)('GET', '/api/companies/list')).companies).toMatchObject([{ id: '100000', name: 'Old Books' }]);
-    fs.rmSync(old, { recursive: true, force: true });
+    alsoRemove.push(old);
   });
 });
 
