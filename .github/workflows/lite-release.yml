@@ -1,5 +1,6 @@
-# Publishes Stockwell Lite for the website's download button: push a tag named lite-v<version> (e.g. lite-v0.5.0) and
-# this builds Stockwell-Lite-Setup.exe on Windows and puts it on a GitHub release of that name. The website links to
+# Publishes Stockwell Lite for the website's download button: make a tag named lite-v<version> (e.g. lite-v0.5.0),
+# by pushing it or by publishing a release of that name on GitHub's Releases page, and this builds
+# Stockwell-Lite-Setup.exe on Windows and puts it on that release. The website links to
 # https://github.com/debi910/stockwell/releases/download/lite-v<version>/Stockwell-Lite-Setup.exe
 # (src/console/public/lite.html): change the version there in the same change as a new tag.
 name: Stockwell Lite release
@@ -7,12 +8,20 @@ name: Stockwell Lite release
 on:
   push:
     tags: ['lite-v*']
+  release:
+    types: [published]
+
+# A release published on the website makes the tag too: both runs queue, the second only replaces the same file.
+concurrency:
+  group: lite-release-${{ github.ref_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
   release:
+    if: startsWith(github.ref_name, 'lite-v')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,5 +39,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" release-lite/Stockwell-Lite-Setup.exe --title "Stockwell Lite ${TAG#lite-v}" --latest=false \
-            --notes "Stockwell Lite ${TAG#lite-v} for Windows 10 and 11 (64-bit). Billing, GST files and stock on one or two office PCs, with the books on your own PC. No internet needed. Windows may say \"Windows protected your PC\": press More info, then Run anyway."
+          NOTES="Stockwell Lite ${TAG#lite-v} for Windows 10 and 11 (64-bit). Billing, GST files and stock on one or two office PCs, with the books on your own PC. No internet needed. Windows may say \"Windows protected your PC\": press More info, then Run anyway."
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" release-lite/Stockwell-Lite-Setup.exe --clobber
+          else
+            gh release create "$TAG" release-lite/Stockwell-Lite-Setup.exe --title "Stockwell Lite ${TAG#lite-v}" --latest=false --notes "$NOTES"
+          fi
