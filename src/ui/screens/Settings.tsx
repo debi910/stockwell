@@ -34,6 +34,8 @@ export function CompanySettings() {
     }).catch(() => {});
   }, []);
   const cloud = nav.meta?.host === 'cloud';
+  // Stockwell Lite keeps everything on the main PC: no cloud folder, backups go to a pen drive or another folder.
+  const lite = nav.meta?.edition === 'lite';
   useTitle('Company Alteration');
   const set = (k: string) => (v: any) => setC((x: any) => ({ ...x, [k]: v }));
   const save = useCallback(async () => {
@@ -116,14 +118,14 @@ export function CompanySettings() {
             {desktop && onMain && <button className="btn small" onClick={pickFolder('backup_dir')}>Choose…</button>}
           </div>
         </Row>
-        <Row label="Cloud backup folder">
+        {!lite && <Row label="Cloud backup folder">
           <div style={{ display: 'flex', gap: 6 }}>
             <Text name="Cloud backup folder" value={c.cloud_backup_dir} onChange={set('cloud_backup_dir')} placeholder={"e.g. G:\\My Drive\\Stockwell Backups"} />
             <button className="btn small" onClick={findCloud}>Find Google Drive</button>
             {desktop && onMain && <button className="btn small" onClick={pickFolder('cloud_backup_dir')}>Choose…</button>}
           </div>
-        </Row>
-        {clouds && clouds.length > 1 && (
+        </Row>}
+        {!lite && clouds && clouds.length > 1 && (
           <Row label="Found">
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {clouds.map((f) => <button key={f.path} className="btn small" onClick={() => set('cloud_backup_dir')(f.path)}>{f.name}: {f.path}</button>)}
@@ -146,6 +148,12 @@ export function CompanySettings() {
       </div>
       {cloud ? (
         <p className="hint">The books are kept on Cloudflare. Every save is stored at once, and a company can be rewound to any moment of the last 30 days.</p>
+      ) : lite ? (
+      <p className="hint">
+        The books are kept on the main PC only. Backups are made there, also when Stockwell Lite closes, and each copy is checked.
+        Choose a pen drive or a second disk as the backup folder, and take the pen drive home once a week.
+        {!onMain && ' The folders are on the main PC; change them there.'}
+      </p>
       ) : (
       <p className="hint">
         Backups are made on the main PC, also when Stockwell closes, and each copy is checked. For a free cloud copy, install
@@ -1034,6 +1042,7 @@ export function BackupScreen() {
     } catch (e: any) { nav.toast(e.message?.replace(/^Error invoking remote method '\w+': (Error: )?/, '') ?? String(e), true); }
   }, []);
   const cloud = nav.meta?.host === 'cloud';
+  const lite = nav.meta?.edition === 'lite';
   useKeyBar(cloud ? [] : [{ key: 'Ctrl+A', label: 'Back up now', run }], [run, cloud]);
   useScreenKeys((e) => { if (!cloud && e.ctrlKey && e.key.toLowerCase() === 'a') { run(); return true; } return false; });
   const dir = nav.company.backup_dir || nav.company.default_backup_dir;
@@ -1043,22 +1052,24 @@ export function BackupScreen() {
       <h2>Backup</h2>
       <Row label="Backup folder">{dir ? <b>{dir}{nav.company.backup_subfolder ? `\\${nav.company.backup_subfolder}` : ''}</b> : <span className="tag warn">Not chosen. Set it in Company settings (F3).</span>}</Row>
       <Row label="Last backup">{nav.company.last_backup ? <b>{new Date(nav.company.last_backup).toLocaleString('en-IN')}</b> : <span className="tag warn">Never</span>}</Row>
-      <Row label="Cloud folder">{nav.company.cloud_backup_dir ? <b>{nav.company.cloud_backup_dir}</b> : <span className="tag warn">Not set. Set it in Company settings (F3).</span>}</Row>
-      {nav.company.cloud_backup_dir && <Row label="Last cloud backup">{nav.company.last_cloud_backup ? <b>{new Date(nav.company.last_cloud_backup).toLocaleString('en-IN')}</b> : <span className="tag warn">Never</span>}</Row>}
+      {!lite && <Row label="Cloud folder">{nav.company.cloud_backup_dir ? <b>{nav.company.cloud_backup_dir}</b> : <span className="tag warn">Not set. Set it in Company settings (F3).</span>}</Row>}
+      {!lite && nav.company.cloud_backup_dir && <Row label="Last cloud backup">{nav.company.last_cloud_backup ? <b>{new Date(nav.company.last_cloud_backup).toLocaleString('en-IN')}</b> : <span className="tag warn">Never</span>}</Row>}
       {nav.company.backup_error && <p className="tag bad" style={{ display: 'block', padding: 8 }}>Last backup problem: {nav.company.backup_error}</p>}
       <p className="hint">Stockwell backs up by itself on the main PC {Number(nav.company.backup_every_hours) ? `every ${nav.company.backup_every_hours} hours` : 'once a day'} and when it closes. Each copy is checked after it is made. Each folder keeps the last 30 copies plus one per month for two years.
-        {!nav.company.backup_dir && ' The copies are on this same hard disk now; choose a pen drive or a Google Drive folder in Company settings so a dead disk does not take the books with it.'}</p>
+        {!nav.company.backup_dir && ` The copies are on this same hard disk now; choose a pen drive${lite ? ' or a second disk' : ' or a Google Drive folder'} in Company settings so a dead disk does not take the books with it.`}</p>
       <div className="actions" style={{ justifyContent: 'flex-start' }}>
         <button className="btn primary go" disabled={busy || !dir} onClick={run} autoFocus>{busy ? 'Backing up…' : 'Back up now (Ctrl+A)'}</button>
         {!dir && <button className="btn" onClick={() => nav.push({ name: 'company' })}>Open Company settings</button>}
       </div>
       {last && <p className="hint">Saved as <b>{last}</b></p>}
+      {!lite && <>
       <CopyFromCloud />
       <div className="section-title" style={{ gridColumn: 'auto', marginTop: 16 }}>To move to Stockwell Cloud</div>
       <p className="hint">Saves this company's whole books as one file (.swbk). In Stockwell Cloud, an Owner brings it in from Select Company → Bring in a Stockwell backup. The file is not locked: keep it safe.</p>
       <div className="actions" style={{ justifyContent: 'flex-start' }}>
         <button className="btn" onClick={() => downloadFile('/api/backup/download', 'Stockwell books.swbk').then((n) => nav.toast(`Saved ${n} in Downloads`)).catch((e) => nav.toast(e.message, true))}>Save the books for Stockwell Cloud (.swbk)</button>
       </div>
+      </>}
       <div className="section-title" style={{ gridColumn: 'auto', marginTop: 16 }}>To restore</div>
       {desktop?.restore ? (
         <>

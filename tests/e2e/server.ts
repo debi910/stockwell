@@ -34,7 +34,7 @@ export const freePort = () => new Promise<number>((resolve, reject) => {
   s.listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => resolve(p)); });
 });
 
-export async function startServer(o: { name: string; company: string; multi?: boolean; backups?: boolean; exports?: boolean; /** Cloud only: more settings (secrets) for the Worker. */ vars?: Record<string, string>; /** Cloud only: no first company yet (the setup page). */ bare?: boolean }): Promise<TestServer> {
+export async function startServer(o: { name: string; company: string; multi?: boolean; backups?: boolean; exports?: boolean; /** Cloud only: more settings (secrets) for the Worker. */ vars?: Record<string, string>; /** Cloud only: no first company yet (the setup page). */ bare?: boolean; /** PC only: Stockwell Lite. */ edition?: 'lite' }): Promise<TestServer> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `stockwell-${o.name}-`));
   if (onCloud) return startCloud(dir, o.company, o.vars ?? {}, !!o.bare);
   const { app } = await buildApp({
@@ -42,6 +42,7 @@ export async function startServer(o: { name: string; company: string; multi?: bo
     uiDir: path.resolve('dist/ui'),
     ...(o.backups ? { defaultBackupDir: path.join(dir, 'Backups') } : {}),
     ...(o.exports ? { exportDir: path.join(dir, 'Exports') } : {}),
+    ...(o.edition ? { edition: o.edition } : {}),
   });
   const base = await app.listen({ port: 0, host: '127.0.0.1' });
   const call = (url: string, body?: unknown, method = 'POST', company?: string) =>

@@ -10,6 +10,8 @@ const common = {
   sourcemap: false,
   external: ['electron', 'better-sqlite3'],
   logLevel: 'info',
+  // Stockwell Lite or the full app (scripts/dist-lite.mjs sets STOCKWELL_EDITION=lite).
+  define: { __STOCKWELL_EDITION__: JSON.stringify(process.env.STOCKWELL_EDITION === 'lite' ? 'lite' : 'full') },
 };
 
 await build({ ...common, entryPoints: ['electron/main.ts'], outfile: 'dist/electron/main.cjs' });

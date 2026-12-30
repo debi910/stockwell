@@ -29,6 +29,8 @@ export interface Host {
   isLocal(ip: string): boolean;
   /** A web page elsewhere must not reach Stockwell through a made-up name (DNS rebinding). */
   hostAllowed?(host: string | undefined): boolean;
+  /** Whether this PC may use the books now (Stockwell Lite: two PCs at most). A message refuses it. */
+  admit?(ip: string, route: string): string | null;
   /** Which company: a Site, or an answer to send instead (an unknown company). */
   site(c: Context, route: string): Site | Response;
   /** Runs a route with the company set for code that asks for "the current company". */
@@ -190,9 +192,11 @@ export class Router {
     try {
       const host = this.host;
       if (host.hostAllowed && !host.hostAllowed(c.req.header('host'))) return json(421, { error: 'Open Stockwell using the main PC\'s address.' });
+      const ip = host.ip(c);
+      const refused = host.admit?.(ip, d.path);
+      if (refused) return json(403, { error: refused, code: 'pc-limit' });
       const site = host.site(c, d.path);
       if (site instanceof Response) return site;
-      const ip = host.ip(c);
       const headers: Record<string, string | undefined> = {};
       c.req.raw.headers.forEach((v, k) => { headers[k] = v; });
       const query = queryOf(url);

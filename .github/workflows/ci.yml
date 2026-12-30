@@ -54,3 +54,20 @@ jobs:
         with:
           name: Stockwell-Setup
           path: release/*.exe
+
+  # Stockwell Lite: the same app on its own (two PCs, no Stockwell Cloud). Published by lite-release.yml.
+  windows-lite-installer:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run dist:lite
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stockwell-Lite-Setup
+          path: release-lite/*.exe

@@ -5,6 +5,8 @@
 // - Main PC: the books live on this PC and it runs a small server; another PC on the office network opens them,
 //   like TallyPrime Gold's multi-user mode.
 // - Second PC: opens the main PC's books over the office network.
+// Stockwell Lite (built by scripts/dist-lite.mjs) is the same app on its own: main PC and one second PC, no Stockwell
+// Cloud, and the basic Ask Stockwell that works on the PC. It keeps its books apart from the full app's.
 import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,9 +31,19 @@ type Config = {
 /** The firm's Stockwell Cloud address, filled in on the setup page (package.json "stockwellCloud"). */
 const DEFAULT_CLOUD = String((pkg as { stockwellCloud?: string }).stockwellCloud ?? '');
 
+/** Set when the Lite installer is built (scripts/dist-lite.mjs); STOCKWELL_EDITION=lite also works when run from the code. */
+declare const __STOCKWELL_EDITION__: string | undefined;
+const LITE = (typeof __STOCKWELL_EDITION__ !== 'undefined' ? __STOCKWELL_EDITION__ : process.env.STOCKWELL_EDITION) === 'lite';
+const PRODUCT = LITE ? 'Stockwell Lite' : 'Stockwell';
+if (LITE) {
+  // Its own folder (%APPDATA%\Stockwell Lite), so Lite and the full app never share or mix up books on one PC.
+  app.setName(PRODUCT);
+  app.setPath('userData', path.join(app.getPath('appData'), PRODUCT));
+}
+
 const userData = app.getPath('userData');
 const configFile = path.join(userData, 'config.json');
-const docs = path.join(app.getPath('documents'), 'Stockwell');
+const docs = path.join(app.getPath('documents'), PRODUCT);
 const defaultBackupDir = path.join(docs, 'Backups');
 const exportDir = path.join(docs, 'Exports');
 const setupPage = path.join(__dirname, 'setup.html');
@@ -39,7 +51,11 @@ const setupPage = path.join(__dirname, 'setup.html');
 const cloudDir = path.join(userData, 'Cloud');
 
 const readConfig = (): Config | null => {
-  try { return JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { return null; }
+  try {
+    const c = JSON.parse(fs.readFileSync(configFile, 'utf8')) as Config;
+    // Stockwell Lite has no Stockwell Cloud: such a setting is asked again.
+    return LITE && c?.mode === 'cloud' ? null : c;
+  } catch { return null; }
 };
 const writeConfig = (c: Config) => {
   fs.mkdirSync(userData, { recursive: true });
@@ -88,7 +104,7 @@ function fromSetup(e: IpcMainInvokeEvent) {
 function createWindow(preload: 'preload.cjs' | 'preload-setup.cjs') {
   win = new BrowserWindow({
     width: 1366, height: 800, minWidth: 1100, minHeight: 640,
-    title: 'Stockwell', backgroundColor: '#fbf8f1', show: false,
+    title: PRODUCT, backgroundColor: '#fbf8f1', show: false,
     webPreferences: { preload: path.join(__dirname, preload), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: false },
   });
   win.setMenuBarVisibility(false); // no menu, so F5 and Ctrl+R stay free for vouchers
@@ -148,7 +164,7 @@ async function autoBackup(force = false) {
 
 async function startMain() {
   // Each company is a folder: <userData>\Companies\100000\stockwell.db (older single books move there by themselves).
-  const built = await buildApp({ dataDir: userData, uiDir: path.join(__dirname, '../ui'), errorLog, defaultBackupDir, exportDir, cloudCopyTimer: true });
+  const built = await buildApp({ dataDir: userData, uiDir: path.join(__dirname, '../ui'), errorLog, defaultBackupDir, exportDir, cloudCopyTimer: !LITE, edition: LITE ? 'lite' : 'full' });
   server = built.app;
   store = built.store;
   await server.listen({ port: PORT, host: '0.0.0.0' });
@@ -224,12 +240,12 @@ app.on('before-quit', async (e) => {
 async function open() {
   if (!config) {
     const w = createWindow('preload-setup.cjs');
-    await w.loadFile(setupPage, { query: { cloud: DEFAULT_CLOUD } });
+    await w.loadFile(setupPage, { query: { cloud: DEFAULT_CLOUD, ...(LITE ? { lite: '1' } : {}) } });
     return;
   }
   if (config.reconfigure) {
     const w = createWindow('preload-setup.cjs');
-    await w.loadFile(setupPage, { query: { current: config.mode, address: config.address ?? '', cloud: config.url ?? DEFAULT_CLOUD } });
+    await w.loadFile(setupPage, { query: { current: config.mode, address: config.address ?? '', cloud: config.url ?? DEFAULT_CLOUD, ...(LITE ? { lite: '1' } : {}) } });
     return;
   }
   if (config.mode === 'cloud') {
@@ -271,7 +287,7 @@ async function open() {
     // The setup page needs the setup functions, so it always opens in a fresh setup window.
     if (win && !win.isDestroyed()) win.destroy();
     const w = createWindow('preload-setup.cjs');
-    await w.loadFile(setupPage, { query: { error: msg, address: config.address ?? '' } });
+    await w.loadFile(setupPage, { query: { error: msg, address: config.address ?? '', ...(LITE ? { lite: '1' } : {}) } });
   }
 }
 
@@ -431,7 +447,7 @@ ipcMain.handle('setup:test', async (e, address: string) => {
 ipcMain.handle('setup:choose', async (e, mode: 'main' | 'client' | 'cloud', address?: string) => {
   fromSetup(e);
   // "Keep as it is" for a PC already on Stockwell Cloud.
-  if (mode === 'cloud' && config?.mode === 'cloud' && config.url) { writeConfig({ mode: 'cloud', url: config.url }); app.relaunch(); app.exit(0); return; }
+  if (!LITE && mode === 'cloud' && config?.mode === 'cloud' && config.url) { writeConfig({ mode: 'cloud', url: config.url }); app.relaunch(); app.exit(0); return; }
   if (mode !== 'main' && mode !== 'client') throw new Error('Choose main PC or second PC');
   if (mode === 'client' && !ADDRESS_RE.test(String(address ?? ''))) throw new Error('Type the main PC address, like 192.168.1.10');
   writeConfig({ mode, address: mode === 'client' ? address : undefined });
@@ -442,6 +458,7 @@ ipcMain.handle('setup:choose', async (e, mode: 'main' | 'client' | 'cloud', addr
 /** The setup page links this PC to Stockwell Cloud with the Owner's name and password (or an 8-digit code). */
 ipcMain.handle('setup:cloud', async (e, o: { url?: string; name?: string; password?: string; twoStep?: string; code?: string }) => {
   fromSetup(e);
+  if (LITE) return { error: 'Stockwell Lite does not use Stockwell Cloud.' };
   fs.mkdirSync(cloudDir, { recursive: true });
   const copy = new CloudCopy(cloudDir);
   try {

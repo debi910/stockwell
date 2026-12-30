@@ -32,6 +32,7 @@ function showKnown() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  if (!$('findForm')) return; // a page without the company login (Stockwell Lite's page)
   showKnown();
   $('findForm').addEventListener('submit', async (e) => {
     e.preventDefault();

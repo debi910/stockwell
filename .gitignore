@@ -9,3 +9,4 @@ test-results/
 .wrangler/
 .dev.vars
 .wrangler-test.jsonc*
+release-lite/

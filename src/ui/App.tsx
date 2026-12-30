@@ -207,7 +207,7 @@ function Main() {
   }, []);
   const toaster = <><DialogHost /><Toaster position="top-center" duration={3000} visibleToasts={3} gap={8} offset={{ top: 38 }} toastOptions={{ className: 'sw-toast' }} /></>;
   sessionRef.current = session;
-  if (failed) return <div className="empty-state">{isCloud() ? `Stockwell could not open: ${failed}` : `Cannot reach the Stockwell server: ${failed}. If this is the second PC, check the main PC is on.`}</div>;
+  if (failed) return <div className="empty-state">{isCloud() ? `Stockwell could not open: ${failed}` : /^Stockwell Lite works on/.test(failed) ? failed : `Cannot reach the Stockwell server: ${failed}. If this is the second PC, check the main PC is on.`}</div>;
   if (chosen === undefined) return <div className="empty-state">Opening Stockwell…</div>;
   // Stockwell Cloud, not logged in yet (or the login has ended everywhere): one login for the firm.
   const firmLogin = (
@@ -292,9 +292,10 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
   const [screenKeys, setScreenKeysState] = useState<Record<number, KeyAction[]>>({});
   const [askDate, setAskDate] = useState(false);
   const [calc, setCalc] = useState(false);
-  // Ask Stockwell (Stockwell Cloud only: it uses Cloudflare's AI).
+  // Ask Stockwell: Stockwell Cloud's uses Cloudflare's AI; Stockwell Lite has a basic one that works on the PC.
   const [asking, setAsking] = useState(false);
-  const canAsk = isCloud();
+  const lite = meta?.edition === 'lite';
+  const canAsk = isCloud() || lite;
   const [conn, setConn] = useState<string>('');
   const [pcs, setPcs] = useState(0);
   const handlers = useRef<Record<number, ((e: KeyboardEvent) => boolean | void) | null>>({});
@@ -540,7 +541,7 @@ function Books({ user, locked, onLogout, openCompany }: { user: any; locked?: bo
     <NavContext.Provider value={nav}>
       <div className="shell">
         <header className="topbar">
-          <div className="brand"><img src="./logo.svg" alt="" />Stockwell</div>
+          <div className="brand"><img src="./logo.svg" alt="" />Stockwell{lite && <span className="edition">Lite</span>}</div>
           <button className="company linkish" title="Select another company (Alt+F3)" onClick={() => navRef.current.push({ name: 'companies' })}>{company.name || 'Company'}</button>
           <div className="date">Date: {shortDate(workDate)} · FY {financialYear(workDate).label}</div>
           {canAsk && <button className="ask-open-btn" onClick={() => setAsking(true)} title="Ask about sales, dues, bills or stock (Ctrl+K)"><span aria-hidden="true">✦</span> Ask Stockwell</button>}

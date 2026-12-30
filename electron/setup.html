@@ -35,7 +35,7 @@
 <body>
   <div class="card">
     <h1 id="title">Set up Stockwell on this PC</h1>
-    <p>Choose once how this PC works with the books.</p>
+    <p id="intro">Choose once how this PC works with the books.</p>
     <div class="err" id="err"></div>
     <div class="choices">
       <button class="choice wide" id="cloud"><b>Use Stockwell Cloud <span class="tag">Recommended</span></b><span>The firm's books on the internet, the same as in the browser. A copy is kept on this PC, so billing goes on when the internet is down, and goes up by itself when it is back.</span></button>
@@ -75,6 +75,15 @@
   const addr = document.getElementById('addr');
   if (q.get('address')) addr.value = q.get('address');
   const api = window.stockwellSetup;
+  // Stockwell Lite: the books on the main PC and one more PC; no Stockwell Cloud.
+  const lite = q.get('lite') === '1';
+  if (lite) {
+    document.title = 'Set up Stockwell Lite';
+    document.getElementById('title').textContent = 'Set up Stockwell Lite on this PC';
+    document.getElementById('cloud').hidden = true;
+    document.getElementById('cloud').style.display = 'none';
+    document.getElementById('intro').textContent = 'Choose once how this PC works with the books. Stockwell Lite works on two PCs: the main PC, and one more that connects to it over the office network.';
+  }
   api.lan().then((l) => { document.getElementById('lan').textContent = l.length ? 'This PC\'s address: ' + l.join(', ') : 'This PC is not on a network right now.'; });
   // ----- Stockwell Cloud -----
   const curl = document.getElementById('curl');

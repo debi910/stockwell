@@ -23,6 +23,8 @@ const save = (m: Msg[]) => { try { sessionStorage.setItem(KEEP, JSON.stringify(m
 
 const STARTERS: Record<string, string[]> = {
   owner: ['How is the business doing?', 'Why are sales up or down this month?', 'Which customers stopped buying?', 'Which brand gives the best margin?', 'Which stock is not selling?', 'Who owes us the most?'],
+  // Stockwell Lite's basic helper reads questions by their words: short, plain ones work best.
+  lite: ['Sales today', 'Who owes the most?', 'Which bills are overdue?', 'Which items are low on stock?', 'How do I make a sales return?', 'How do I connect the second PC?'],
   operator: ['How many bills today?', 'Which bills are overdue?', 'Which customers stopped buying?', 'Which items are low on stock?', 'How do I make a sales return?', 'How do I send a bill on WhatsApp?'],
 };
 
@@ -53,7 +55,8 @@ export function AskPanel({ nav, onClose }: { nav: Nav; onClose: () => void }) {
     }
   };
   const open = (o: { screen: string; props?: Record<string, unknown> }) => { nav.push({ name: o.screen, props: o.props }); onClose(); };
-  const starters = STARTERS[nav.user?.role === 'operator' ? 'operator' : 'owner'];
+  const lite = nav.meta?.edition === 'lite';
+  const starters = lite ? STARTERS.lite : STARTERS[nav.user?.role === 'operator' ? 'operator' : 'owner'];
   const last = [...msgs].reverse().find((m): m is { who: 'bot'; reply: Reply } => m.who === 'bot');
 
   return (
@@ -73,7 +76,7 @@ export function AskPanel({ nav, onClose }: { nav: Nav; onClose: () => void }) {
         <div className="ask-body" aria-live="polite">
           {msgs.length === 0 && (
             <div className="ask-hello">
-              <p>Hello{nav.user ? ` ${nav.user.name}` : ''}! Ask about sales, dues, bills or stock, or how to do something in Stockwell.</p>
+              <p>Hello{nav.user ? ` ${nav.user.name}` : ''}! Ask about sales, dues, bills or stock, or how to do something in Stockwell.{lite ? ' Short, plain questions work best, like "Sales this month" or "How much does Ramesh owe?".' : ''}</p>
               <div className="ask-chips">{starters.map((s) => <button key={s} className="ask-chip" onClick={() => ask(s)}>{s}</button>)}</div>
             </div>
           )}
@@ -104,7 +107,7 @@ export function AskPanel({ nav, onClose }: { nav: Nav; onClose: () => void }) {
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(text); } }} />
           <button className="btn primary" type="submit" disabled={busy || !text.trim()}>Ask</button>
         </form>
-        <div className="ask-foot">{last?.reply.left !== undefined && last.reply.left <= 20 ? `${last.reply.left} questions left today · ` : ''}Uses Cloudflare's free AI · Esc closes</div>
+        <div className="ask-foot">{last?.reply.left !== undefined && last.reply.left <= 20 ? `${last.reply.left} questions left today · ` : ''}{lite ? 'Basic helper: works on this PC, no internet needed · Esc closes' : 'Uses Cloudflare\'s free AI · Esc closes'}</div>
       </aside>
     </div>
   );

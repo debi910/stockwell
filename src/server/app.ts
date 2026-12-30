@@ -21,6 +21,8 @@ import { exportCompanyFolder } from './tallyFolder';
 import type { Users } from './users';
 import { Router, securityHeaders, type Host } from './http/router';
 import { bookRoutes } from './http/bookRoutes';
+import { askLite } from './askLite';
+import { todayISO } from '../core/dates';
 
 export const VERSION = '0.5.0';
 
@@ -41,6 +43,31 @@ export interface AppOptions {
   cloudCopyTimer?: boolean;
   /** The Windows app linked to Stockwell Cloud: these books are its copy, for working without internet (offline.ts). */
   offline?: boolean;
+  /** Stockwell Lite: the Windows app on its own. The books stay on the main PC, one more PC may connect, there is no
+   *  Stockwell Cloud, and Ask Stockwell is the basic helper that works on the PC (askLite.ts). */
+  edition?: 'full' | 'lite';
+}
+
+/** How many PCs Stockwell Lite works on: the main PC and one more. */
+export const LITE_PCS = 2;
+/** A PC that has not asked for 2 minutes has closed Stockwell (open screens ask every few seconds). */
+export const PC_IDLE_MS = 2 * 60_000;
+
+/**
+ * Stockwell Lite's limit on PCs. The main PC itself always works; of the other PCs on the office network, only as
+ * many as the limit allows at a time. A PC that closed Stockwell frees its place after PC_IDLE_MS. The setup page's
+ * check (/api/meta) is always answered, so a third PC finds the main PC and is then told plainly why it cannot open.
+ */
+export function pcLimit(max: number, idleMs = PC_IDLE_MS, now = () => Date.now()) {
+  const seen = new Map<string, number>();
+  return (ip: string, route: string): string | null => {
+    if (isLoopback(ip) || route === '/api/meta') return null;
+    const t = now();
+    for (const [k, at] of seen) if (t - at > idleMs) seen.delete(k);
+    if (seen.has(ip) || seen.size < max - 1) { seen.set(ip, t); return null; }
+    return `Stockwell Lite works on ${max} PCs: the main PC and one more. Another PC (${[...seen.keys()].map((x) => x.replace(/^::ffff:/, '')).join(', ')}) is using it now. `
+      + 'Close Stockwell Lite on that PC, wait two minutes and try again. For more PCs, move up to Stockwell.';
+  };
 }
 
 /** Appends one line to the error log; never throws (a full disk must not crash the server). */
@@ -153,10 +180,12 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
   const users = perCompany(() => current().users);
   const ipOf = (c: Context) => (c.env as NodeBindings | undefined)?.incoming?.socket?.remoteAddress ?? '127.0.0.1';
 
+  const lite = opts.edition === 'lite';
   const host: Host = {
     ip: ipOf,
     isLocal: isLoopback,
     hostAllowed,
+    ...(lite ? { admit: pcLimit(LITE_PCS) } : {}),
     logError: (where, err) => logError(opts.errorLog, where, err),
     inSite: (site, fn) => companyContext.run(site as Company, fn),
     // Which company: the header from the screens, or ?company= on a link opened in its own window (a printed bill).
@@ -179,6 +208,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
     host: 'pc',
     logError: host.logError,
     tallyFromUrl: true,
+    ...(lite ? { metaExtras: () => ({ edition: 'lite', max_pcs: LITE_PCS }) } : {}),
     companyExtras: (site) => ({ default_backup_dir: opts.defaultBackupDir ?? '', backup_subfolder: store.multi ? backupFolderName(site as Company) : '' }),
   });
 
@@ -208,7 +238,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
   // ----- the hourly copy of Stockwell Cloud on this PC (the main PC with a data folder only) -----
   let sync: OfflineSync | null = null;
   const outbox = opts.offline && opts.dataDir ? new Outbox(path.join(opts.dataDir, 'offline-outbox.json')) : null;
-  const cloudCopy = opts.dataDir ? new CloudCopy(opts.dataDir, fetch, outbox ? {
+  const cloudCopy = opts.dataDir && !lite ? new CloudCopy(opts.dataDir, fetch, outbox ? {
     onCopy: (id, snap) => { sync?.install(id, snap); },
     onList: (ids) => sync?.keepOnly(ids),
     fileEveryMs: 55 * 60_000,
@@ -221,7 +251,9 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
     r.get('/api/offline/status', async () => s.status());
     r.post('/api/offline/sync', async () => { await s.sync(); return s.status(); });
   }
-  const needCopy = () => cloudCopy ?? (() => { throw new BooksError('Copies from Stockwell Cloud are kept by the desktop app on the main PC.'); })();
+  const needCopy = () => cloudCopy ?? (() => {
+    throw new BooksError(lite ? 'Stockwell Lite keeps the books on the main PC only; it does not use Stockwell Cloud.' : 'Copies from Stockwell Cloud are kept by the desktop app on the main PC.');
+  })();
   r.get('/api/cloud-copy', async () => needCopy().view());
   r.put('/api/cloud-copy', async (req) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
@@ -234,6 +266,28 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
     return needCopy().link({ url: b.url, code: b.code, label: b.label ?? os.hostname() });
   });
   if (cloudCopy && opts.cloudCopyTimer && !sync) cloudCopy.schedule();
+
+  // ----- Ask Stockwell, basic (Stockwell Lite): worked out on this PC, no AI and no internet -----
+  if (lite) {
+    r.post('/api/ask', async (req) => {
+      const b = (req.body ?? {}) as { question?: unknown; earlier?: unknown };
+      const question = typeof b.question === 'string' ? b.question.trim().slice(0, 500) : '';
+      const earlier = Array.isArray(b.earlier) ? b.earlier.filter((x): x is string => typeof x === 'string').slice(-3) : [];
+      if (!question) throw new BooksError('Type a question.');
+      // Each read goes through these same routes with the asker's own login, so their role's rules apply.
+      const pass = ['x-stockwell-token', 'x-stockwell-company'];
+      const get = async (p: string) => {
+        const headers: Record<string, string> = {};
+        for (const k of pass) { const v = req.headers[k]; if (v) headers[k] = v; }
+        const res = await pc.inject({ url: p, headers, remoteAddress: req.ip });
+        let body: unknown = null;
+        try { body = res.body ? JSON.parse(res.body) : null; } catch { body = { error: res.body.slice(0, 200) }; }
+        return { status: res.statusCode, body };
+      };
+      const role = (req.user?.role ?? 'owner') as 'owner' | 'manager' | 'operator';
+      return askLite(question, earlier, { get, role, today: todayISO(), company: req.site.books.company().name });
+    });
+  }
 
   // ----- TallyPrime, export folders and backups: the PC only -----
   const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 100) : undefined);
@@ -291,7 +345,8 @@ export async function buildApp(opts: AppOptions): Promise<{ app: PcServer; books
     app = new Hono<{ Bindings: NodeBindings }>();
     app.all('*', (c) => gate(c.req.raw, c.env));
   }
-  return { app: new PcServer(app, () => { cloudCopy?.stop(); sync?.stop(); store.closeAll(); }), books, users, store, cloudCopy, sync };
+  const pc = new PcServer(app, () => { cloudCopy?.stop(); sync?.stop(); store.closeAll(); });
+  return { app: pc, books, users, store, cloudCopy, sync };
 }
 
 /** Folders a cloud drive app keeps in step with the internet on this PC (Google Drive first: it is free up to 15 GB). */

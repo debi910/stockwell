@@ -1,0 +1,34 @@
+# Publishes Stockwell Lite for the website's download button: push a tag named lite-v<version> (e.g. lite-v0.5.0) and
+# this builds Stockwell-Lite-Setup.exe on Windows and puts it on a GitHub release of that name. The website links to
+# https://github.com/debi910/stockwell/releases/download/lite-v<version>/Stockwell-Lite-Setup.exe
+# (src/console/public/lite.html): change the version there in the same change as a new tag.
+name: Stockwell Lite release
+
+on:
+  push:
+    tags: ['lite-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run tests/api/lite.test.ts
+      - run: npm run dist:lite
+      - name: Publish the installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" release-lite/Stockwell-Lite-Setup.exe --title "Stockwell Lite ${TAG#lite-v}" --latest=false \
+            --notes "Stockwell Lite ${TAG#lite-v} for Windows 10 and 11 (64-bit). Billing, GST files and stock on one or two office PCs, with the books on your own PC. No internet needed. Windows may say \"Windows protected your PC\": press More info, then Run anyway."

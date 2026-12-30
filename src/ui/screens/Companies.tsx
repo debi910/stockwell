@@ -125,7 +125,7 @@ export function CompaniesScreen() {
       <CompanyList companies={shown} current={list.current} canCreate={list.multi && isOwner(nav)}
         onOpen={(id) => (id === list.current ? nav.pop() : nav.openCompany(id))}
         onCreated={(c) => { nav.toast(isCloud() ? `Company "${c.name}" made (number ${c.id})` : `Company "${c.name}" made in folder ${c.id}`); load(); }} />
-      {list.multi && isOwner(nav) && <BringInBackup onDone={() => { load(); setMoveTick((t) => t + 1); }} />}
+      {list.multi && isOwner(nav) && nav.meta?.edition !== 'lite' && <BringInBackup onDone={() => { load(); setMoveTick((t) => t + 1); }} />}
       {list.multi && isOwner(nav) && nav.meta?.host === 'cloud' && <MovingCompanies tick={moveTick} onDone={load} />}
     </div>
   );

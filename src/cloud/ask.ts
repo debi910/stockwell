@@ -671,8 +671,8 @@ export function guideReply(g: Guide, role: Role): AskReply {
 }
 
 /** Without the AI (allowance used up, or it failed): a setup guide that fits, else the guide's lines that share the most words with the question. */
-export function offline(question: string, role: Role): AskReply {
-  const g = findGuide(question);
+export function offline(question: string, role: Role, guides?: Guide[]): AskReply {
+  const g = findGuide(question, guides);
   if (g) return guideReply(g, role);
   const words = norm(question).split(' ').filter((w) => w.length > 2 && !['how', 'the', 'what', 'can', 'does', 'make', 'where', 'show', 'with'].includes(w));
   const lines = HOW_TO.split('\n').map((l) => l.replace(/^- /, ''));

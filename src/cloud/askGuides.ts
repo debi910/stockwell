@@ -236,10 +236,10 @@ export const GUIDES: Guide[] = ALL_GUIDES.filter((g) => g.id !== 'email' || EMAI
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9+ ]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 /** The guide whose words fit the question best, if any fits well enough. */
-export function findGuide(question: string): Guide | null {
+export function findGuide(question: string, guides: Guide[] = GUIDES): Guide | null {
   const q = ` ${norm(question)} `;
   let best: { g: Guide; s: number } | null = null;
-  for (const g of GUIDES) {
+  for (const g of guides) {
     let s = 0;
     for (const w of g.words) if (q.includes(` ${norm(w)} `) || (norm(w).length >= 5 && q.includes(norm(w)))) s += norm(w).split(' ').length + 1;
     if (s > (best?.s ?? 0)) best = { g, s };
