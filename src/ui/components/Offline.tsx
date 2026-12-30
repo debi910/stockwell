@@ -71,7 +71,7 @@ export function OfflineNote() {
                 ))}</tbody>
               </table>
             )}
-            {err && <div className="tag warn" style={{ display: 'block', marginTop: 8 }}>{err}</div>}
+            {err && <div className="callout warn" style={{ marginTop: 8 }}>{err}</div>}
             <div style={{ display: 'flex', gap: 8, marginTop: 14, justifyContent: 'flex-end' }}>
               <button className="btn" autoFocus onClick={() => setOpen(false)}>Close</button>
               {st.online && desktop?.backToCloud && <button className="btn primary" disabled={busy} onClick={back}>{busy ? 'Sending…' : 'Continue on Stockwell Cloud'}</button>}
