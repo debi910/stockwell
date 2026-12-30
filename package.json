@@ -30,6 +30,7 @@
   "build": {
     "appId": "in.stockwell.app",
     "productName": "Stockwell",
+    "artifactName": "Stockwell-Setup.${ext}",
     "files": [
       "dist/**/*",
       "package.json"

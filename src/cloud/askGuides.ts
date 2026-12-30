@@ -4,6 +4,7 @@
 // always these words, so they cannot be made up. Without the AI (switched off, or the day's allowance used up) the
 // guide is found by the words in the question. Nothing here is stored on the server or costs anything to run.
 // When a screen changes, change its guide here: tests/api/ask-guides.test.ts checks each guide's screen still exists.
+import { WINDOWS_APP_URL } from '../core/downloads';
 export interface Guide {
   id: string;
   title: string;
@@ -101,7 +102,7 @@ const ALL_GUIDES: Guide[] = [
     words: ['office pc', 'office computer', 'windows app', 'install', 'setup.exe', 'desktop app', 'link pc', 'link code', '8 digit', 'eight digit', 'computer setup'],
     steps: [
       'In Stockwell on the web (as the Owner), open Set up backups or Gateway > Backup and press "Link an office PC". An 8-digit code and the web address appear. The code works for 15 minutes and one PC.',
-      'On the office PC, install the Stockwell Windows app (Stockwell-Setup.exe) and open it.',
+      `On the office PC, download the Stockwell Windows app from ${WINDOWS_APP_URL} , install it and open it.`,
       'Choose "Use Stockwell Cloud", then "I have an 8-digit code instead".',
       'Type the web address and the 8-digit code exactly as shown, and press "Link this PC".',
       'Wait a minute: the web screen shows a tick when the PC has its first copy.',

@@ -3,6 +3,7 @@
 // to the Managers (then it is asked of them instead). Esc leaves it for now; it is asked again at the next login.
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
+import { WINDOWS_APP_URL } from '../../core/downloads';
 import { todayISO } from '../format';
 
 /** Puts the question off on this computer until tomorrow. */
@@ -118,7 +119,7 @@ export function LinkOfficePc({ onCheck, primary = true }: { onCheck: () => void;
   return (
     <div className="panel link-code" role="status" ref={(el) => el?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })}>
       <ol className="steps">
-        <li>On the office PC, install the Stockwell Windows app (Stockwell-Setup.exe) and open it.</li>
+        <li>On the office PC, install the Stockwell Windows app (<a className="link" href={WINDOWS_APP_URL} target="_blank" rel="noopener">download Stockwell-Setup.exe</a>) and open it.</li>
         <li>Choose <b>Use Stockwell Cloud</b> → <b>I have an 8-digit code instead</b>. Type this web address and the code, then press <b>Link this PC</b>.</li>
         <li className="hint">Stockwell already on that PC? Open <b>Backup</b> → <b>Copy from Stockwell Cloud</b> and press <b>Link</b>.</li>
       </ol>

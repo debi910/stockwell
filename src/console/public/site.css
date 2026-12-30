@@ -179,6 +179,8 @@ section.how { max-width: 1000px; margin: 0 auto; padding: 8px 16px 72px; text-al
 .edition h3 { margin: 0; color: #13233b; font-size: 20px; font-weight: 700; }
 .edition > p { color: var(--muted); margin: 8px 0 4px; }
 .edition .btn { align-self: flex-start; margin-top: auto; }
+.edition-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
+.edition-actions .btn { margin-top: 0; }
 /* A quiet square label, not a pill (DESIGN.md). */
 .tag { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 2px 7px; white-space: nowrap; }
 .checks { list-style: none; padding: 0; margin: 12px 0 20px; display: grid; gap: 8px; }
