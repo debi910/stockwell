@@ -243,7 +243,7 @@ async function setWorkDate(page: Page, iso: string) {
   await box.press('Enter');
   await page.locator('.modal:has-text("Change current date")').waitFor({ state: 'detached' });
 }
-const ddmmyy = (iso: string) => { const [y, m, d] = iso.split('-'); return `${d}-${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(m) - 1]}-${y.slice(2)}`; };
+const ddmmyy = (iso: string) => { const [y, m, d] = iso.split('-'); return `${Number(d)}-${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(m) - 1]}-${y.slice(2)}`; };
 
 // =====================================================================================================
 describe.runIf(onCloud)('A business day of an FMCG distributor in Bhubaneswar with a team', { timeout: 120_000 }, () => {
