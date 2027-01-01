@@ -23,6 +23,7 @@
     "cloud:deploy": "npm run build:ui && npm run build:install && wrangler deploy",
     "build:install": "node scripts/build-install.mjs",
     "build:console": "node scripts/build-console.mjs",
+    "site:deploy": "cd pages && wrangler pages deploy --branch main --commit-dirty=true",
     "console:deploy": "npm run build:ui && npm run build:install && npm run build:console && wrangler deploy -c wrangler.console.jsonc",
     "dist": "npm run build && electron-builder --win --publish never",
     "dist:lite": "node scripts/dist-lite.mjs"
