@@ -662,6 +662,15 @@ email alerts not connected; Google Drive not connected; office PC not linked yet
 
 ## 14. Unfinished, unverified, open questions
 
+### Pending when this was written: PR 19 (version 0.5.2)
+[PR 19](https://github.com/debi910/stockwell/pull/19) waits for Debi's merge. It holds: (1) the website footer link
+"Made by Kliqzer Technologies" (already live as console `48afc0ce`); (2) a fix in `src/ui/components/Combo.tsx`
+for the Alt+C picker: creating a party from a Sales or Purchase bill could highlight "Bank Accounts" while the box
+said Sundry Debtors, so Enter filed the party in the wrong group (this also fixes the masters.test race that made
+main's CI red); **not live on Knopff yet** (still `5baf7c8b`); (3) version bump to **0.5.2**. Order after merging:
+publish releases `app-v0.5.2` and `lite-v0.5.2` from main, then deploy Knopff's cloud, then redeploy the console
+(its download links point at 0.5.2). Any party found under Bank Accounts: fix with Alter → Ledger → Under.
+
 ### Must be checked in the real world before staff rely on it
 1. **One real e-Way Bill upload** with an HSN that starts with 0 (e.g. 0405, 0910); JSON sends HSN as text now.
 2. **One real GSTR-1 upload** on gst.gov.in (Prepare Offline → Upload → Processed).
