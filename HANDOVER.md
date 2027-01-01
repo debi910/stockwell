@@ -645,7 +645,7 @@ and `npm rebuild better-sqlite3`.
 | Thing | Where | Version |
 |---|---|---|
 | Knopff Stockwell Cloud | https://stockwell.social-knopff.workers.dev (code `knopff`) | Worker version `5baf7c8b` (rollbacks `c53a6ac9`, `30e094c6`), code = main 0.5.1 |
-| Console + website | https://stockwell.pages.dev (console Worker `stockwell-console`, old address `stockwell-console.stockwell-bbsr.workers.dev` 302s pages there) | `e711d75f` (earlier `17ab122b`, `9b5e8a98`) |
+| Console + website | https://stockwell.pages.dev (console Worker `stockwell-console`, old address `stockwell-console.stockwell-bbsr.workers.dev` 302s pages there) | `48afc0ce` (rollback `e711d75f`; earlier `17ab122b`, `9b5e8a98`). Adds a "Made by Kliqzer Technologies" footer link (kliqzertech.me/software/stockwell/) on home, /windows and /lite; code in PR 19, so `main` is one small commit behind until it merges. |
 | Windows app | GitHub release `app-v0.5.1` (Stockwell-Setup.exe, 131 MB, NSIS, win32-x64 sqlite) | 0.5.1 |
 | Lite | GitHub release `lite-v0.5.0` | 0.5.0 |
 | Old Debi-account copy | deleted (Dec 19) | - |
