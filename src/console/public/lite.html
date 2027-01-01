@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Stockwell Lite: Tally-style billing on one or two office PCs</title>
+<meta name="description" content="Stockwell Lite is the free Windows app: Tally-style billing, GST files and stock on one or two office PCs, with the books kept on your own PC. No internet needed." />
+<link rel="icon" href="./logo.svg" />
+<link rel="preload" href="./fonts/inter-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="./site.css" />
+<script src="./site.js" defer></script>
+</head>
+<body class="front">
+<header class="top">
+  <a class="brand" href="./"><img src="./logo.svg" alt="" width="30" height="30" />Stockwell</a>
+  <nav>
+    <a href="./#features">Features</a>
+    <a href="#setup">Setting up</a>
+    <a href="./#login" class="btn ghost">Log in</a>
+    <a class="btn primary" href="./register">Register your business</a>
+  </nav>
+</header>
+
+<section class="hero lite-hero">
+  <div class="hero-text">
+    <p class="eyebrow reveal">Stockwell Lite · <span class="free">completely free</span> for Windows</p>
+    <h1 class="reveal">Tally-style billing on your own PCs.<br /><span class="accent">No internet needed.</span></h1>
+    <p class="lead reveal">The Stockwell Windows app on its own: bills with the keys your staff already know, GST files, stock and WhatsApp bills, on one PC or two connected over the office network. The books stay on your main PC.</p>
+    <div class="cta reveal">
+      <!-- The installer is published on GitHub by .github/workflows/lite-release.yml when a lite-v… tag is pushed. -->
+      <a class="btn primary big" id="download" href="https://github.com/debi910/stockwell/releases/download/lite-v0.5.0/Stockwell-Lite-Setup.exe">Download for Windows <span class="arrow" aria-hidden="true">↓</span></a>
+      <a class="btn ghost big" href="./">Or use Stockwell in the browser</a>
+    </div>
+    <ul class="ticks reveal">
+      <li>Version 0.5.0</li>
+      <li>Windows 10 or 11, 64-bit</li>
+      <li>Free, no licence fee, no account needed</li>
+    </ul>
+  </div>
+  <div class="lite-pcs reveal" aria-hidden="true">
+    <div class="pc main"><div class="screen"><b>Main PC</b><small>keeps the books</small></div><div class="stand"></div></div>
+    <div class="lan"><span></span><small>office network</small></div>
+    <div class="pc"><div class="screen"><b>Second PC</b><small>bills at the counter</small></div><div class="stand"></div></div>
+    <div class="usb"><b>Pen drive</b><small>backup every few hours</small></div>
+  </div>
+</section>
+
+<section class="features" id="compare">
+  <span class="kicker reveal">Lite or the full Stockwell</span>
+  <h2 class="reveal">What Stockwell Lite has, and what it leaves out</h2>
+  <div class="compare-wrap reveal">
+    <table class="compare">
+      <thead><tr><th></th><th>Stockwell Lite</th><th>Stockwell</th></tr></thead>
+      <tbody>
+        <tr><th>Where it runs</th><td>Installed on your Windows PC</td><td>In the browser, on your own free Cloudflare account</td></tr>
+        <tr><th>Where the books are</th><td>On your main PC</td><td>On Cloudflare, with a copy on the office PC</td></tr>
+        <tr><th>PCs</th><td>The main PC and one more, on the office network</td><td>Any number of PCs and phones, anywhere</td></tr>
+        <tr><th>Internet</th><td>Not needed</td><td>Needed; the office PC bills when it drops</td></tr>
+        <tr><th>Tally keys, vouchers, GST files, stock, reports</th><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+        <tr><th>WhatsApp bills and reminders</th><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+        <tr><th>Import from TallyPrime</th><td class="yes">Yes</td><td class="yes">Yes, through the office PC</td></tr>
+        <tr><th>Owner, Manager and Billing operator logins</th><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+        <tr><th>Backups</th><td>Automatic, to a pen drive or another folder</td><td>Every night to Google Drive, every hour to the office PC</td></tr>
+        <tr><th>Ask Stockwell</th><td>Basic: short questions, works without internet</td><td>With free AI: understands questions in your own words</td></tr>
+        <tr><th>Email payment reminders</th><td class="no">No</td><td class="yes">Yes</td></tr>
+        <tr><th>Price</th><td class="yes">Free</td><td class="yes">Free</td></tr>
+        <tr><th>Running cost</th><td>₹0</td><td>₹0</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="how" id="setup">
+  <span class="kicker reveal">Setting up</span>
+  <h2 class="reveal">Billing in four steps</h2>
+  <ol class="steps-line four">
+    <li class="reveal"><span class="n">1</span><b>Install on the main PC</b><p>Run Stockwell-Lite-Setup.exe. If Windows says "Windows protected your PC", press <strong>More info</strong>, then <strong>Run anyway</strong>.</p></li>
+    <li class="reveal"><span class="n">2</span><b>Choose "This is the main PC"</b><p>Fill in the company in Company settings (F3) and choose a pen drive as the backup folder.</p></li>
+    <li class="reveal"><span class="n">3</span><b>Make the Owner's login</b><p>In Users and Passwords. Add a Billing operator for the counter. Bring old data in from Tally if you like.</p></li>
+    <li class="reveal"><span class="n">4</span><b>Second PC, if you have one</b><p>Install there too, choose "Connect to the main PC" and type the address shown at the bottom of Stockwell Lite on the main PC.</p></li>
+  </ol>
+  <p class="muted small reveal">Both PCs must be on the same office network (cable or Wi-Fi). Keep the main PC on while the second PC is billing. Lite keeps its books apart from the full Stockwell, so both can be on one PC.</p>
+  <a class="btn primary big reveal" href="https://github.com/debi910/stockwell/releases/download/lite-v0.5.0/Stockwell-Lite-Setup.exe">Download Stockwell Lite <span class="arrow" aria-hidden="true">↓</span></a>
+</section>
+
+<footer>
+  <span><img src="./logo.svg" alt="" width="18" height="18" /> Stockwell <span class="muted">· billing, GST and stock for distributors</span></span>
+  <nav><a href="./#features">Features</a><a href="./windows">Windows app</a><a href="./lite">Stockwell Lite</a><a href="./register">Register</a><a href="https://github.com/debi910/stockwell/releases?q=lite">All Lite versions</a></nav>
+</footer>
+</body>
+</html>

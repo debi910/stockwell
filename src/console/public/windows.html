@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Stockwell for Windows: the office PC app for Stockwell in the browser</title>
+<meta name="description" content="The Stockwell Windows app for the office PC: keeps a copy of your Stockwell books, keeps billing when the internet drops, brings data in from TallyPrime. Free." />
+<link rel="icon" href="./logo.svg" />
+<link rel="preload" href="./fonts/inter-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="./site.css" />
+<script src="./site.js" defer></script>
+</head>
+<body class="front">
+<header class="top">
+  <a class="brand" href="./"><img src="./logo.svg" alt="" width="30" height="30" />Stockwell</a>
+  <nav>
+    <a href="./#features">Features</a>
+    <a href="#setup">Setting up</a>
+    <a href="./#login" class="btn ghost">Log in</a>
+    <a class="btn primary" href="./register">Register your business</a>
+  </nav>
+</header>
+
+<section class="hero lite-hero">
+  <div class="hero-text">
+    <p class="eyebrow reveal">Stockwell for Windows · <span class="free">completely free</span></p>
+    <h1 class="reveal">The office PC app for Stockwell.<br /><span class="accent">Billing never stops.</span></h1>
+    <p class="lead reveal">Your firm uses Stockwell in the browser. Put this app on one office PC and it keeps a fresh copy of your books, carries on billing when the internet drops, and brings your old data in from TallyPrime.</p>
+    <div class="cta reveal">
+      <!-- The installer is published on GitHub by .github/workflows/app-release.yml when an app-v… release is made. -->
+      <a class="btn primary big" id="download" href="https://github.com/debi910/stockwell/releases/download/app-v0.5.1/Stockwell-Setup.exe">Download for Windows <span class="arrow" aria-hidden="true">↓</span></a>
+      <a class="btn ghost big" href="./lite">No internet at all? Stockwell Lite</a>
+    </div>
+    <ul class="ticks reveal">
+      <li>Version 0.5.1</li>
+      <li>Windows 10 or 11, 64-bit</li>
+      <li>Free, no licence fee</li>
+    </ul>
+  </div>
+  <div class="lite-pcs reveal" aria-hidden="true">
+    <div class="pc main"><div class="screen"><b>Stockwell</b><small>in the browser</small></div><div class="stand"></div></div>
+    <div class="lan"><span></span><small>internet</small></div>
+    <div class="pc"><div class="screen"><b>Office PC</b><small>copy + offline bills</small></div><div class="stand"></div></div>
+    <div class="usb"><b>Hourly copy</b><small>of every company</small></div>
+  </div>
+</section>
+
+<section class="features" id="what">
+  <span class="kicker reveal">What the office PC does</span>
+  <h2 class="reveal">One app, three jobs</h2>
+  <div class="compare-wrap reveal">
+    <table class="compare">
+      <tbody>
+        <tr><th>A copy of your books</th><td>Every hour the office PC takes a copy of each company and checks that it opens. If anything ever happens to the cloud, the books are on your own PC.</td></tr>
+        <tr><th>Billing when the internet drops</th><td>Staff log in on the office PC and keep billing with the same bill numbers. The bills go up to Stockwell by themselves when the internet is back.</td></tr>
+        <tr><th>Bringing data in from TallyPrime</th><td>Read masters, opening balances and vouchers from TallyPrime on the same PC and send them up to your Stockwell.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="how" id="setup">
+  <span class="kicker reveal">Setting up</span>
+  <h2 class="reveal">Linked in four steps</h2>
+  <ol class="steps-line four">
+    <li class="reveal"><span class="n">1</span><b>Get a link code</b><p>In Stockwell in the browser, log in as the Owner, open <strong>Backup</strong> and press <strong>Link an office PC</strong>. An 8-digit code appears.</p></li>
+    <li class="reveal"><span class="n">2</span><b>Install on the office PC</b><p>Run Stockwell-Setup.exe. If Windows says "Windows protected your PC", press <strong>More info</strong>, then <strong>Run anyway</strong>.</p></li>
+    <li class="reveal"><span class="n">3</span><b>Choose "Use Stockwell Cloud"</b><p>Then <strong>I have an 8-digit code instead</strong>. Type your Stockwell's web address and the code, and press <strong>Link this PC</strong>.</p></li>
+    <li class="reveal"><span class="n">4</span><b>Log in once online</b><p>Each person who may bill offline logs in on the office PC once while the internet works. Keep the PC on during office hours.</p></li>
+  </ol>
+  <p class="muted small reveal">The code works for 15 minutes and one PC. Bill offline on one office PC at a time. Already have Stockwell on that PC? Open the new version over it: the books and the link stay.</p>
+  <a class="btn primary big reveal" href="https://github.com/debi910/stockwell/releases/download/app-v0.5.1/Stockwell-Setup.exe">Download Stockwell for Windows <span class="arrow" aria-hidden="true">↓</span></a>
+</section>
+
+<footer>
+  <span><img src="./logo.svg" alt="" width="18" height="18" /> Stockwell <span class="muted">· billing, GST and stock for distributors</span></span>
+  <nav><a href="./#features">Features</a><a href="./windows">Windows app</a><a href="./lite">Stockwell Lite</a><a href="./register">Register</a><a href="https://github.com/debi910/stockwell/releases?q=app-v">All Windows app versions</a></nav>
+</footer>
+</body>
+</html>

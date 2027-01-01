@@ -1,0 +1,31 @@
+// Stockwell Cloud on Cloudflare. `npm run cloud:dev` runs it on this computer; `npm run cloud:deploy` publishes it (with the
+// setup wizard's install package, see scripts/build-install.mjs).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "stockwell",
+  "main": "src/cloud/worker.ts",
+  "compatibility_date": "2026-07-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "dist/ui",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/_install/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "COMPANY", "class_name": "CompanyBooks" },
+      { "name": "DIRECTORY", "class_name": "Directory" }
+    ]
+  },
+  // Cloudflare's AI for Ask Stockwell (src/cloud/ask.ts): free up to 10,000 neurons a day.
+  "ai": { "binding": "AI" },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CompanyBooks", "Directory"] }],
+  // 20:30 UTC = 02:00 in India: each company's nightly backup (src/cloud/backup.ts). Every hour at :05: the report to
+  // the vendor console, if this copy is joined to one (src/cloud/report.ts); the 02:05 one (07:35 in India) also sends
+  // the payment reminders and the firm's morning summary, once a Gmail is connected (src/server/mail).
+  "triggers": { "crons": ["30 20 * * *", "5 * * * *"] },
+  // Which deploy is running, for the console.
+  "version_metadata": { "binding": "CF_VERSION" },
+  "observability": { "enabled": true }
+}

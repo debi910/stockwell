@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      # beancount recomputes a year of books independently (tests/agents/final/books/oracle.py).
+      # A venv: the oracle runs Python with -I, which ignores pip's per-user installs.
+      - run: |
+          python3 -m venv /tmp/beancount
+          /tmp/beancount/bin/pip install beancount==3.2.3 beanquery==0.2.0
+          echo "BEANCOUNT_PYTHON=/tmp/beancount/bin/python" >> "$GITHUB_ENV"
+      - run: npm test
+      - run: npm run test:durable
+      - run: npx playwright install --with-deps chromium
+      # pdftotext reads the printed bills in the screen tests.
+      - run: sudo apt-get install -y poppler-utils
+      - run: npm run test:e2e
+        env:
+          SHOTS_DIR: screenshots
+      # The same screens against Stockwell Cloud, run on this machine by Wrangler (no Cloudflare account needed).
+      - run: npm run test:cloud
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots
+
+  windows-installer:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # The same checks the release workflows run on Windows before building, so a green PR means a release builds.
+      - run: npx vitest run tests/core tests/api
+      - run: npm run dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stockwell-Setup
+          path: release/*.exe
+
+  # Stockwell Lite: the same app on its own (two PCs, no Stockwell Cloud). Published by lite-release.yml.
+  windows-lite-installer:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run dist:lite
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stockwell-Lite-Setup
+          path: release-lite/*.exe

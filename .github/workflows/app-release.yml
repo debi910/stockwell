@@ -1,0 +1,47 @@
+# Publishes the full Stockwell Windows app (the office PC app for Stockwell Cloud) for the website's download button:
+# make a release named app-v<version> (e.g. app-v0.5.0) on GitHub's Releases page, or push that tag, and this builds
+# Stockwell-Setup.exe on Windows and puts it on that release. The website links to
+# https://github.com/debi910/stockwell/releases/download/app-v<version>/Stockwell-Setup.exe
+# (src/console/public/windows.html, src/core/downloads.ts): change the version there in the same change as a new tag.
+name: Stockwell Windows app release
+
+on:
+  push:
+    tags: ['app-v*']
+  release:
+    types: [published]
+
+# A release published on the website makes the tag too: both runs queue, the second only replaces the same file.
+concurrency:
+  group: app-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: startsWith(github.ref_name, 'app-v')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run tests/core tests/api
+      - run: npm run dist
+      - name: Publish the installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          NOTES="Stockwell ${TAG#app-v} for Windows 10 and 11 (64-bit): the office PC app for Stockwell in the browser. It keeps a copy of the books, bills when the internet drops and brings data in from TallyPrime. Windows may say \"Windows protected your PC\": press More info, then Run anyway."
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" release/Stockwell-Setup.exe --clobber
+          else
+            gh release create "$TAG" release/Stockwell-Setup.exe --title "Stockwell ${TAG#app-v} for Windows" --latest=false --notes "$NOTES"
+          fi

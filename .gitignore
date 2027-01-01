@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 dist/
 release/
 *.db
@@ -6,3 +6,7 @@ release/
 *.db-shm
 .data/
 test-results/
+.wrangler/
+.dev.vars
+.wrangler-test.jsonc*
+release-lite/
