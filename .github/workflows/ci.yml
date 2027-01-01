@@ -49,6 +49,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # The same checks the release workflows run on Windows before building, so a green PR means a release builds.
+      - run: npx vitest run tests/core tests/api
       - run: npm run dist
       - uses: actions/upload-artifact@v4
         with:
