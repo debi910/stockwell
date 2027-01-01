@@ -182,6 +182,10 @@ section.how { max-width: 1000px; margin: 0 auto; padding: 8px 16px 72px; text-al
 .edition-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
 .edition-actions .btn { margin-top: 0; }
 /* A quiet square label, not a pill (DESIGN.md). */
+.tags { display: inline-flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+/* 'Free': the one tag in colour, so the price is the first thing read on each version. */
+.tag.free { color: var(--good); border-color: #b7dcc6; background: #e9f5ee; }
+.eyebrow .free { color: #9be2b6; font-weight: 700; }
 .tag { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 2px 7px; white-space: nowrap; }
 .checks { list-style: none; padding: 0; margin: 12px 0 20px; display: grid; gap: 8px; }
 .checks li { position: relative; padding-left: 24px; font-size: 15px; }
