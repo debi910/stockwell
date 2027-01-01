@@ -1,0 +1,123 @@
+# Stockwell AI features: research and priorities
+
+Nov 16, 2026 · Debi
+
+## Summary
+
+The billing desk's biggest repeated chore is retyping: company bills into purchases, retailer WhatsApp messages into sales, and bank lines into receipts. Stockwell can remove most of it for under ₹300 a month, and six of the ten ideas below cost nothing because they are plain matching on data Stockwell already holds.
+
+Top five, in order:
+
+1. **Company bill reader:** PDF or photo of a Patanjali, Parag or ITC bill becomes a draft Purchase voucher, checked against the bill's e-invoice QR. Saves an estimated 4–9 minutes a bill.
+2. **2B and IMS matcher:** drop in the GSTR-2B file and get matched, missing and mismatched bills plus the IMS accept/reject list. Free.
+3. **WhatsApp order inbox:** paste a retailer's message or voice note (Odia, Hindi or English) and get a Sales Order picked from Stockwell's own item list.
+4. **Bank and UPI auto-match:** import a statement and receipts settle against the right bills. Free, any bank.
+5. **Collections assistant:** daily who-to-chase list ranked by risk, with one-key WhatsApp reminders. Free.
+
+The scheme and claim tracker (money owed back by companies) is the most original idea: no small-business product does it.
+
+Research is clear that AI should read and suggest while plain code computes and posts: the best 2026 models were fully right on only 2.6% of month-end close tasks every time. So every AI feature here makes a draft that a person saves, and billing keeps working when the internet is down. Tally, Busy, Vyapar and Marg all shipped bill scanning this year, so the first idea is now expected, not extra.
+
+## Where billing staff lose time
+
+Five jobs eat most of a distributor's billing desk, and all five are copying data from one place to another by hand. Most numbers below come from vendors who sell a fix, so read them as rough sizes, not measurements.
+
+| Pain | What staff do by hand today | Evidence (rough size) |
+| --- | --- | --- |
+| Purchase bill entry | Read each company bill (PDF, photo, paper) and retype party, items, batch, rates, discounts, GST into a Purchase voucher | About 10–15 hours per 100–150 bills, so 4–9 minutes a bill ([AI Accountant](https://www.aiaccountant.com/blog/purchase-bill-entry-in-tally)). Typical errors: wrong GSTIN, wrong CGST/SGST split, duplicate vouchers, wrong ledger ([Vyapar TaxOne](https://taxone.vyapar.com/post/tally-data-entry-challenges-and-solutions)). A CA's own pipeline for this won an ICAI AI use-case listing ([ICAI](https://ai.icai.org/usecases_details.php?id=253)). |
+| Retailer orders | Read WhatsApp texts, voice notes, photos of handwritten lists, and phone calls, then retype into Sales Orders or bills | Orders arrive as one-liners like "12 milk, usual eggs", voice notes and photos, with corrections sent later ([Sagnik Bhattacharya](https://sagnikbhattacharya.com/blog/food-distributor-whatsapp-orders-ai)). BeatRoute contrasts orders "retyped from a call or a notebook" with app orders ([BeatRoute](https://beatroute.io/retailer-app/)). Flipkart launched voice ordering on WhatsApp in regional languages with Sarvam AI for small retailers ([MIT Sloan ME](https://www.mitsloanme.com/article/flipkart-brings-voice-led-wholesale-ordering-to-whatsapp-with-sarvam-ai/)). |
+| GST purchase matching (2B and IMS) | Compare the purchase register with GSTR-2B every month, chase suppliers who did not file, and from Oct 2025 accept or reject each supplier invoice on IMS | IMS action became compulsory from the October 2025 period ([TaxGuru](https://taxguru.in/goods-and-service-tax/gst-ims-kills-auto-itc-gstr-3b.html), [Tally](https://tallysolutions.com/gst/how-to-claim-itc-and-report-in-gstr-3b-from-october-2025/)). A mid-size distributor with 100–150 B2B purchase invoices a month must reconcile each twice or more, in about six days after 2B comes out on the 14th ([A2Z Taxcorp](https://a2ztaxcorp.net/gsts-grand-invoice-vision-hits-reconciliation-wall-taxpayers-grapple-with-compliance-overload/)). ITC is now limited to what shows in 2B ([Ginesys](https://www.ginesys.in/blog/real-challenges-taxpayers-face-itc-reconciliation-across-2a-2b-ims-8a-gstr-3b)). |
+| Schemes and company claims | Work out slab and free-goods schemes on each bill, then track what the company owes back (scheme, damage, expiry) in Excel or a register | Claims are paid back "weeks to months later" ([lending spec](https://javajack.github.io/b2b-lending-india/06-underwriting/segment-overlay-fmcg-distributor/)), often 60–90 days after period end ([Terra Insight](https://www.terra-insight.com/insights/slab-discount-distributor-claim-recovery-fmcg/)). Leakage of 1–5% of scheme budgets is claimed, uncited ([MAssist](https://blog.massistcrm.com/fixing-scheme-and-claim-leakage-in-multi-tier-distribution-networks)). Tally's own FMCG guide names manual scheme maths and missed or duplicate discounts as a top error ([Tally](https://tallysolutions.com/business-guides/tallyprime-for-fmcg-distributors/)). |
+| Bank and UPI receipts | Match each bank or UPI credit to a retailer and the bills it pays, then enter receipts | Company settlements and scheme payouts arrive lumpy and "distort bank reconciliation" ([lending spec](https://javajack.github.io/b2b-lending-india/06-underwriting/segment-overlay-fmcg-distributor/)). Tally now sells Connected Banking with only four banks (SBI, Axis, Kotak, ICICI) ([TallyPrime 7.1](https://tallysolutions.com/tallyprime-7-1-whats-new/)). |
+| Collections follow-up | Phone or WhatsApp each overdue retailer, one by one | Indian vendors now sell AI voice calls for repeat orders and payment reminders at ₹4–6 a minute ([Edesy](https://edesy.in/blog/distributor-retailer-order-taking-ai-calls-2026)). |
+
+At Debi's volume (20–30 sales bills a day, plus perhaps 5–15 company purchase bills a week), the biggest single win is purchase entry, then orders, then the monthly 2B/IMS check.
+
+## What other products already do
+
+Every major Indian billing product shipped AI bill scanning in 2026, so this is now table stakes, not a novelty. All of them keep a person in the loop: the AI makes a draft, staff check and save. Almost none handle handwriting or regional languages well, and none tackle schemes or company claims.
+
+| Product | AI features (2026) | Limits stated | Fit for an Odisha FMCG distributor |
+| --- | --- | --- | --- |
+| [TallyPrime 7.1 – Docs by Ira](https://tallysolutions.com/smart-moves/expert-insights/how-tallyprimes-latest-ai-feature-docs-by-ira-helps-businesses-reduce-manual-accounting-work/) | Reads PDF/image bills into draft vouchers (purchase, sales, notes, orders). Matches party by GSTIN, items by part number then name, and remembers mappings. Flags duplicates. Claims "up to 80%" less processing time ([7.1 notes](https://tallysolutions.com/tallyprime-7-1-whats-new/)). Also IMS reconciliation and Connected Banking (4 banks). | English only, no handwriting, one bill per file, needs active TSS. Free allowance only 100 pages for two months. | Good for printed company bills, but needs Tally and TSS, which Stockwell replaces. |
+| [Busy Magic](https://download2.busy.in/BusyMagic/ReleaseNotesBusyMagic_v1.5.pdf) | AI Scan of purchase bills (Jul 2026), master mapping (Aug 2026). The [launch release](https://www.cxodigitalpulse.com/busy-launches-busy-magic-an-ai-powered-accounting-platform-built-for-indias-msmes/) also claims automatic bank reconciliation. | Up to 10 pages a scan, paid licence only. | Same idea as Tally's. |
+| [Vyapar](https://api1.vyaparapp.in/ocr-scanner-software) | "AI-Led Auto Purchase Entry" from PDF, photos and WhatsApp images, including GSTIN, HSN, items, taxes. | 5 files a batch on mobile, handwriting "depends", needs internet. | Aimed at small shops; shows the phone-photo flow staff expect. |
+| [Marg ERP](https://margcompusoft.com/m/how-ai-is-changing-pharmacy-billing-and-inventory-management) | AI Purchase Import (photo, PDF, Excel), demand forecasting, WhatsApp back-in-stock alerts, plus ERP-to-ERP ordering between distributor and retailer. | No limits published. | Strong in pharma; ordering link is the interesting part. |
+| [Zoho Books – Zia](https://www.zoho.com/books/academy/accounting-trends-and-insights/how-zohobooks-and-zia-run-accounting-on-autopilot.html) | Ask questions in plain words, create invoices from a sentence, voice commands, anomaly detection, AI bank reconciliation suggestions, payment-reminder drafts, overdue-customer agent. | Cloud only; no inventory depth for FMCG schemes. | Best example of an "ask your books" assistant. |
+| [BeatRoute](https://beatroute.io/retailer-app/), Flipkart + [Sarvam](https://www.mitsloanme.com/article/flipkart-brings-voice-led-wholesale-ordering-to-whatsapp-with-sarvam-ai/), [Edesy](https://edesy.in/blog/distributor-retailer-order-taking-ai-calls-2026) | Retailer ordering by WhatsApp bot or app with suggested reorder baskets; voice ordering in Indian languages; AI phone calls for repeat orders and payment reminders. | BeatRoute sells to brands, not single distributors. Edesy charges ₹4–6 a minute. | Proves retailers will order by WhatsApp and voice in their own language. |
+| Tally add-ons ([AI Accountant](https://www.aiaccountant.com/blog/purchase-bill-entry-in-tally), Suvit, [Vyapar TaxOne](https://taxone.vyapar.com/post/tally-data-entry-challenges-and-solutions)) | Bulk bill reading into Tally, 2B matching, bank statement entry, mostly sold to CA firms. | Claims of 90–98% field accuracy on clean PDFs are the vendors' own and disagree with each other. | Shows the demand; costs a monthly fee per client. |
+
+The gap no one fills for a distributor like Debi's: scheme and claim tracking against the company, Odia-language ordering, and AI that runs offline or at zero cost.
+
+## What research says
+
+Research agrees on one rule: let AI read and suggest, and let plain code do the maths and the posting. Models are now very good at reading bills, but still unreliable at multi-step accounting.
+
+| Study | What was tested | Result | Lesson for Stockwell |
+| --- | --- | --- | --- |
+| [Berghaus et al., Fraunhofer, 2025](https://arxiv.org/abs/2509.04469) | 8 models reading invoices and receipts, image straight to the model vs OCR text first | Sending the image directly won on every dataset: Gemini 2.5 Pro 92.7% on scanned invoices vs 63.9% via OCR text. Small open models did poorly (Gemma-3-4B 45.7% on clean invoices). | Use a vision model on photos; a small model on the office PC is not good enough yet. |
+| [FinMaster, 2025](https://arxiv.org/html/2505.13533v1) | 183 finance tasks on GPT-4.1, Claude 3.7, DeepSeek-V3 and others | Over 90% on simple tasks, about 40% on complex multi-step ones; accounting multi-step calculations under 20%. | Never let the model compute totals, tax or balances. |
+| [APEX-Accounting, Mercor and Ramp, 2026](https://www.alphaxiv.org/abs/2607.27189) | 160 month-end close tasks (reconciliation, entry, accruals) on 9 frontier models, 8 tries each | Best model averaged 56% partial credit; fully correct in all 8 tries on only 2.6% of tasks. | Full "autopilot" bookkeeping is not reliable in 2026. Keep a review step. |
+| [Thorne, Cardiff Met, reported 2026](https://publicaccountant.com.au/features/generative-ai-fails-accounting-math-test/) | 21 models on auditing, spreadsheet logic and maths | Results swing with exact wording; one vendor saw no model above 70% on transaction classification without tight rules. | Give the model fixed choices (your own ledger and item lists), not open questions. |
+| [Appel et al., IBM Research, 2019](https://ar5iv.labs.arxiv.org/html/1912.10828) | 175,552 invoices, predicting late payment | Gradient-boosted trees about 77–80% accurate; customer payment history carried the signal; recent 2-month history beat all history. | A simple model on each retailer's own payment history can rank who to chase first, offline and free. |
+
+The tasks that matter most here (reading bills, matching records, ranking customers) are the ones research says AI or simple statistics already do well.
+
+## Prioritised feature list
+
+Ten ideas, ranked by hours saved for Debi's billing desk divided by build effort and running cost. Six of the ten need no paid AI at all: they are matching and ranking done by plain code on data Stockwell already has. Running costs assume about 200 company bills a month and Gemini Flash-Lite prices (see next section).
+
+| # | Feature | Problem it removes | How it would work in Stockwell | Running cost | India fit |
+| --- | --- | --- | --- | --- | --- |
+| 1 | **Company bill reader** (purchase entry) | Retyping Patanjali, Parag and ITC bills line by line, 4–9 min a bill | Drop a PDF or phone photo (or forward from WhatsApp Desktop). Because only 3 big suppliers send most bills, Stockwell first tries a free per-supplier PDF text template; photos and unknown layouts go to a vision model. The signed e-invoice QR (these suppliers must issue e-invoices) is decoded offline to check GSTIN, bill number, date and total. Items map by supplier code and are remembered; case/piece units and free goods are converted. Result opens as a draft Purchase voucher; staff press Enter to accept or fix. Duplicate bill numbers are blocked. | ₹0 for text PDFs; about ₹0.3 a photo bill, so under ₹60 a month | Excellent. Same as Tally's Docs by Ira but without TSS, with Odia-script photos possible via the vision model. |
+| 2 | **2B and IMS matcher** | Monthly line-by-line check of purchases vs GSTR-2B and accept/reject on IMS, in a 6-day window | Staff download the free GSTR-2B JSON from the portal and drop it in. Stockwell matches by GSTIN, number (ignoring prefixes, slashes, zeros), date and value with tolerance, then lists: matched, missing in books, missing in 2B (chase supplier), value differs. It produces the IMS accept/reject list and a WhatsApp nudge to suppliers who have not filed. | ₹0 (plain code) | Excellent. IMS is compulsory since Oct 2025; directly protects ITC. |
+| 3 | **WhatsApp order to Sales Order** | Retailer texts, voice notes and photos of lists retyped into bills | Staff paste or drag the message into an "Order inbox". The model turns "Patanjali ghee 1L 6, dant kanti bada 2 dozen, baaki pichhla jaisa" into lines picked only from Stockwell's own item list, using the retailer's last orders for "same as last time". Unsure lines are highlighted. Voice notes go through Odia/Hindi speech-to-text first. Staff approve, then F8 makes the bill. | About ₹0.1–0.5 an order; voice about ₹0.5 a minute (Sarvam) | Very good. Mixed Odia, Hindi and English item names are normal here; nobody sells this to a single distributor cheaply. |
+| 4 | **Bank and UPI auto-match** | Matching each credit to a retailer and the bills it settles | Import the bank statement (CSV, Excel or PDF). Stockwell matches by amount, UPI reference, and a learnt list of UPI names and handles per party ("RAMESH KUMAR SAHOO" = Sahoo Stores), then settles the oldest open bills. Unmatched lines get a suggested party for one-key accept. Company scheme credits are flagged for the claim tracker. | ₹0 (rules); optional AI for odd narrations under ₹10 a month | Very good. Works with any bank, unlike Tally's 4-bank Connected Banking. |
+| 5 | **Collections assistant** | Deciding who to chase, then typing each reminder | A daily list ranked by amount overdue times each retailer's chance of paying late (learnt from their own payment history, per the IBM study). One key opens WhatsApp Desktop with a ready message in Odia, Hindi or English and the ledger PDF. Promises to pay are logged and re-surfaced. | ₹0 | Excellent; extends the MSME alerts already built. |
+| 6 | **Scheme and claim tracker** | Slab and free-goods maths on bills, and money owed back by companies for 60–90 days | Staff upload the company's scheme circular; the model drafts the scheme rule (item, slab, free qty, dates) for staff to confirm once. Stockwell then applies it on bills, builds the claim (scheme, damage, expiry) per company per month, and ticks it off when the company's credit note arrives. Ageing report shows money stuck with each company. | Under ₹5 a month | Very good and unique: no small-business product does this. |
+| 7 | **Bill guardrails** | Silent mistakes: rate below cost, wrong GST rate for the HSN, unusual quantity, over credit limit, near-expiry batch going out, duplicate purchase | Checks run as each bill is saved, from Stockwell's own history (typical rate and quantity per retailer and item). Shows a warning, never blocks without the owner's rule. | ₹0 | Good. Catches the errors Tally's FMCG guide names. |
+| 8 | **Smart reorder** (to companies and for retailers) | Guessing what to order from Patanjali, Parag, ITC; retailers who quietly stop buying | Moving averages with festival seasonality and lead time per company give a suggested purchase order. "Usual basket" per retailer flags missing items ("Sahoo Stores buys Parag ghee every 10 days; none for 20") for the salesperson. | ₹0 | Good; Parag dairy shelf life makes this valuable. |
+| 9 | **Ask Stockwell** | Owner needing a report but not knowing which screen | Type or speak "How much did Area 3 buy of ITC masala this month vs last?" The model only chooses from Stockwell's existing reports and filters, then shows that report, so numbers come from the books, not the model. Owner role only. | About ₹0.1 a question | Good for the planned owner dashboard; useful in Hindi/Odia. |
+| 10 | **AI voice calls to retailers** | Phone calls for repeat orders and payment reminders | Outbound calls in Odia/Hindi using a service like Edesy, with orders landing in the order inbox. | ₹4–6 a minute, so about ₹4–12 a call | Proven in India, but costs money every month and staff WhatsApp already works. Park it. |
+
+Ranking logic: 1 and 2 save the most hours per month and are low risk because the result is checked against the e-invoice QR or the government's own 2B data. 3 and 4 remove the next-largest daily typing. 5 to 8 need no paid AI and mostly reuse data already in Stockwell. 9 and 10 are nice to have.
+
+## AI engine, cost and safety rules
+
+Recommendation: plain code first, a cheap cloud vision model (Gemini Flash-Lite, paid tier) only where reading is needed, with a spending cap. Expected total under ₹300 a month at Debi's volume, likely under ₹100.
+
+| Option | Cost | Good for | Catch |
+| --- | --- | --- | --- |
+| Plain code (rules, matching, statistics) | ₹0 | Features 2, 4, 5, 7, 8 and supplier PDF templates | Needs one template per supplier layout; fine with 3 main suppliers. |
+| Gemini API free tier | ₹0 | Trying features out | Google states free-tier content is "used to improve our products"; rate-limited ([Google pricing](https://ai.google.dev/gemini-api/docs/pricing)). Not for customer data. |
+| Gemini 3.1 Flash-Lite, paid | $0.25 in / $1.50 out per million tokens; roughly ₹0.3 per photo bill (my estimate: 3,000 tokens in, 1,500 out, ₹88 per $) | Bill photos, order messages, scheme circulars | Needs internet and a card on a Google account; set a monthly cap. Data not used for training on paid tier. |
+| Gemini 3.5 Flash, paid | $1.50 / $9.00 per million tokens; roughly ₹1.6 per photo bill | Fallback when Flash-Lite is unsure | About 6 times dearer. Claude or OpenAI models are similar alternatives. |
+| Sarvam speech-to-text | ₹0.49 a minute, free trial credits; supports Odia ([Sarvam](https://www.sarvam.ai/apis/speech-to-text/odia)) | Retailer voice notes in Odia or Hindi | Second vendor; only needed for voice. |
+| Local model on the main PC (Ollama with a small open model) | ₹0, but needs a strong PC | Text-only order parsing, offline | Small open models scored 46% on clean invoices in the Fraunhofer study; not good enough for bill photos yet. Revisit in 2027. |
+
+Safety rules to build in from day one, matching the standing rule that Stockwell must behave like production software:
+
+1. AI only makes drafts. Nothing reaches the books until a person saves it, and the edit log records "drafted by AI, saved by \<user>".
+2. The model picks only from Stockwell's own lists (ledgers, items, schemes); it never invents a party or item.
+3. Stockwell recomputes every total, tax and balance in code and rejects a draft whose totals disagree with the bill or e-invoice QR.
+4. Only the document goes to the cloud, never the whole books. The API key stays on the main PC, and the owner can switch AI off.
+5. Every AI feature has a manual path, so billing never stops when the internet or the AI service is down.
+
+## Suggested order of work
+
+1. **Wave 1, no AI cost:** 2B/IMS matcher, bank and UPI auto-match, collections assistant, bill guardrails. Gate: one real month of 2B matched against Stockwell's purchases.
+2. **Wave 2, the big win:** company bill reader, starting with free PDF templates for Patanjali, Parag and ITC plus e-invoice QR checks, then photo reading with Gemini Flash-Lite. Gate: 50 real bills read with every total matching the QR.
+3. **Wave 3:** WhatsApp order inbox (text first, voice later), scheme and claim tracker, smart reorder.
+4. **Later:** Ask Stockwell on the owner dashboard once the cloud version exists; AI voice calls only if staff calling becomes the bottleneck.
+
+Open questions for Debi: roughly how many company bills arrive per month, and as PDF or paper? Do retailers order mostly by WhatsApp text, voice note or phone call? Does the firm track company claims today, and where?
+
+## Sources
+
+Pain points: [AI Accountant on purchase entry](https://www.aiaccountant.com/blog/purchase-bill-entry-in-tally) · [AI Accountant on handwritten bills](https://www.aiaccountant.com/blog/handwritten-bills-in-tally) · [Vyapar TaxOne on Tally data entry](https://taxone.vyapar.com/post/tally-data-entry-challenges-and-solutions) · [ICAI AI use case 253](https://ai.icai.org/usecases_details.php?id=253) · [Ginesys on ITC reconciliation](https://www.ginesys.in/blog/real-challenges-taxpayers-face-itc-reconciliation-across-2a-2b-ims-8a-gstr-3b) · [Tally on ITC from Oct 2025](https://tallysolutions.com/gst/how-to-claim-itc-and-report-in-gstr-3b-from-october-2025/) · [A2Z Taxcorp on IMS](https://a2ztaxcorp.net/gsts-grand-invoice-vision-hits-reconciliation-wall-taxpayers-grapple-with-compliance-overload/) · [TaxGuru on IMS](https://taxguru.in/goods-and-service-tax/gst-ims-kills-auto-itc-gstr-3b.html) · [Terra Insight on slab claims](https://www.terra-insight.com/insights/slab-discount-distributor-claim-recovery-fmcg/) · [Terra Insight on damage claims](https://www.terra-insight.com/insights/breakage-damage-fmcg-distributor-claim/) · [MAssist on scheme leakage](https://blog.massistcrm.com/fixing-scheme-and-claim-leakage-in-multi-tier-distribution-networks) · [FMCG distributor lending overlay](https://javajack.github.io/b2b-lending-india/06-underwriting/segment-overlay-fmcg-distributor/) · [Tally for FMCG distributors](https://tallysolutions.com/business-guides/tallyprime-for-fmcg-distributors/)
+
+Products: [Docs by Ira](https://tallysolutions.com/smart-moves/expert-insights/how-tallyprimes-latest-ai-feature-docs-by-ira-helps-businesses-reduce-manual-accounting-work/) · [TallyPrime 7.1](https://tallysolutions.com/tallyprime-7-1-whats-new/) · [Busy Magic launch](https://www.cxodigitalpulse.com/busy-launches-busy-magic-an-ai-powered-accounting-platform-built-for-indias-msmes/) · [Busy Magic release notes](https://download2.busy.in/BusyMagic/ReleaseNotesBusyMagic_v1.5.pdf) · [Zoho Books and Zia](https://www.zoho.com/books/academy/accounting-trends-and-insights/how-zohobooks-and-zia-run-accounting-on-autopilot.html) · [Vyapar OCR](https://api1.vyaparapp.in/ocr-scanner-software) · [Marg AI](https://margcompusoft.com/m/how-ai-is-changing-pharmacy-billing-and-inventory-management) · [BeatRoute retailer app](https://beatroute.io/retailer-app/) · [Flipkart and Sarvam](https://www.mitsloanme.com/article/flipkart-brings-voice-led-wholesale-ordering-to-whatsapp-with-sarvam-ai/) · [Edesy AI calls](https://edesy.in/blog/distributor-retailer-order-taking-ai-calls-2026) · [WhatsApp order capture guide](https://sagnikbhattacharya.com/blog/food-distributor-whatsapp-orders-ai)
+
+Research: [Berghaus et al. 2025](https://arxiv.org/abs/2509.04469) · [FinMaster 2025](https://arxiv.org/html/2505.13533v1) · [APEX-Accounting 2026](https://www.alphaxiv.org/abs/2607.27189) · [Public Accountant on AI maths](https://publicaccountant.com.au/features/generative-ai-fails-accounting-math-test/) · [Appel et al. 2019](https://ar5iv.labs.arxiv.org/html/1912.10828)
+
+Costs: [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing) · [Sarvam Odia speech-to-text](https://www.sarvam.ai/apis/speech-to-text/odia)

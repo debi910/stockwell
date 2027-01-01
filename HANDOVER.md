@@ -245,8 +245,8 @@ than the one adding this file.
 - **Debi's taste (firm):** rounded highlighter pills look "vibe coded". Use square-cornered quiet labels (`.tag`),
   dot + text for states (`.status`), plain brand-colour links (`.link`), callout boxes (`.callout`), metrics split by
   hairlines. Not wanted: gradient text, glow blobs, bobbing, 3D tilt, animated money amounts.
-- Toasts at the bottom left (they used to cover bill totals). Note: DESIGN.md's "Toasts" line still says "at the top";
-  check `src/ui` for the current placement.
+- Toasts (Sonner) are at the top centre, just under the title strip (`src/ui/App.tsx`), as DESIGN.md says. (On 25 Dec
+  they were moved off the bill totals; a memory note said "bottom left", but the code is top-centre with a 38 px offset.)
 
 ---
 
@@ -526,7 +526,8 @@ both start on one machine (single-instance), use Chromium for the second PC. Kno
 out on CI under load; date-sensitive tests once broke on the 1st of a month (fixed). Don't edit sources while
 `test:cloud` runs.
 
-Test rounds done (reports in `docs/handover/` and the project files): v0.2 three business-type testers; Nov 7 Tally
+Test rounds done (summary reports in `docs/handover/`; the detailed tester reports, including the security and abuse
+findings, are kept privately by Debi, not in this public repo): v0.2 three business-type testers; Nov 7 Tally
 audit; Nov 16 click-by-click; Dec 5 code review + Semgrep + month sim + onboarding tester; Dec 24 multi-user (4
 agents); Dec 25 abuse (33 findings) and final (56 findings, beancount, GSTN GSTR-1 spec V3.2.4, fast-check, axe,
 Lighthouse); Jan 1 final round (k6, OWASP ZAP, Nuclei, Semgrep, real Electron + Lite).
