@@ -148,7 +148,8 @@ describe.runIf(onCloud)('a busy billing day, five people at once', () => {
     // Sales Overview (Owner/Manager dashboard): today's sales count and amount.
     const d = (await call(owner, 'GET', `/api/dashboard?asOf=${today}`)).body;
     expect(d.today.sales.n).toBe(sales.length);
-    expect(d.today.sales.amount).toBe(sales.reduce((t, v) => t + v.total, 0));
+    // After returns (decided Jan 1 2027), as in GSTR-1 and the P&L.
+    expect(d.today.sales.amount).toBe(sales.reduce((t, v) => t + v.total, 0) - notes.reduce((t, v) => t + v.total, 0));
     expect(d.today.purchases.amount).toBe(live.filter((v) => v.type === 'purchase').reduce((t, v) => t + v.total, 0));
     expect(d.today.receipts.amount).toBe(30 * 50000);
     expect((await call(sonu, 'GET', `/api/dashboard?asOf=${today}`)).status).toBe(403);
@@ -170,7 +171,7 @@ describe.runIf(onCloud)('a busy billing day, five people at once', () => {
     const liveSales = saved.filter((v) => v.type === 'sales' && !v.cancelled);
     const d = (await call(mina, 'GET', `/api/dashboard?asOf=${today}`)).body;
     expect(d.today.sales.n).toBe(liveSales.length);
-    expect(d.today.sales.amount).toBe(liveSales.reduce((t, v) => t + v.total, 0));
+    expect(d.today.sales.amount).toBe(liveSales.reduce((t, v) => t + v.total, 0) - saved.filter((v) => v.type === 'credit_note' && !v.cancelled).reduce((t, v) => t + v.total, 0));
     const items = (await call(owner, 'GET', '/api/items')).body as any[];
     expect(items.find((x) => x.id === ghee.id).stock).toBe(200 - 120 + 1);
     const tb = (await call(owner, 'GET', `/api/reports/trial-balance?asOf=${today}`)).body;
