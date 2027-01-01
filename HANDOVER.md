@@ -648,7 +648,7 @@ and `npm rebuild better-sqlite3`.
 
 | Thing | Where | Version |
 |---|---|---|
-| Knopff Stockwell Cloud | https://stockwell.social-knopff.workers.dev (code `knopff`) | Worker version `5baf7c8b` (rollbacks `c53a6ac9`, `30e094c6`), code = main 0.5.1 |
+| Knopff Stockwell Cloud | https://stockwell.social-knopff.workers.dev (code `knopff`) | Worker version `3d16421d`, reports 0.5.2 = PR 19's code (rollbacks `5baf7c8b`, `c53a6ac9`, `30e094c6`) |
 | Console + website | https://stockwell.pages.dev (console Worker `stockwell-console`, old address `stockwell-console.stockwell-bbsr.workers.dev` 302s pages there) | `48afc0ce` (rollback `e711d75f`; earlier `17ab122b`, `9b5e8a98`). Adds a "Made by Kliqzer Technologies" footer link (kliqzertech.me/software/stockwell/) on home, /windows and /lite; code in PR 19, so `main` is one small commit behind until it merges. |
 | Windows app | GitHub release `app-v0.5.1` (Stockwell-Setup.exe, 131 MB, NSIS, win32-x64 sqlite) | 0.5.1 |
 | Lite | GitHub release `lite-v0.5.0` | 0.5.0 |
@@ -667,8 +667,8 @@ email alerts not connected; Google Drive not connected; office PC not linked yet
 "Made by Kliqzer Technologies" (already live as console `48afc0ce`); (2) a fix in `src/ui/components/Combo.tsx`
 for the Alt+C picker: creating a party from a Sales or Purchase bill could highlight "Bank Accounts" while the box
 said Sundry Debtors, so Enter filed the party in the wrong group (this also fixes the masters.test race that made
-main's CI red); **not live on Knopff yet** (still `5baf7c8b`); (3) version bump to **0.5.2**. Order after merging:
-publish releases `app-v0.5.2` and `lite-v0.5.2` from main, then deploy Knopff's cloud, then redeploy the console
+main's CI red); **live on Knopff since 1 Jan evening** (version `3d16421d`, reports 0.5.2; rollback `5baf7c8b`);
+(3) version bump to **0.5.2**. Order after merging: publish releases `app-v0.5.2` and `lite-v0.5.2` from main, then redeploy the console
 (its download links point at 0.5.2). Any party found under Bank Accounts: fix with Alter → Ledger → Under.
 
 ### Must be checked in the real world before staff rely on it
