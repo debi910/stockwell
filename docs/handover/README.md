@@ -28,3 +28,4 @@ repository is public.
 | 24 Dec 2026 | [Multi-user test report](2026-12-24-multi-user-test-report.md) | 4-agent round |
 | 25 Dec 2026 | [Final pre-launch test report](2026-12-25-final-pre-launch-test-report.md) | 56 findings, fixed in PR 12 |
 | 1 Jan 2027 | [Final test report](2027-01-01-final-test-report.md) | Objectives met, CA questions, real checks left |
+| 1 Jan 2027 | [Promotion plan](2027-01-01-promotion-plan.md) | How to promote Stockwell (images are in the project files, not the repo) |

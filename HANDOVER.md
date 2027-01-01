@@ -714,6 +714,13 @@ domain); code signing for the installer.
 - From the Smaket.ai comparison: salesman phone order-taking, quotations/proforma, barcode labels, morning low-stock
   WhatsApp to Owner, festival greetings.
 - Agentic Ask (do actions with review/approve + rollback).
+- **Promotion (1 Jan 2027):** plan in [`docs/handover/2027-01-01-promotion-plan.md`](docs/handover/2027-01-01-promotion-plan.md);
+  11 promo image designs (hero, keys, dues, gst, stock, bill, phone, goto, ask, two, cta) in square, portrait,
+  landscape and banner sizes plus a LinkedIn carousel PDF, kept in Debi's project files (not in the repo). They were
+  made from the simulated month (`npx tsx tests/sim/serve.ts`) with made-up brand names, captured and composed with
+  Playwright. Claim rules: no real brand names or Tally logo; say "Tally-style", not "replaces Tally"; no testimonials
+  or user counts; GST = "files to upload". The plan says to finish the real GSTR-1, e-Way Bill and Tally checks, the
+  CA answers and 3-4 weeks of use at Knopff before promoting widely.
 - Licensing to other firms later (free / licence key / paid setup).
 
 ---
