@@ -31,7 +31,7 @@ import { explainSmtp } from '../server/mail/smtp';
 import { escHtml, isEmail } from '../server/mail/mime';
 import { answer, AskLimitError, DEFAULT_MODELS, offline, runModels, type AskMessage, type Role as AskRole } from './ask';
 
-export const CLOUD_VERSION = '0.5.0';
+export const CLOUD_VERSION = '0.5.1';
 
 export interface CompanyInfo {
   id: string; name: string; books_from: string; gstin: string; city: string; folder: string; vouchers: number | null; last_entry: string | null;

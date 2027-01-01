@@ -20,9 +20,10 @@ describe('the Owner\'s dashboard', () => {
     const d = await ctx.call('GET', '/api/dashboard');
     expect(d.asOf).toBe(today);
     expect(d.company).toBe('Samal Distributors');
-    expect(d.today.sales).toEqual({ n: 1, amount: s1.total });
+    // On the 1st of a month the 'earlier' bill is dated today too.
+    expect(d.today.sales).toEqual(monthStart === today ? { n: 2, amount: s1.total + s2.total } : { n: 1, amount: s1.total });
     expect(d.today.receipts).toEqual({ n: 1, amount: 300000 });
-    expect(d.month.sales).toEqual({ n: monthStart === today ? 1 : 2, amount: s1.total + (monthStart === today ? 0 : s2.total) });
+    expect(d.month.sales).toEqual({ n: 2, amount: s1.total + s2.total });
     // Cash and bank: the same as the ledgers' own balances.
     const ledgers = await ctx.call('GET', '/api/ledgers');
     const bal = (name: string) => ledgers.find((l: any) => l.name === name);

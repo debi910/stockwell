@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { seedDistributor, setup } from './helpers';
 import { mergeVoucherResults, splitTallyXml } from '../../src/core/tallySplit';
 import { todayISO } from '../../src/core/dates';
+import { VERSION } from '../../src/server/app';
 
 let ctx: Awaited<ReturnType<typeof setup>>;
 let m: Awaited<ReturnType<typeof seedDistributor>>;
@@ -108,6 +109,6 @@ describe('a big Tally file in parts', () => {
 describe('the screens know where they run', () => {
   it('reports the PC, with no bill links', async () => {
     const meta = await ctx.call('GET', '/api/meta');
-    expect(meta).toMatchObject({ host: 'pc', shareLinks: false, version: '0.5.0', today: todayISO() });
+    expect(meta).toMatchObject({ host: 'pc', shareLinks: false, version: VERSION, today: todayISO() });
   });
 });
