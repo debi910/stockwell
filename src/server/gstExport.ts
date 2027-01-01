@@ -401,12 +401,14 @@ export function ewayBillJson(books: Books, voucherIds: number[]) {
       transDocDate: '',
       vehicleNo: v.vehicle_no || '',
       vehicleType: 'R',
-      mainHsnCode: Number(main?.hsn) || 0,
+      // Sent as text so an HSN that starts with 0 (0405 ghee, 0910 spices) keeps its 0,
+      // as India Compliance (ERPNext) does in its portal bulk file; the field spec is text(8).
+      mainHsnCode: String(main?.hsn ?? ''),
       itemList: lines.map((l, i) => ({
         itemNo: i + 1,
         productName: l.item_name,
         productDesc: l.item_name,
-        hsnCode: Number(l.hsn) || 0,
+        hsnCode: String(l.hsn ?? ''),
         quantity: l.qty + l.free_qty,
         qtyUnit: l.uqc,
         taxableAmount: r2(l.taxable),

@@ -71,6 +71,6 @@ describe('e-Way Bill', () => {
     const b = json.billLists[0];
     expect(b).toMatchObject({ docNo: big.number, docDate: '05/10/2026', fromStateCode: 21, toStateCode: 21, toPincode: 753001, vehicleNo: 'OD02AB1234', transDistance: 28 });
     expect(b.cgstValue).toBe(3600);
-    expect(b.itemList[0]).toMatchObject({ hsnCode: 405, cgstRate: 6, sgstRate: 6, igstRate: 0 });
+    expect(b.itemList[0]).toMatchObject({ hsnCode: '0405', cgstRate: 6, sgstRate: 6, igstRate: 0 });
   });
 });

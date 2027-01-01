@@ -602,13 +602,13 @@ describe('e-Way Bill bulk file', () => {
       const intra = b.fromStateCode === b.toStateCode;
       need(intra ? b.igstValue === 0 : b.cgstValue === 0 && b.sgstValue === 0, 'tax heads vs states');
       for (const i of b.itemList) {
-        // hsnCode is a number in NIC's format, so 0405 travels as 405; it must still be the bill's HSN.
-        need(Number.isInteger(i.hsnCode) && /^\d{4}(\d{2}){0,2}$/.test(String(i.hsnCode).padStart(4, '0')), `hsn ${i.hsnCode}`);
+        // hsnCode travels as text so 0405 keeps its leading 0.
+        need(typeof i.hsnCode === 'string' && /^\d{4}(\d{2}){0,2}$/.test(i.hsnCode), `hsn ${i.hsnCode}`);
         need(UQC.has(i.qtyUnit), `qtyUnit ${i.qtyUnit}`);
         need(intra ? i.igstRate === 0 && i.cgstRate === i.sgstRate : i.cgstRate === 0 && i.sgstRate === 0, 'item rates vs states');
         need(String(i.productName).length <= 100, 'productName');
       }
-      need(/^\d{4}(\d{2}){0,2}$/.test(String(b.mainHsnCode).padStart(4, '0')), 'mainHsnCode');
+      need(typeof b.mainHsnCode === 'string' && /^\d{4}(\d{2}){0,2}$/.test(b.mainHsnCode), 'mainHsnCode');
     }
     expect(problems.slice(0, 10)).toEqual([]);
   });
