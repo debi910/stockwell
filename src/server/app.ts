@@ -24,7 +24,7 @@ import { bookRoutes } from './http/bookRoutes';
 import { askLite } from './askLite';
 import { todayISO } from '../core/dates';
 
-export const VERSION = '0.5.1';
+export const VERSION = '0.5.2';
 
 export interface AppOptions {
   /** One books file (tests, or a single company). */
