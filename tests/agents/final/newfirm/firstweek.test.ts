@@ -154,7 +154,8 @@ describe.runIf(onCloud)('a new firm\'s first week', () => {
 
   it('the Sales Overview (API) matches the vouchers: today, this month, cash, what customers owe', async () => {
     const d = await ok(O(`/api/dashboard?asOf=${today}`));
-    expect(d.today.sales).toEqual({ n: live('sales', today).length, amount: sum(live('sales', today)) });
+    // Sales are net of returns (decided Jan 1 2027).
+    expect(d.today.sales).toEqual({ n: live('sales', today).length, amount: sum(live('sales', today)) - sum(live('credit_note', today)) });
     expect(d.today.receipts.amount).toBe(sum(live('receipt', today)));
     expect(d.today.payments.amount).toBe(sum(live('payment', today)));
     expect(d.month.purchases.amount).toBe(sum(live('purchase')));
@@ -194,7 +195,7 @@ describe.runIf(onCloud)('a new firm\'s first week', () => {
     await page.waitForTimeout(800);
     const text = (await page.locator('.dashboard').innerText()).replace(/\s+/g, ' ');
     await shot(page, 'week-overview');
-    expect(text).toContain(`₹${formatINR(sum(live('sales', today)))}`);
+    expect(text).toContain(`₹${formatINR(sum(live('sales', today)) - sum(live('credit_note', today)))}`);
     expect(text).not.toMatch(TECH_WORDS);
     expect(errors).toEqual([]);
     await page.context().close();

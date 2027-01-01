@@ -119,7 +119,8 @@ export async function shot(page: Page, name: string) {
 
 export type AxeHit = { screen: string; id: string; impact: string; help: string; nodes: number; sample: string };
 export async function axe(page: Page, screen: string, into: AxeHit[]) {
-  if (!(await page.evaluate(() => !!(window as any).axe))) await page.addScriptTag({ path: AXE });
+  // Run through the debugger, not as a <script> tag: Stockwell Cloud's safety policy allows only its own scripts.
+  if (!(await page.evaluate(() => !!(window as any).axe))) await page.evaluate(fs.readFileSync(AXE, 'utf8'));
   const r: any = await page.evaluate(async () => (window as any).axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] }, resultTypes: ['violations'] }));
   for (const v of r.violations) into.push({ screen, id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.length, sample: String(v.nodes[0]?.target ?? '') + ' ' + String(v.nodes[0]?.html ?? '').slice(0, 140) });
   return r.violations as any[];

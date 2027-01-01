@@ -1185,7 +1185,7 @@ export class CompanyBooks extends DurableObject<CloudEnv> {
       if (!env.AI && !env.AI_TEST_URL) return { ...offline(question, role), note: 'The AI helper is not switched on for this Stockwell, so only quick tips are shown.' };
       const staff = !!req.user && role !== 'owner' && role !== 'manager';
       const count = await dir.askToday(cust, today, limit, req.user ? { id: `${req.site.id}:${req.user.id}`, staff } : undefined);
-      if (!count.ok) return { ...offline(question, role), note: count.mine ? 'Your questions for today are used up (the rest are kept for the Owner). Ask Stockwell is back for you tomorrow at 12 midnight.' : `Today's ${limit} questions are used up. Ask Stockwell is back tomorrow at 12 midnight.`, limited: true };
+      if (!count.ok) return { ...offline(question, role), note: count.mine ? 'Today\'s questions are used up for you (the rest are kept for the Owner). Ask Stockwell is back for you tomorrow at 12 midnight.' : `Today's ${limit} questions are used up. Ask Stockwell is back tomorrow at 12 midnight.`, limited: true };
       // Each read goes through these same routes with the asker's own login, so their role's rules apply.
       const pass = ['cookie', 'x-stockwell-token', 'x-stockwell-company', 'cf-connecting-ip', 'user-agent'];
       const get = async (path: string) => {

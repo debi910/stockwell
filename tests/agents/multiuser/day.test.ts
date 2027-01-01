@@ -141,6 +141,12 @@ function figure(partyName: string, lines: LineM[]) {
   return { taxable, cgst, sgst, igst, total: half(before / 100) * 100 };
 }
 const live = (t: string) => vouchers.filter((v) => v.type === t && !v.cancelled && v.date === today);
+// The Sales card: sales net of returns (decided Jan 1 2027), with the returns named when there are any.
+const salesCard = (sales: any[], returns: any[]) => {
+  const ret = returns.reduce((t, v) => t + v.total, 0);
+  const net = sales.reduce((t, v) => t + v.total, 0) - ret;
+  return `Sales ₹${formatINR(net)} ${sales.length} bill${sales.length === 1 ? '' : 's'}${ret ? ` · after returns of ₹${formatINR(ret)}` : ''}`;
+};
 const sum = (vs: Vch[], k: keyof Vch) => vs.reduce((a, v) => a + Number(v[k] ?? 0), 0);
 
 // ---------------------------------------------------------------- driving a bill on the screen
@@ -703,7 +709,7 @@ describe.runIf(onCloud)('A business day of an FMCG distributor in Bhubaneswar wi
     const receipts = live('receipt');
     const purchases = live('purchase');
     const payments = live('payment');
-    await expect.poll(async () => (await cards.nth(0).innerText()).replace(/\s+/g, ' ')).toBe(`Sales ₹${formatINR(sum(sales, 'total'))} ${sales.length} bill${sales.length === 1 ? '' : 's'}`);
+    await expect.poll(async () => (await cards.nth(0).innerText()).replace(/\s+/g, ' ')).toBe(salesCard(sales, live('credit_note')));
     expect((await cards.nth(1).innerText()).replace(/\s+/g, ' ')).toBe(`Received ₹${formatINR(sum(receipts, 'total'))} ${receipts.length} receipt${receipts.length === 1 ? '' : 's'}`);
     expect((await cards.nth(2).innerText()).replace(/\s+/g, ' ')).toBe(`Purchases ₹${formatINR(sum(purchases, 'total'))} ${purchases.length} bill${purchases.length === 1 ? '' : 's'}`);
     expect((await cards.nth(3).innerText()).replace(/\s+/g, ' ')).toBe(`Paid out ₹${formatINR(sum(payments, 'total'))} ${payments.length} payment${payments.length === 1 ? '' : 's'}`);
@@ -984,7 +990,7 @@ describe.runIf(onCloud)('A business day of an FMCG distributor in Bhubaneswar wi
     await toGateway(page);
     await page.keyboard.press('w');
     const cards = page.locator('.dashboard .cards').first().locator('.card');
-    await expect.poll(async () => (await cards.nth(0).innerText()).replace(/\s+/g, ' ')).toBe(`Sales ₹${formatINR(sum(live('sales'), 'total'))} ${live('sales').length} bills`);
+    await expect.poll(async () => (await cards.nth(0).innerText()).replace(/\s+/g, ' ')).toBe(salesCard(live('sales'), live('credit_note')));
     // Sonu bills a walk-in customer on his PC while the Owner just watches the screen.
     await toGateway(sonu.page);
     await sonu.page.keyboard.press('F8');
@@ -994,11 +1000,12 @@ describe.runIf(onCloud)('A business day of an FMCG distributor in Bhubaneswar wi
     record(sonu, plan, r.number);
     await toGateway(sonu.page);
     await expect.poll(async () => (await cards.nth(0).innerText()).replace(/\s+/g, ' '), { timeout: 20_000, message: 'the Owner sees the new bill without reopening the screen' })
-      .toBe(`Sales ₹${formatINR(sum(live('sales'), 'total'))} ${live('sales').length} bills`);
+      .toBe(salesCard(live('sales'), live('credit_note')));
     const month = today.slice(0, 7);
     const monthSales = vouchers.filter((v) => v.type === 'sales' && !v.cancelled && v.date.startsWith(month));
     const monthCard = page.locator('.dashboard .cards').nth(1).locator('.card').first();
-    expect((await monthCard.innerText()).replace(/\s+/g, ' ')).toBe(`Sales ₹${formatINR(sum(monthSales, 'total'))} ${monthSales.length} bills`);
+    const monthReturns = vouchers.filter((v) => v.type === 'credit_note' && !v.cancelled && v.date.startsWith(month));
+    expect((await monthCard.innerText()).replace(/\s+/g, ' ')).toBe(salesCard(monthSales, monthReturns));
     await toGateway(page);
   });
 
