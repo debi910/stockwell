@@ -12,6 +12,7 @@
 // console's own key (Ed25519) and checked by the copy (src/cloud/vendor.ts).
 import { DurableObject } from 'cloudflare:workers';
 import { handleInstall, InstallError, checkName, copyUrl } from '../cloud/install';
+import { publicAddress } from './address';
 
 export interface ConsoleEnv {
   STORE: DurableObjectNamespace<ConsoleStore>;
@@ -23,6 +24,8 @@ export interface ConsoleEnv {
   CF_API_BASE?: string;
   /** Tests only: the new copy's address the register page may ask "are you up?". */
   INSTALL_READY_HOST?: string;
+  /** The website's public address (wrangler.console.jsonc vars). Pages opened on the old workers.dev address go there. */
+  PUBLIC_URL?: string;
 }
 
 /** A copy's report as the console reads it (see CopyReport in src/cloud/report.ts). */
@@ -471,6 +474,8 @@ export default {
     if (url.pathname.startsWith('/api/')) {
       try { return await api(req, url, env); } catch (e) { console.error('[console]', (e as Error)?.stack ?? e); return json(500, { error: 'Something went wrong.' }); }
     }
+    const moved = publicAddress(req, env.PUBLIC_URL);
+    if (moved) return new Response(null, { status: 302, headers: { location: moved, 'cache-control': 'no-store' } });
     return env.ASSETS.fetch(req);
   },
   async scheduled(_e: ScheduledController, env: ConsoleEnv, ctx: ExecutionContext) {
