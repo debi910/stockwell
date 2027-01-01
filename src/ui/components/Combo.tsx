@@ -62,6 +62,17 @@ export const Combo = forwardRef<HTMLInputElement, Props>(function Combo(
     if (el && document.activeElement === el && !typed.current) setTimeout(() => { if (document.activeElement === el && !typed.current) el.select(); }, 0);
   }, [current?.label, open]);
 
+  // The list or the chosen master can arrive after the cursor entered the box (Alt+C's "Under: Sundry Debtors"
+  // is filled once the groups load). Until the user types or uses the arrows, the highlight follows the chosen
+  // master, so Enter keeps what the box shows instead of picking the first entry. The same holds when what was
+  // typed is the chosen master's name: the whole list is shown then, with that master highlighted.
+  useEffect(() => {
+    if (!open || moved || !current) return;
+    if (typed.current && text.trim().toLowerCase() !== current.label.toLowerCase()) return;
+    const i = options.findIndex((o) => String(o.id) === String(current.id));
+    if (i >= 0) setSel(i);
+  }, [open, moved, current?.id, current?.label, options, text]);
+
   const filtered = useMemo(() => {
     const t = text.trim().toLowerCase();
     if (!open || !t || t === current?.label.toLowerCase()) return options;
