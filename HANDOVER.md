@@ -522,7 +522,11 @@ Notes: `tests/agents/final/books` uses **beancount** to recompute a year indepen
 venv with `beancount==3.2.3 beanquery==0.2.0` (CI does). Fixtures: `tests/fixtures/odisha-fmcg` (synthetic: 102
 parties, 36 items, 655 orders). Fakes: `tests/fakes` (GitHub, Drive, SMTP, AI). Electron can run in a Linux container
 with `xvfb-run` + Playwright `_electron`, `--no-sandbox`, a separate HOME per fake PC; two Electron instances can't
-both start on one machine (single-instance), use Chromium for the second PC. Known flaky: masters.test Alt+C can time
+both start on one machine (single-instance), use Chromium for the second PC. Known flaky: **CI on `main` (6934fc1) is red** on a few
+timing-sensitive screen tests that wait 8 s for a picker's highlighted line: `masters.test.ts` "Alt+C on the Party
+field ...", `billing-day.test.ts` (freight line; Ctrl+N/F11), and once `mishaps.test.ts` "reply is lost". They pass
+locally and on re-runs; the real fix (wait for the picker's data instead of a fixed 8 s, or a longer CI timeout) is
+still to do. masters.test Alt+C can time
 out on CI under load; date-sensitive tests once broke on the 1st of a month (fixed). Don't edit sources while
 `test:cloud` runs.
 
