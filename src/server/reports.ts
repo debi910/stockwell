@@ -556,6 +556,7 @@ export function groupsUnder(books: Books, names: string[]): Set<number> {
 export function dashboard(books: Books, asOf = todayISO(), host: 'pc' | 'cloud' = 'pc') {
   const month = asOf.slice(0, 8) + '01';
   const sum = (types: string[], from: string) => voucherTotals(books.db, types, from, asOf);
+  const net = (from: string) => { const s = sum(['sales'], from); return { ...s, amount: s.amount - sum(['credit_note'], from).amount }; };
   // Money received or paid today: the cash and bank side of receipts and payments.
   const cashBank = groupsUnder(books, ['Cash-in-Hand', 'Bank Accounts', 'Bank OD A/c']);
   const debtors = groupsUnder(books, ['Sundry Debtors']);
@@ -567,8 +568,9 @@ export function dashboard(books: Books, asOf = todayISO(), host: 'pc' | 'cloud' 
   return {
     asOf,
     company: books.company().name,
-    today: { sales: sum(['sales'], asOf), receipts: sum(['receipt'], asOf), payments: sum(['payment'], asOf), purchases: sum(['purchase'], asOf) },
-    month: { sales: sum(['sales'], month), receipts: sum(['receipt'], month), purchases: sum(['purchase'], month) },
+    // Sales are net of sales returns (credit notes), as the P&L and GSTR-3B count them; returns are shown beside.
+    today: { sales: net(asOf), returns: sum(['credit_note'], asOf), receipts: sum(['receipt'], asOf), payments: sum(['payment'], asOf), purchases: sum(['purchase'], asOf) },
+    month: { sales: net(month), returns: sum(['credit_note'], month), receipts: sum(['receipt'], month), purchases: sum(['purchase'], month) },
     money: { total: balances.reduce((t, b) => t + b.balance, 0), accounts: balances.filter((b) => b.balance !== 0).map((b) => ({ name: b.name, balance: b.balance })) },
     receivable: { total: owed, overdue: a.overdueTotal, parties: a.overdueParties.slice(0, 8).map((p) => ({ name: p.name, phone: p.phone, overdue: p.amount, days: p.days })) },
     stock: { low: a.lowStock.length, lowItems: a.lowStock.slice(0, 8).map((x) => ({ name: x.name, qty: x.closing_qty, reorder: x.reorder_level })), expiring: a.expiringBatches.length },

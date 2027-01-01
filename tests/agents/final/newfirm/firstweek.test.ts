@@ -98,14 +98,8 @@ describe.runIf(onCloud)('a new firm\'s first week', () => {
     expect(items.find((x: any) => x.id === ids.paste)).toMatchObject({ hsn: '3306', gst_rate: 18, mrp: 13000, scheme_buy: 10, scheme_free: 1 });
   });
 
-  // Waiting on a decision (final round, Dec 25): Owner: books start on 1 April by default; change for mid-year starts? Un-skip once decided; see reviews/final-dec25.
-  it.skip('opening balances from the old books: a retailer\'s November bill can be brought in as an opening bill', async () => {
-    // The firm starts on Stockwell in December. Ramesh still owes for a November bill from the old books.
-    const before = await ok(O('/api/company'));
-    const r = await O(`/api/ledgers/${ids['Ramesh Stores']}`, { opening: 1200000, opening_bills: [{ ref: 'OLD/1187', date: addDays(monthStart, -12), amount: 1200000 }] }, 'PUT');
-    // The company never asked when its books begin, so they begin on 1 April; a November bill is then "after the start".
-    expect(r.status, `books begin ${before.books_from}: ${JSON.stringify(r.body)}`).toBe(200);
-  });
+  // Decided Jan 1 2027 (final round): books begin on 1 April by default, as in Tally. A firm that starts mid-year sets
+  // Books begin from (F3) to its first day; the next test checks the refusal says exactly that.
 
   it('opening balances: when an opening bill is refused, the message points to "Books begin from", not to entering a sales voucher (which would report the old bill in GST again)', async () => {
     const r = await O(`/api/ledgers/${ids['Ramesh Stores']}`, { opening: 1200000, opening_bills: [{ ref: 'OLD/1187', date: addDays(monthStart, -12), amount: 1200000 }] }, 'PUT');
@@ -170,8 +164,8 @@ describe.runIf(onCloud)('a new firm\'s first week', () => {
     expect(d.receivable.total).toBe(owed);
   });
 
-  // Waiting on a decision (final round, Dec 25): Owner/CA: Sales Overview net of returns? Un-skip once decided; see reviews/final-dec25.
-  it.skip('the Sales Overview\'s "Sales this month" is net of the sales return (as P&L and GSTR-3B count it)', async () => {
+  // Decided Jan 1 2027 (final round): Sales on the Overview are net of returns.
+  it('the Sales Overview\'s "Sales this month" is net of the sales return (as P&L and GSTR-3B count it)', async () => {
     const d = await ok(O(`/api/dashboard?asOf=${today}`));
     const gross = sum(live('sales'));
     const net = gross - sum(live('credit_note'));

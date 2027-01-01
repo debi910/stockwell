@@ -131,12 +131,7 @@ describe('Owner vs Billing operator', () => {
     expect([old.status, jv.status, ps.status]).toEqual([403, 403, 403]);
   });
 
-  // Left as is for now: the clerk needs stock quantities and the bank balance to take cheques. Owner to decide.
-  it.skip('QUESTIONABLE: a Billing operator sees purchase cost through the stock summary and any ledger (bank, capital)', async () => {
-    const ss = await as(op, 'GET', '/api/reports/stock-summary?asOf=2026-12-31');
-    const bank = await as(op, 'GET', `/api/reports/ledger/${m.bank.id}`);
-    expect([ss.status, bank.status]).toEqual([403, 403]);
-  });
+  // Decided Jan 1 2027 (final round): Billing operators may see purchase cost (they enter purchase bills).
 });
 
 describe('bad input never gives a 500', () => {

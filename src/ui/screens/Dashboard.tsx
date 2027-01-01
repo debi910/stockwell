@@ -35,14 +35,14 @@ export function Dashboard({ active }: { active: boolean }) {
       </div>
       <h3 style={{ marginTop: 0 }}>Today</h3>
       <div className="cards">
-        <div className="card"><div className="subtle">Sales</div><div className="v">{rs(d.today.sales.amount)}</div><div className="subtle">{count(d.today.sales.n, 'bill')}</div></div>
+        <div className="card"><div className="subtle">Sales</div><div className="v">{rs(d.today.sales.amount)}</div><div className="subtle">{count(d.today.sales.n, 'bill')}{d.today.returns?.amount ? ` · after returns of ${rs(d.today.returns.amount)}` : ''}</div></div>
         <div className="card"><div className="subtle">Received</div><div className="v">{rs(d.today.receipts.amount)}</div><div className="subtle">{count(d.today.receipts.n, 'receipt')}</div></div>
         <div className="card"><div className="subtle">Purchases</div><div className="v">{rs(d.today.purchases.amount)}</div><div className="subtle">{count(d.today.purchases.n, 'bill')}</div></div>
         <div className="card"><div className="subtle">Paid out</div><div className="v">{rs(d.today.payments.amount)}</div><div className="subtle">{count(d.today.payments.n, 'payment')}</div></div>
       </div>
       <h3>This month</h3>
       <div className="cards">
-        <div className="card"><div className="subtle">Sales</div><div className="v">{rs(d.month.sales.amount)}</div><div className="subtle">{count(d.month.sales.n, 'bill')}</div></div>
+        <div className="card"><div className="subtle">Sales</div><div className="v">{rs(d.month.sales.amount)}</div><div className="subtle">{count(d.month.sales.n, 'bill')}{d.month.returns?.amount ? ` · after returns of ${rs(d.month.returns.amount)}` : ''}</div></div>
         <div className="card"><div className="subtle">Received</div><div className="v">{rs(d.month.receipts.amount)}</div></div>
         <div className="card"><div className="subtle">Purchases</div><div className="v">{rs(d.month.purchases.amount)}</div></div>
         <div className="card"><div className="subtle">Cash and bank now</div><div className="v">{rs(d.money.total)}</div></div>

@@ -134,11 +134,22 @@ export class Directory extends DurableObject<CloudEnv> {
    * Ask Stockwell: counts one question for this customer today (India's date) and says whether it is within the day's
    * allowance. Only the count is kept, never the question; yesterday's counts are cleared.
    */
-  askToday(customer: string, day: string, limit: number): { ok: boolean; used: number } {
+  /**
+   * Counts a question against the firm's day. A Billing operator (staff) may use at most half the day's questions,
+   * and never the last quarter, which is kept for the Owner and Managers.
+   */
+  askToday(customer: string, day: string, limit: number, asker?: { id: string; staff: boolean }): { ok: boolean; used: number; mine?: boolean } {
     this.sql.exec(`DELETE FROM settings WHERE key LIKE 'ask_count:%' AND key NOT LIKE ?`, `ask_count:${day}:%`);
     const key = `ask_count:${day}:${customer}`;
     const used = Number(this.setting(key) ?? 0);
     if (used >= limit) return { ok: false, used };
+    let personKey = '';
+    if (asker?.staff) {
+      personKey = `ask_count:${day}:${customer}:u:${asker.id}`;
+      const mine = Number(this.setting(personKey) ?? 0);
+      if (mine >= Math.max(1, Math.floor(limit / 2)) || used >= Math.max(1, Math.floor(limit * 3 / 4))) return { ok: false, used, mine: true };
+      this.setSetting(personKey, String(mine + 1));
+    }
     this.setSetting(key, String(used + 1));
     return { ok: true, used: used + 1 };
   }
