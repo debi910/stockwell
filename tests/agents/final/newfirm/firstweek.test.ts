@@ -15,6 +15,9 @@ let browser: Browser;
 let req: ReturnType<typeof api>;
 let owner = '', mina = '', ravi = '';
 const today = todayISO();
+// Where the books begin (booksFrom): the 1st of this month, or a week back when today is early in the month (the week of work
+// below is dated up to 6 days ago, and on the 1st those days are in last month).
+const booksFrom = [today.slice(0, 8) + '01', addDays(today, -7)].sort()[0];
 const monthStart = today.slice(0, 8) + '01';
 const ids: Record<string, number> = {};
 const made: any[] = [];
@@ -102,28 +105,27 @@ describe.runIf(onCloud)('a new firm\'s first week', () => {
   // Books begin from (F3) to its first day; the next test checks the refusal says exactly that.
 
   it('opening balances: when an opening bill is refused, the message points to "Books begin from", not to entering a sales voucher (which would report the old bill in GST again)', async () => {
-    const r = await O(`/api/ledgers/${ids['Ramesh Stores']}`, { opening: 1200000, opening_bills: [{ ref: 'OLD/1187', date: addDays(monthStart, -12), amount: 1200000 }] }, 'PUT');
+    const r = await O(`/api/ledgers/${ids['Ramesh Stores']}`, { opening: 1200000, opening_bills: [{ ref: 'OLD/1187', date: addDays(booksFrom, -12), amount: 1200000 }] }, 'PUT');
     if (r.status === 200) return;
     expect(r.body.error).toMatch(/Books begin from|books start date|F3/i);
     expect(r.body.error).not.toMatch(/sales or purchase voucher instead/);
   });
 
   it('opening balances, done the way that works: books begin on 1 December, then cash, a retailer and a supplier', async () => {
-    await ok(O('/api/company', { books_from: monthStart }, 'PUT'));
+    await ok(O('/api/company', { books_from: booksFrom }, 'PUT'));
     const cash = (await ok(O('/api/ledgers'))).find((l: any) => l.name === 'Cash');
     ids.cash = cash.id;
     await ok(O(`/api/ledgers/${cash.id}`, { opening: 2500000 }, 'PUT'));
-    await ok(O(`/api/ledgers/${ids['Ramesh Stores']}`, { opening: 1200000, opening_bills: [{ ref: 'OLD/1187', date: addDays(monthStart, -12), amount: 1200000 }] }, 'PUT'));
-    await ok(O(`/api/ledgers/${ids['Patanjali Ayurved Ltd']}`, { opening: -3000000, opening_bills: [{ ref: 'PAT/9921', date: addDays(monthStart, -20), amount: 3000000 }] }, 'PUT'));
+    await ok(O(`/api/ledgers/${ids['Ramesh Stores']}`, { opening: 1200000, opening_bills: [{ ref: 'OLD/1187', date: addDays(booksFrom, -12), amount: 1200000 }] }, 'PUT'));
+    await ok(O(`/api/ledgers/${ids['Patanjali Ayurved Ltd']}`, { opening: -3000000, opening_bills: [{ ref: 'PAT/9921', date: addDays(booksFrom, -20), amount: 3000000 }] }, 'PUT'));
     await ok(O(`/api/items/${ids.ghee}`, { opening_qty: 10, opening_value: 580000 }, 'PUT'));
-    const tb = await ok(O(`/api/reports/trial-balance?asOf=${monthStart}`));
+    const tb = await ok(O(`/api/reports/trial-balance?asOf=${booksFrom}`));
     // Opening balances that do not match (cash + debtor + stock − creditor) show as a difference, as in Tally.
     expect(tb).toBeTruthy();
   });
 
   it('a week of work: purchases from three companies (IGST), sales to retailers (CGST+SGST), receipts, a sales return, a payment', async () => {
-    // Kept inside this month (the books begin on its 1st), so the test also runs early in a month.
-    const d = (n: number) => { const x = addDays(today, -n); return x < monthStart ? monthStart : x; };
+    const d = (n: number) => addDays(today, -n);
     const pp = await voucher({ type: 'purchase', date: d(6), partyId: ids['Patanjali Ayurved Ltd'], refNo: 'PAT/10233', lines: [{ itemId: ids.ghee, qty: 40, rate: 58000 }, { itemId: ids.paste, qty: 120, rate: 9200 }] });
     expect(pp.igst).toBeGreaterThan(0);
     expect(pp.cgst + pp.sgst).toBe(0);
@@ -159,10 +161,11 @@ describe.runIf(onCloud)('a new firm\'s first week', () => {
     expect(d.today.receipts.amount).toBe(sum(live('receipt', today)));
     expect(d.today.payments.amount).toBe(sum(live('payment', today)));
     expect(d.month.purchases.amount).toBe(sum(live('purchase')));
-    const cashBal = 2500000 + sum(live('sales').filter((v) => v.party_id === ids.cash || v.partyId === ids.cash || v.party === 'Cash')) + sum(live('receipt')) - sum(live('payment'));
+    // Balances count everything since the books began (on the 1st of a month that includes last month's days).
+    const cashBal = 2500000 + sum(live('sales', booksFrom).filter((v) => v.party_id === ids.cash || v.partyId === ids.cash || v.party === 'Cash')) + sum(live('receipt', booksFrom)) - sum(live('payment', booksFrom));
     expect(d.money.accounts.find((a: any) => a.name === 'Cash')?.balance).toBe(cashBal);
-    const credit = live('sales').filter((v) => v.party !== 'Cash' && v.party_id !== ids.cash);
-    const owed = 1200000 + sum(credit) - sum(live('receipt')) - sum(live('credit_note'));
+    const credit = live('sales', booksFrom).filter((v) => v.party !== 'Cash' && v.party_id !== ids.cash);
+    const owed = 1200000 + sum(credit) - sum(live('receipt', booksFrom)) - sum(live('credit_note', booksFrom));
     expect(d.receivable.total).toBe(owed);
   });
 
