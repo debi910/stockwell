@@ -122,7 +122,8 @@ describe.runIf(onCloud)('a new firm\'s first week', () => {
   });
 
   it('a week of work: purchases from three companies (IGST), sales to retailers (CGST+SGST), receipts, a sales return, a payment', async () => {
-    const d = (n: number) => addDays(today, -n);
+    // Kept inside this month (the books begin on its 1st), so the test also runs early in a month.
+    const d = (n: number) => { const x = addDays(today, -n); return x < monthStart ? monthStart : x; };
     const pp = await voucher({ type: 'purchase', date: d(6), partyId: ids['Patanjali Ayurved Ltd'], refNo: 'PAT/10233', lines: [{ itemId: ids.ghee, qty: 40, rate: 58000 }, { itemId: ids.paste, qty: 120, rate: 9200 }] });
     expect(pp.igst).toBeGreaterThan(0);
     expect(pp.cgst + pp.sgst).toBe(0);

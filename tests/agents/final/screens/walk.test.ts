@@ -103,7 +103,8 @@ describe('Every screen by keyboard: opens, looks right, passes axe, keeps a visi
     // The working date the test found (today), put back at the end: later tests read the books as on it.
     const before = /Date: (\S+)/.exec(await page.locator('.topbar .date').innerText())![1];
     const results: string[] = [];
-    for (const [typed, want] of [['5', '5-Dec-26'], ['1-4', '1-Apr-26'], ['01/04/26', '1-Apr-26'], ['25.12.2026', '25-Dec-26'], ['31.3', '31-Mar-27'], ['1 apr', '1-Apr-26'], ['31-2-27', 'refused']] as const) {
+    const fiveOfMonth = before.replace(/^\d+-/, '5-'); // a bare day is that day of the working month
+    for (const [typed, want] of [['5', fiveOfMonth], ['1-4', '1-Apr-26'], ['01/04/26', '1-Apr-26'], ['25.12.2026', '25-Dec-26'], ['31.3', '31-Mar-27'], ['1 apr', '1-Apr-26'], ['31-2-27', 'refused']] as const) {
       await page.keyboard.press('F2');
       const box = page.locator('.modal input.f').first();
       await box.waitFor();
