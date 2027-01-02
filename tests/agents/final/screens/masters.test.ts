@@ -64,7 +64,14 @@ describe('Masters and settings by keyboard', () => {
     await home(page);
     await page.keyboard.press('F8');
     await pick(page, 'Party', 'Ramesh');
-    if (await field(page, 'Account').count() && !(await field(page, 'Account').inputValue())) await pick(page, 'Account', 'Sales');
+    if (await field(page, 'Account').count()) {
+      // After the party the cursor moves to Account a moment later (as in TallyPrime). A person waits for it and
+      // presses Enter on the default; filling Item 1 before it lands lets the move steal Alt+C (seen on loaded CI).
+      await page.waitForFunction(() => (document.activeElement as HTMLInputElement | null)?.name === 'Account', null, { timeout: 5_000 });
+      if (!(await field(page, 'Account').inputValue())) await pick(page, 'Account', 'Sales');
+      else await page.keyboard.press('Enter');
+      await page.waitForFunction(() => (document.activeElement as HTMLInputElement | null)?.name === 'Item 1', null, { timeout: 5_000 });
+    }
     await field(page, 'Item 1').fill('Parag Pride Ghee 500ml');
     await page.keyboard.press('Alt+c');
     await field(page, 'Name').waitFor();
